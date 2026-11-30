@@ -37,7 +37,13 @@
         "cleaner",
         "cache",
         "cleanup",
-        "recycle bin"
+        "recycle bin",
+        "qq cleaner",
+        "clean qq",
+        "tim cleaner",
+        "qq cache",
+        "free qq space",
+        "qq storage"
       ],
       "screenshots": [
         {
@@ -53,5 +59,15 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "qq清理",
+    "清理qq",
+    "qq缓存",
+    "qq占空间",
+    "tim清理",
+    "清qq垃圾",
+    "qq图片清理",
+    "qq文件清理"
   ]
 }

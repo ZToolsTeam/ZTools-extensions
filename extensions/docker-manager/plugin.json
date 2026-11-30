@@ -70,7 +70,12 @@
         "logs",
         "ports",
         "devops",
-        "prune"
+        "prune",
+        "container",
+        "image",
+        "images",
+        "compose",
+        "restart container"
       ],
       "features": {
         "docker-all": {
@@ -113,5 +118,15 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "容器",
+    "docker",
+    "镜像",
+    "容器管理",
+    "启停容器",
+    "看容器日志",
+    "码头",
+    "container"
   ]
 }

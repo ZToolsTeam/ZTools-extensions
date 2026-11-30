@@ -80,7 +80,12 @@
         "urls",
         "bookmarks",
         "workflow",
-        "web"
+        "web",
+        "web shortcuts",
+        "open website",
+        "custom search",
+        "url launcher",
+        "web groups"
       ],
       "features": {
         "quicklinks-all": {
@@ -131,5 +136,15 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "网页快开",
+    "快捷网址",
+    "常用网站",
+    "一键开网页",
+    "自定义搜索",
+    "网址收藏",
+    "快速打开网站",
+    "quicklinks"
   ]
 }

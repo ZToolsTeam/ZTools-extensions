@@ -75,7 +75,13 @@
         "autoruns",
         "services",
         "scheduled tasks",
-        "boot"
+        "boot",
+        "startup manager",
+        "boot items",
+        "login items",
+        "autostart",
+        "launchd",
+        "disable startup"
       ],
       "features": {
         "startup-all": {
@@ -115,5 +121,15 @@
     {
       "path": "screenshots/01.png"
     }
+  ],
+  "keywords": [
+    "启动管理",
+    "开机自启",
+    "开机启动项",
+    "禁用自启",
+    "开机慢",
+    "管理自启",
+    "启动项清理",
+    "startup"
   ]
 }

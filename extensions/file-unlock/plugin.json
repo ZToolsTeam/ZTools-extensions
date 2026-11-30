@@ -76,7 +76,14 @@
         "handle",
         "eject",
         "usb",
-        "delete"
+        "delete",
+        "file unlock",
+        "unlocker",
+        "file in use",
+        "locked file",
+        "cannot delete",
+        "eject usb",
+        "release lock"
       ],
       "features": {
         "file-unlock": {
@@ -113,5 +120,15 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "文件解锁",
+    "解除占用",
+    "删不掉文件",
+    "文件被占用",
+    "强力删除",
+    "谁占用了文件",
+    "u盘退不出",
+    "解锁文件"
   ]
 }

@@ -66,7 +66,12 @@
         "network",
         "ports",
         "wol",
-        "wake on lan"
+        "wake on lan",
+        "lan scanner",
+        "network scan",
+        "local devices",
+        "arp",
+        "devices on wifi"
       ],
       "features": {
         "lan-scan-all": {
@@ -102,5 +107,16 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "局域网扫描",
+    "内网设备",
+    "谁连了我wifi",
+    "扫ip",
+    "局域网ip",
+    "远程开机",
+    "网络唤醒",
+    "wol",
+    "蹭网检测"
   ]
 }

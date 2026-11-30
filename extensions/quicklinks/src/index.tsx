@@ -124,6 +124,7 @@ export function CreateQuicklinkForm({
         placeholder={isGroup ? t('titleGroupPlaceholder') : t('titleSinglePlaceholder')}
         value={title}
         onChange={setTitle}
+        autoFocus={true}
       />
       {isGroup ? (
         <Form.TextArea
@@ -214,7 +215,7 @@ export function EditQuicklinkForm({
         </ActionPanel>
       }
     >
-      <Form.TextField id="title" title={t('titleLabel')} value={title} onChange={setTitle} />
+      <Form.TextField id="title" title={t('titleLabel')} value={title} onChange={setTitle} autoFocus={true} />
       {isGroup ? (
         <Form.TextArea
           id="urls"
@@ -274,6 +275,7 @@ export function ImportQuicklinksForm({
         placeholder={t('jsonContentPlaceholder')}
         value={jsonText}
         onChange={setJsonText}
+        autoFocus={true}
       />
     </Form>
   )
@@ -379,6 +381,15 @@ export function QuicklinksCommand(props: QuicklinksCommandProps = {}) {
     await showToast({ style: Toast.Style.Success, title: t('deletedToast', { title: item.title }) })
   }
 
+  const handleOpenCreate = () => {
+    push(
+      <CreateQuicklinkForm
+        initialKind={selectedCategory === 'group' ? 'group' : 'single'}
+        onCreated={(created) => setLinks((prev) => [created, ...prev])}
+      />
+    )
+  }
+
   const handleOpenImport = () => {
     push(<ImportQuicklinksForm onImported={(next) => setLinks(next)} />)
   }
@@ -414,6 +425,12 @@ export function QuicklinksCommand(props: QuicklinksCommandProps = {}) {
       actions={
         <ActionPanel>
           <Action
+            title={t('createBtn')}
+            icon={Icon.Plus}
+            shortcut={{ modifiers: ['ctrl'], key: 'n' }}
+            onAction={handleOpenCreate}
+          />
+          <Action
             title={t('actionImportJson')}
             icon={Icon.Upload}
             shortcut={{ modifiers: ['ctrl', 'shift'], key: 'i' }}
@@ -425,12 +442,18 @@ export function QuicklinksCommand(props: QuicklinksCommandProps = {}) {
             shortcut={{ modifiers: ['ctrl', 'shift'], key: 'e' }}
             onAction={handleExportJson}
           />
+          <Action
+            title={t('resetBtn')}
+            icon={Icon.ArrowClockwise}
+            style={Action.Style.Destructive}
+            onAction={handleResetDefaults}
+          />
         </ActionPanel>
       }
       searchBarAccessory={
         <List.Dropdown
           value={selectedCategory}
-          onChange={(val) => { setSelectedCategory(val as 'all' | QuicklinkCategory); setSearchText('') }}
+          onChange={(val) => setSelectedCategory(val as 'all' | QuicklinkCategory)}
           tooltip={t('categoryTooltip')}
         >
           <List.Dropdown.Item title={t('catAll')} value="all" icon={Icon.Globe} />
@@ -445,22 +468,39 @@ export function QuicklinksCommand(props: QuicklinksCommandProps = {}) {
           {
             id: 'create',
             title: t('createBtn'),
-            onAction: () =>
-              push(
-                <CreateQuicklinkForm
-                  initialKind={selectedCategory === 'group' ? 'group' : 'single'}
-                  onCreated={(created) => setLinks((prev) => [created, ...prev])}
-                />
-              )
-          },
-          {
-            id: 'reset-default',
-            title: t('resetBtn'),
-            onAction: handleResetDefaults
+            onAction: handleOpenCreate
           }
         ]
       }}
     >
+      {filtered.matches.length === 0 ? (
+        <List.Item
+          id="empty-quicklinks"
+          icon={Icon.Plus}
+          title={links.length === 0 ? t('emptyNoLinksTitle') : t('emptyNoMatchTitle')}
+          subtitle={links.length === 0 ? t('emptyNoLinksSub') : t('emptyNoMatchSub')}
+          actions={
+            <ActionPanel>
+              <Action
+                title={t('createBtn')}
+                icon={Icon.Plus}
+                shortcut={{ modifiers: ['ctrl'], key: 'n' }}
+                onAction={handleOpenCreate}
+              />
+              {links.length > 0 ? (
+                <Action
+                  title={t('actionResetFilter')}
+                  icon={Icon.RotateClockwise}
+                  onAction={() => {
+                    setSelectedCategory('all')
+                    setSearchText('')
+                  }}
+                />
+              ) : null}
+            </ActionPanel>
+          }
+        />
+      ) : null}
       {filtered.matches.map((item) => {
         const alias = item.alias || item.keyword
         const pattern = item.urlPattern || item.link
@@ -517,18 +557,6 @@ export function QuicklinksCommand(props: QuicklinksCommandProps = {}) {
                   style={Action.Style.Destructive}
                   shortcut={{ modifiers: ['ctrl'], key: 'backspace' }}
                   onAction={() => handleDelete(item)}
-                />
-                <Action
-                  title={t('actionImportJson')}
-                  icon={Icon.Upload}
-                  shortcut={{ modifiers: ['ctrl', 'shift'], key: 'i' }}
-                  onAction={handleOpenImport}
-                />
-                <Action
-                  title={t('actionExportJson')}
-                  icon={Icon.Download}
-                  shortcut={{ modifiers: ['ctrl', 'shift'], key: 'e' }}
-                  onAction={handleExportJson}
                 />
               </ActionPanel>
             }

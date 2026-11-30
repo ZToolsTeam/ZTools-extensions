@@ -35,9 +35,8 @@ function renderStartupItemActions(params: {
   onRevealExe: (exePath: string) => void | Promise<void>
   onCopyCommand: (command: string) => void | Promise<void>
   onRemoveBroken: (item: StartupEntryItem) => void
-  onRescan: () => void
 }) {
-  const { item, onToggle, onRevealExe, onCopyCommand, onRemoveBroken, onRescan } = params
+  const { item, onToggle, onRevealExe, onCopyCommand, onRemoveBroken } = params
   return (
     <ActionPanel>
       <Action
@@ -75,12 +74,6 @@ function renderStartupItemActions(params: {
           }}
         />
       )}
-      <Action
-        title={t('actionRescanAll')}
-        icon={Icon.ArrowClockwise}
-        shortcut={{ modifiers: ['ctrl'], key: 'r' }}
-        onAction={onRescan}
-      />
     </ActionPanel>
   )
 }
@@ -235,7 +228,7 @@ export default function StartupManagerCommand(props?: {
     const brokenList = items.filter((i) => i.fileMissing)
     if (brokenList.length === 0) {
       await showToast({
-        style: Toast.Style.Animated,
+        style: Toast.Style.Success,
         title: t('toastNoBrokenTitle'),
         message: t('toastNoBrokenMsg')
       })
@@ -294,6 +287,7 @@ export default function StartupManagerCommand(props?: {
             id: 'clean-broken',
             title: t('actionCleanBroken'),
             style: 'destructive',
+            disabled: brokenCount === 0,
             onAction: () => {
               void handleCleanAllBroken()
             }
@@ -375,9 +369,6 @@ export default function StartupManagerCommand(props?: {
                   },
                   onRemoveBroken: (entry) => {
                     void handleRemoveSingleBroken(entry)
-                  },
-                  onRescan: () => {
-                    void reloadItems()
                   }
                 })}
               />

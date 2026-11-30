@@ -87,7 +87,10 @@
         "files",
         "installers",
         "folders",
-        "cleanup"
+        "cleanup",
+        "downloaded files",
+        "recent downloads",
+        "download folder"
       ],
       "features": {
         "downloads-all": {
@@ -138,5 +141,14 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "下载管理",
+    "下载文件",
+    "刚下载的",
+    "下载文件夹",
+    "安装包",
+    "找下载的文件",
+    "downloads"
   ]
 }

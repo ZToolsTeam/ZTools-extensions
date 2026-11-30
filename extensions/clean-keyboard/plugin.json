@@ -47,7 +47,11 @@
         "clean keyboard",
         "disable keyboard",
         "macos",
-        "lock input"
+        "lock input",
+        "lock keyboard",
+        "wipe keyboard",
+        "cat lock",
+        "cleaning mode"
       ],
       "features": {
         "clean-keyboard": {
@@ -71,5 +75,16 @@
     {
       "path": "screenshots/01.png"
     }
+  ],
+  "keywords": [
+    "键盘清洁",
+    "锁键盘",
+    "擦键盘",
+    "防误触",
+    "清洁键盘",
+    "锁定键盘",
+    "猫踩键盘",
+    "键盘锁",
+    "clean keyboard"
   ]
 }

@@ -146,6 +146,9 @@ export function sortAndFilterFiles(
 
   const sorted = [...result];
   switch (sortOption) {
+    case "relevance":
+      // 保留底层引擎相关性打分顺序
+      break;
     case "name-asc":
       sorted.sort((a, b) => a.name.localeCompare(b.name, getLocale()));
       break;
@@ -210,37 +213,83 @@ export function describeSearchScope(raw: unknown, query: string): string {
   return t("scopeDegradedGeneric");
 }
 
+export interface FileSearchRequestOptions {
+  readonly offset?: number;
+  readonly typeFilter?: TypeFilter;
+  readonly sortBy?: SortOption;
+  readonly pathPrefix?: string;
+}
+
 export interface FileSearchOutcome {
   readonly files: FileRecord[];
   /** 搜索范围受限时的真实说明（来自宿主 degraded / source）；完整搜索时为空字符串 */
   readonly scopeNotice: string;
+  /** 引擎命中的总条数（用于区分当前页数量与全盘命中总数） */
+  readonly totalMatches: number;
+  /** 当前分页偏移量 */
+  readonly offset: number;
+  /** 是否还有更多分页结果 */
+  readonly hasMore: boolean;
+  /** 引擎检索耗时（毫秒） */
+  readonly elapsedMs?: number;
 }
 
 /**
- * 检索文件：交给客户端的文件搜索接口（Windows 上由原生索引组件 ztools-indexer 提供，macOS 上用 Spotlight）。
- * 同时透传宿主的降级标记，界面据此提示搜索范围。拿不到任何宿主通道时抛出 NOT_IN_CLIENT_MESSAGE，不返回示例数据。
+ * 检索文件：交给客户端的文件搜索接口（Win/Mac 优先走同源 C++20 原生索引组件 ztools-indexer，未就绪时自动降级）。
+ * 支持将类型筛选、排序、分页偏移量与目录范围下推至引擎层执行，同时透传宿主降级标记。
  */
 export async function searchLocalFilesDetailed(
   query: string,
-  limit = 50,
-  hostOverride?: unknown
+  limit = 100,
+  hostOverride?: unknown,
+  options?: FileSearchRequestOptions
 ): Promise<FileSearchOutcome> {
   const trimmed = (query || "").trim();
   const realHost = isRealElectronHost(hostOverride);
+  const safeOffset = Math.max(0, Math.trunc(Number(options?.offset ?? 0) || 0));
+  const typeFilter = options?.typeFilter && options.typeFilter !== "all" ? options.typeFilter : undefined;
+  const sortBy = options?.sortBy;
+  const pathPrefix = options?.pathPrefix?.trim() || undefined;
 
-  // 1. 在真实宿主环境或注入了 hostOverride 时，调用客户端的 filesearch_query（Windows 上由 C++ 原生索引组件 ztools-indexer 提供结果）。
-  //    必须走插件自己的通道（callHostTransport，带本插件会话）：宿主只把这样拿到的普通文件结果授权给本插件移入回收站；
-  //    __ztoolsLauncher.searchFiles 不带插件身份，结果只能打开 / 定位 / 预览，所以只在没有宿主通道时才用。
+  const extractMeta = (raw: unknown, mappedCount: number): { totalMatches: number; offset: number; hasMore: boolean; elapsedMs?: number } => {
+    const rec = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : undefined;
+    const rawTotal = Number(rec?.total_matches);
+    const totalMatches = Number.isFinite(rawTotal) && rawTotal >= mappedCount ? rawTotal : mappedCount;
+    const rawOffset = Number(rec?.offset);
+    const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? rawOffset : safeOffset;
+    const hasMore = typeof rec?.has_more === "boolean" ? rec.has_more : offset + mappedCount < totalMatches;
+    const rawElapsed = Number(rec?.elapsed_ms);
+    const elapsedMs = Number.isFinite(rawElapsed) && rawElapsed >= 0 ? rawElapsed : undefined;
+    return { totalMatches, offset, hasMore, elapsedMs };
+  };
+
+  // 1. 在真实宿主环境或注入了 hostOverride 时，调用客户端的 filesearch_query。
   if (hostOverride || realHost) {
     const errors: string[] = [];
     for (const method of ["filesearch_query", "system_search_files"]) {
-      // 空关键词原样发送：宿主把空查询当作「最近文件」（Spotlight 最近修改 / 用户目录最近文件）；
-      // 改成 "." 会被当成普通关键词去匹配文件名里的点号，首屏就成了无关文件
-      const result = await callHostTransport<unknown>(method, { query: trimmed, limit }, hostOverride);
+      const params: Record<string, unknown> = method === "filesearch_query"
+        ? {
+            query: trimmed,
+            limit,
+            ...(safeOffset > 0 ? { offset: safeOffset } : {}),
+            ...(typeFilter ? { typeFilter } : {}),
+            ...(sortBy ? { sortBy } : {}),
+            ...(pathPrefix ? { pathPrefix } : {})
+          }
+        : { query: trimmed, limit };
+      const result = await callHostTransport<unknown>(method, params, hostOverride);
       const data = result.data;
       const record = data && typeof data === "object" ? data as Record<string, unknown> : undefined;
       const files = Array.isArray(data) ? data : Array.isArray(record?.files) ? record.files : Array.isArray(record?.items) ? record.items : null;
-      if (result.ok && files) return { files: files.map(mapRawFileToRecord), scopeNotice: describeSearchScope(data, trimmed) };
+      if (result.ok && files) {
+        const mapped = files.map(mapRawFileToRecord);
+        const meta = extractMeta(data, mapped.length);
+        return {
+          files: mapped,
+          scopeNotice: describeSearchScope(data, trimmed),
+          ...meta
+        };
+      }
       errors.push(resolveErrorMessage(result, t("errMethodInvalidResult", { method })));
     }
     throw new Error(t("errSearchUnavailable", { detail: errors.join("; ") }));
@@ -259,9 +308,14 @@ export async function searchLocalFilesDetailed(
     }
     const listed = res && typeof res === "object" ? (res as { files?: unknown }).files : undefined;
     const rawFiles = Array.isArray(res) ? res : Array.isArray(listed) ? listed : null;
-    // 返回结构不对时如实报错，不能当成「没有匹配的文件」
     if (!rawFiles) throw new Error(t("errSearchInvalidResult"));
-    return { files: rawFiles.map(mapRawFileToRecord), scopeNotice: describeSearchScope(res, trimmed) };
+    const mapped = rawFiles.map(mapRawFileToRecord);
+    const meta = extractMeta(res, mapped.length);
+    return {
+      files: mapped,
+      scopeNotice: describeSearchScope(res, trimmed),
+      ...meta
+    };
   }
 }
 

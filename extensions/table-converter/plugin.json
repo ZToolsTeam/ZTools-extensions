@@ -81,7 +81,13 @@
         "markdown",
         "json",
         "sql",
-        "converter"
+        "converter",
+        "table converter",
+        "csv to json",
+        "json to csv",
+        "markdown table",
+        "spreadsheet",
+        "convert table"
       ],
       "features": {
         "table-auto": {
@@ -132,5 +138,15 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "表格互转",
+    "csv转json",
+    "json转csv",
+    "markdown表格",
+    "excel表格转换",
+    "表格格式化",
+    "tsv",
+    "table"
   ]
 }

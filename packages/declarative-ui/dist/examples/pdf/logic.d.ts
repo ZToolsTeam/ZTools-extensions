@@ -35,7 +35,7 @@ export interface RealPdfDocItem {
 export declare const DLL_PLUGIN_NAME = "PdfPlugin";
 export declare const FORBIDDEN_TARGET_PATTERN: RegExp;
 export declare const FORBIDDEN_REASON = "PDF \u8F6C\u6362\u8F93\u51FA\u8DEF\u5F84\u7981\u6B62\u5305\u542B\u76EE\u5F55\u7A7F\u8D8A\u6216\u8986\u76D6\u7CFB\u7EDF\u6838\u5FC3\u76EE\u5F55";
-export declare const PDF_TOOLBOX_EXTENSIONS: readonly [".pdf", ".docx", ".doc", ".xlsx", ".xls", ".pptx", ".ppt", ".md", ".txt", ".png", ".jpg", ".jpeg"];
+export declare const PDF_TOOLBOX_EXTENSIONS: readonly ['.pdf', '.docx', '.doc', '.xlsx', '.xls', '.pptx', '.ppt', '.md', '.txt', '.png', '.jpg', '.jpeg'];
 export declare const PDF_TOOLBOX_SUPPORTED_TEXT = ".pdf / Word / Excel / PPT / Markdown / \u56FE\u7247";
 export declare const PDF_TOOLBOX_IMPORT_RULES: ExampleImportRules;
 /**

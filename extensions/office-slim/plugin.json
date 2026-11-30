@@ -78,7 +78,14 @@
         "pptx",
         "xlsx",
         "slim",
-        "metadata"
+        "metadata",
+        "compress ppt",
+        "compress word",
+        "compress excel",
+        "office slimmer",
+        "shrink docx",
+        "shrink pptx",
+        "reduce office size"
       ],
       "features": {
         "office-slim-workbench": {
@@ -121,5 +128,16 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "办公文档瘦身",
+    "压缩ppt",
+    "压缩word",
+    "压缩excel",
+    "ppt太大",
+    "word太大",
+    "文档压缩",
+    "提取ppt图片",
+    "办公压缩"
   ]
 }

@@ -78,7 +78,12 @@
         "latency",
         "flush dns",
         "network",
-        "resolver"
+        "resolver",
+        "dns benchmark",
+        "dns speed",
+        "fastest dns",
+        "nameserver",
+        "ping dns"
       ],
       "features": {
         "dns-benchmark-run": {
@@ -122,5 +127,15 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "dns测速",
+    "测dns",
+    "最快dns",
+    "域名解析测速",
+    "网络卡",
+    "换dns",
+    "dns",
+    "benchmark"
   ]
 }

@@ -223,13 +223,25 @@ export function SystemBackupCommand() {
     filterBar: {
       summaryText: statusBanner || t("summarySelected", { count: selectedItems.length, size: formatBytes(selectedBytes) }),
       actions: [
-        { id: "create-backup", title: t("actionCreateSnapshot", { count: selectedItems.length }), onAction: handleCreateBackup },
-        { id: "rescan", title: t("actionRescan"), style: "secondary", onAction: () => reloadBackupSnapshot() },
-        ...(outputDir ? [{ id: "open-output", title: t("actionOpenExtractDir"), style: "secondary" as const, onAction: async () => {
-          if (!await openExtractedDirectory(outputDir)) setStatusBanner(t("bannerOpenDirFailed", { dir: outputDir }));
-        } }] : [])
+        { id: "create-backup", title: t("actionCreateSnapshot", { count: selectedItems.length }), style: "primary", onAction: handleCreateBackup },
+        outputDir
+          ? {
+              id: "open-output",
+              title: t("actionOpenExtractDir"),
+              style: "secondary" as const,
+              onAction: async () => {
+                if (!await openExtractedDirectory(outputDir)) setStatusBanner(t("bannerOpenDirFailed", { dir: outputDir }));
+              }
+            }
+          : { id: "rescan", title: t("actionRescan"), style: "secondary" as const, onAction: () => reloadBackupSnapshot() }
       ]
     },
+    actions: ActionPanel({
+      children: [
+        backupAction(),
+        Action({ title: t("actionRescan"), icon: Icon.ArrowClockwise, shortcut: { modifiers: ["ctrl"], key: "r" }, onAction: () => reloadBackupSnapshot() })
+      ]
+    }),
     subList: {
       title: t("subListTitle", { visible: visibleItems.length, selected: selectedItems.length }),
       subtitle: snapshot.backupVaultDir,

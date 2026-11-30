@@ -64,7 +64,13 @@
         "test data",
         "json",
         "generator",
-        "dummy"
+        "dummy",
+        "mock data",
+        "faker",
+        "dummy data",
+        "random data",
+        "generate users",
+        "sample data"
       ],
       "features": {
         "mock-quick": {
@@ -100,5 +106,16 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "测试数据",
+    "假数据",
+    "随机数据",
+    "生成手机号",
+    "生成姓名",
+    "生成邮箱",
+    "mock",
+    "造数据",
+    "随机uuid"
   ]
 }

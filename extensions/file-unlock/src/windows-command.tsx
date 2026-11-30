@@ -452,20 +452,46 @@ export default function FileUnlockCommand(props?: {
         actions: [
           {
             id: 'pick-file',
+            label: t('actionPickFileInspect'),
             title: t('actionPickFileInspect'),
-            style: 'secondary',
+            icon: Icon.Document,
+            style: 'primary',
             onAction: () => {
               void handlePickTarget(false)
             }
           },
-          {
-            id: 'pick-folder',
-            title: t('actionPickFolderInspect'),
-            style: 'secondary',
-            onAction: () => {
-              void handlePickTarget(true)
-            }
-          }
+          targetPath
+            ? {
+                id: 'rescan',
+                label: t('btnRefresh'),
+                title: t('actionRescanLocks'),
+                icon: Icon.ArrowClockwise,
+                style: 'secondary',
+                onAction: () => {
+                  void runInspection(targetPath)
+                }
+              }
+            : isUsbEntry
+              ? {
+                  id: 'refresh-drives',
+                  label: t('btnRefresh'),
+                  title: t('actionRefreshDrives'),
+                  icon: Icon.ArrowClockwise,
+                  style: 'secondary',
+                  onAction: () => {
+                    void refreshRemovableDrives()
+                  }
+                }
+              : {
+                  id: 'pick-folder',
+                  label: t('actionPickFolderInspect'),
+                  title: t('actionPickFolderInspect'),
+                  icon: Icon.Folder,
+                  style: 'secondary',
+                  onAction: () => {
+                    void handlePickTarget(true)
+                  }
+                }
         ]
       }}
     >
@@ -629,6 +655,7 @@ export default function FileUnlockCommand(props?: {
                     title={t('actionKillAndDelete')}
                     icon={Icon.Trash}
                     style={Action.Style.Destructive}
+                    shortcut={{ modifiers: ['ctrl'], key: 'return' }}
                     onAction={() => {
                       void handleUnlockSingle(proc, true)
                     }}

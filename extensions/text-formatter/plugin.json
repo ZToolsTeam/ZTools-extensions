@@ -39,7 +39,15 @@
         "typography",
         "case",
         "whitespace",
-        "punctuation"
+        "punctuation",
+        "text formatter",
+        "format text",
+        "deduplicate lines",
+        "word count",
+        "case converter",
+        "clean text",
+        "sort lines",
+        "trim"
       ],
       "screenshots": [
         {
@@ -58,5 +66,16 @@
     {
       "path": "screenshots/03-interactive.png"
     }
+  ],
+  "keywords": [
+    "文本排版",
+    "文案排版",
+    "中英文加空格",
+    "去空行",
+    "去重行",
+    "字数统计",
+    "大小写转换",
+    "整理文本",
+    "排版工具"
   ]
 }

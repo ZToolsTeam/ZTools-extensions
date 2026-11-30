@@ -541,17 +541,12 @@ export function ColorPickerCommand() {
       }}
       actions={
         <ActionPanel title={t("globalActionsTitle")}>
-          <Action title={t("actionBookmarkCurrent")} icon={Icon.Star} onAction={handleSaveToPalette} />
-          <Action.CopyToClipboard title={t("copyHexValue")} content={parsed.hex} icon={Icon.CopyClipboard} />
           <Action title={t("actionEyedropper")} icon={Icon.Brush} onAction={handlePickScreenColor} />
+          <Action.CopyToClipboard title={t("copyHexValue")} content={parsed.hex} icon={Icon.CopyClipboard} />
           <Action title={t("actionPasteCurrent")} icon={Icon.Pencil} onAction={handlePasteToActive} />
-          <Action.CopyToClipboard title={t("copyRgbCode")} content={parsed.cssRgb} icon={Icon.Code} />
-          <Action.CopyToClipboard title={t("copyHslCode")} content={parsed.cssHsl} icon={Icon.Code} />
-          <Action.CopyToClipboard title={t("copyHsvCode")} content={parsed.cssHsv} icon={Icon.Code} />
-          <Action.CopyToClipboard title={t("copyCmykCode")} content={parsed.cssCmyk} icon={Icon.Code} />
-          <Action.CopyToClipboard title={t("copyCssVar")} content={parsed.cssVar} icon={Icon.Terminal} />
-          <Action title={t("actionClearPalette")} icon={Icon.Trash} onAction={handleClearPalette} />
+          <Action title={t("actionBookmarkCurrent")} icon={Icon.Star} onAction={handleSaveToPalette} />
           <Action title={t("actionClearHistory")} icon={Icon.Trash} onAction={handleClearHistory} />
+          <Action title={t("actionClearPalette")} icon={Icon.Trash} onAction={handleClearPalette} />
         </ActionPanel>
       }
     >

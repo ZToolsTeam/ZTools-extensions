@@ -74,7 +74,12 @@
         "ocr",
         "math",
         "equation",
-        "screenshot"
+        "screenshot",
+        "formula ocr",
+        "math ocr",
+        "mathpix",
+        "screenshot math",
+        "formula recognition"
       ],
       "features": {
         "formula-region": {
@@ -114,5 +119,15 @@
     {
       "path": "screenshots/01.png"
     }
+  ],
+  "keywords": [
+    "公式识别",
+    "数学公式",
+    "图片转latex",
+    "截公式",
+    "latex识别",
+    "公式ocr",
+    "手写公式",
+    "论文公式"
   ]
 }

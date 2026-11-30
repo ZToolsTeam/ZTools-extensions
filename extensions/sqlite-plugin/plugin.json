@@ -55,7 +55,12 @@
         "viewer",
         "sql",
         "csv",
-        "json"
+        "json",
+        "sqlite viewer",
+        "db viewer",
+        "open db",
+        "sql browser",
+        "inspect sqlite"
       ],
       "features": {
         "sqlite-viewer": {
@@ -83,5 +88,14 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "sqlite",
+    "看数据库",
+    "打开db文件",
+    "sqlite查看器",
+    "数据库查看",
+    "db浏览",
+    "查表"
   ]
 }

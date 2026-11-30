@@ -80,7 +80,7 @@ export function EditTextsForm({ left, right, onSave }: { left: Side; right: Side
       ])
     },
     [
-      Form.TextArea({ id: 'left', title: t('sideLeftFull'), placeholder: t('leftPlaceholder'), value: a, onChange: (v: string) => setA(v) }),
+      Form.TextArea({ id: 'left', title: t('sideLeftFull'), placeholder: t('leftPlaceholder'), value: a, autoFocus: true, onChange: (v: string) => setA(v) }),
       Form.TextArea({ id: 'right', title: t('sideRightFull'), placeholder: t('rightPlaceholder'), value: b, onChange: (v: string) => setB(v) })
     ]
   )
@@ -337,6 +337,18 @@ export function FileCompareCommand() {
     sections = []
   }
 
+  const barSummaryText = error
+    ? error
+    : hasLeft !== hasRight
+      ? t('barSummaryOneSide', { side: hasLeft ? t('sideLeft') : t('sideRight'), name: hasLeft ? leftName : rightName })
+      : result?.identical
+        ? t('barSummaryIdentical', { left: leftName, right: rightName })
+        : result
+          ? t('barSummaryDiff', { left: leftName, right: rightName, removed: result.removed, added: result.added, hunks: result.hunks.length })
+          : t('barSummaryIdle')
+
+  const pickSideForBar: 'left' | 'right' = hasLeft && !hasRight ? 'right' : 'left'
+
   return List(
     {
       ...fileInputProps,
@@ -345,6 +357,23 @@ export function FileCompareCommand() {
       searchBarPlaceholder: result && result.hunks.length > 0
         ? t('searchPlaceholderResult', { key: actionPanelKey() })
         : t('searchPlaceholderIdle', { key: actionPanelKey() }),
+      filterBar: {
+        summaryText: barSummaryText,
+        actions: [
+          {
+            id: 'edit-texts',
+            title: t('barEditTexts'),
+            style: ready ? 'secondary' : 'primary',
+            onAction: openEditor
+          },
+          {
+            id: 'pick-file',
+            title: pickSideForBar === 'right' ? t('barPickRight') : t('barPickFile'),
+            style: 'secondary',
+            onAction: () => void pickFile(pickSideForBar)
+          }
+        ]
+      },
       actions: ActionPanel({ title: t('panelGlobalActions') }, [...reportActions, ...sourceActions])
     },
     sections

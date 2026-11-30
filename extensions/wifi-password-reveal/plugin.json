@@ -60,7 +60,13 @@
         "wlan",
         "wireless",
         "qr code",
-        "network"
+        "network",
+        "wifi password",
+        "show wifi password",
+        "reveal wifi",
+        "saved wifi",
+        "wireless password",
+        "wlan key"
       ],
       "features": {
         "wifi-passwords": {
@@ -85,5 +91,14 @@
     {
       "path": "screenshots/01.png"
     }
+  ],
+  "keywords": [
+    "wifi密码",
+    "查看wifi密码",
+    "无线密码",
+    "忘了wifi密码",
+    "连过的wifi",
+    "分享wifi",
+    "wifi二维码"
   ]
 }

@@ -74,11 +74,11 @@ export declare function createExampleImportProps(onInput: (input: NormalizedExam
     onTextPaste?: (text: string) => boolean | void | Promise<boolean | void>;
 }): {
     fileInput: {
-        allowDirectories: true;
         allowClipboardImage?: boolean;
         dropTitle?: string;
         dropSubtitle?: string;
         onTextPaste?: (text: string) => boolean | void | Promise<boolean | void>;
+        allowDirectories: true;
     };
     onFileInput: (raw: unknown) => void | Promise<void>;
 };

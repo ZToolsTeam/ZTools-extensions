@@ -21,7 +21,14 @@
     "发票",
     "报销",
     "电子发票",
-    "数电票"
+    "数电票",
+    "发票助手",
+    "发票整理",
+    "发票合并",
+    "pdf发票",
+    "发票汇总",
+    "打印发票",
+    "算报销"
   ],
   "features": [
     {
@@ -89,7 +96,11 @@
         "expense",
         "pdf",
         "csv",
-        "receipt"
+        "receipt",
+        "merge invoice",
+        "pdf invoice",
+        "tax",
+        "billing"
       ],
       "features": {
         "invoice-reimburse": {

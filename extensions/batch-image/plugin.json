@@ -24,7 +24,17 @@
     "图片压缩",
     "格式转换",
     "图片转jpg",
-    "图片缩放"
+    "图片缩放",
+    "压缩图片",
+    "图片变小",
+    "图片转格式",
+    "转jpg",
+    "转png",
+    "转webp",
+    "批量压图",
+    "图片瘦身",
+    "改图片大小",
+    "报销压图"
   ],
   "features": [
     {
@@ -100,7 +110,14 @@
         "png",
         "jpg",
         "webp",
-        "grayscale"
+        "grayscale",
+        "compress image",
+        "image compressor",
+        "shrink photo",
+        "resize image",
+        "batch image",
+        "optimize photo",
+        "reduce size"
       ],
       "features": {
         "preset-lossless": {

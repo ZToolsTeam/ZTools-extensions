@@ -90,9 +90,9 @@ test('自定义收藏：对话框不支持时降级到手动添加表单，并�
     assert.ok(saved)
     assert.equal(saved.props.title, '主工程')
 
-    // 重复添加同一路径被拒绝
-    const manualBtn = view.tree().props.filterBar.actions.find(a => a.id === 'manual-add-folder')
-    await manualBtn.onAction()
+    // 重复添加同一路径被拒绝（顶栏已去重为 1 个按钮，手动添加在动作面板）
+    assert.equal(view.tree().props.filterBar.actions.length, 1)
+    await view.run(undefined, '手动添加目录')
     await tick()
     const dupForm = await mountPushed(host)
     try {

@@ -81,7 +81,15 @@
         "ports",
         "tldr",
         "shell",
-        "cheatsheet"
+        "cheatsheet",
+        "linux commands",
+        "http status",
+        "status codes",
+        "404",
+        "502",
+        "cli reference",
+        "man",
+        "shell commands"
       ],
       "features": {
         "linux-commands": {
@@ -131,5 +139,16 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "linux命令",
+    "http状态码",
+    "状态码查询",
+    "404",
+    "502",
+    "500",
+    "命令速查",
+    "运维速查",
+    "常见命令"
   ]
 }

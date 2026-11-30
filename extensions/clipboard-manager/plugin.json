@@ -41,7 +41,14 @@
         "paste",
         "copy",
         "snippets",
-        "pin"
+        "pin",
+        "clipboard history",
+        "paste history",
+        "copy history",
+        "copied text",
+        "pasteboard",
+        "clip",
+        "recent copies"
       ],
       "screenshots": [
         {
@@ -54,5 +61,17 @@
     {
       "path": "screenshots/01.png"
     }
+  ],
+  "keywords": [
+    "剪贴板",
+    "剪切板",
+    "复制历史",
+    "粘贴历史",
+    "剪贴板历史",
+    "刚才复制的",
+    "复制记录",
+    "粘贴记录",
+    "clipboard",
+    "history"
   ]
 }

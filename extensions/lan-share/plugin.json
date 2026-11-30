@@ -40,7 +40,12 @@
         "file transfer",
         "local share",
         "qr code",
-        "http share"
+        "http share",
+        "airdrop",
+        "send file",
+        "share to phone",
+        "qr transfer",
+        "wifi transfer"
       ],
       "screenshots": [
         {
@@ -56,5 +61,16 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "局域网传文件",
+    "传文件",
+    "手机传电脑",
+    "电脑传手机",
+    "扫码传文件",
+    "隔空投送",
+    "快传",
+    "内网分享",
+    "互传"
   ]
 }

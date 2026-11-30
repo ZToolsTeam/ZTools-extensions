@@ -74,7 +74,13 @@
         "microphone",
         "volume",
         "mute",
-        "sound"
+        "sound",
+        "headphones",
+        "mic",
+        "output",
+        "input",
+        "switch audio",
+        "playback"
       ],
       "features": {
         "audio-switch": {
@@ -117,5 +123,19 @@
     {
       "path": "screenshots/01.png"
     }
+  ],
+  "keywords": [
+    "音频",
+    "耳机",
+    "扬声器",
+    "音箱",
+    "麦克风",
+    "切耳机",
+    "声音输出",
+    "声音设备",
+    "切换声音",
+    "话筒",
+    "audio",
+    "speaker"
   ]
 }

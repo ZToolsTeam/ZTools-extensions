@@ -68,7 +68,10 @@
         "contrast",
         "ddc",
         "display",
-        "screen sleep"
+        "screen sleep",
+        "screen brightness",
+        "dim screen",
+        "external monitor"
       ],
       "features": {
         "monitor-brightness": {
@@ -104,5 +107,16 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "屏幕亮度",
+    "调亮度",
+    "显示器亮度",
+    "外接显示器",
+    "护眼",
+    "暗一点",
+    "亮一点",
+    "亮度调节",
+    "brightness"
   ]
 }

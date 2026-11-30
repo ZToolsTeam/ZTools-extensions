@@ -163,7 +163,12 @@ const rawT = createTranslator(
       actionHideDetail: "关闭右侧详情分栏",
       actionShowDetail: "展开右侧详情分栏",
       actionEditRecord: "编辑该剪贴板内容...",
-      actionClearUnpinnedAll: "清空所有未置顶记录"
+      actionClearUnpinnedAll: "清空所有未置顶记录",
+      emptyHistoryTitle: "暂无剪贴板历史",
+      emptyHistorySub: "复制文本、图片或文件后自动记录，按 Enter 立即同步当前剪贴板",
+      emptyNoMatchTitle: "没有匹配的剪贴板记录",
+      emptyNoMatchSub: "当前搜索词或筛选类型下无结果，按 Enter 清除筛选",
+      actionResetFilter: "清除搜索与类型筛选"
     },
     "en-US": {
       notInClient: "Requires the ZTools client",
@@ -326,7 +331,12 @@ const rawT = createTranslator(
       actionHideDetail: "Hide Detail Pane",
       actionShowDetail: "Show Detail Pane",
       actionEditRecord: "Edit Content...",
-      actionClearUnpinnedAll: "Clear All Unpinned"
+      actionClearUnpinnedAll: "Clear All Unpinned",
+      emptyHistoryTitle: "No Clipboard History",
+      emptyHistorySub: "Copied text, images, or files appear here; press Enter to sync now",
+      emptyNoMatchTitle: "No Matching Clipboard Items",
+      emptyNoMatchSub: "No results for current query or filter; press Enter to reset",
+      actionResetFilter: "Reset Search & Filter"
     }
   }
 )

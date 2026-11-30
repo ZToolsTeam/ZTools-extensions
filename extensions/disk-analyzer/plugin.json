@@ -45,7 +45,14 @@
         "space",
         "analyzer",
         "large files",
-        "folders"
+        "folders",
+        "disk analyzer",
+        "disk space",
+        "big files",
+        "disk usage",
+        "drive full",
+        "space analyzer",
+        "cleanup"
       ],
       "screenshots": [
         {
@@ -58,5 +65,17 @@
     {
       "path": "screenshots/01.png"
     }
+  ],
+  "keywords": [
+    "磁盘分析",
+    "空间分析",
+    "找大文件",
+    "大文件清理",
+    "c盘满了",
+    "硬盘满了",
+    "磁盘空间",
+    "占空间",
+    "空间扫描",
+    "大文件"
   ]
 }

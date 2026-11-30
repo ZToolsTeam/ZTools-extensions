@@ -124,6 +124,10 @@ export default function QQCleanerCommand() {
       checkedSet.has(f.path)
   )
   const targetBytes = targetFiles.reduce((s, f) => s + f.sizeBytes, 0)
+  const currentCategoryCheckedCount = filteredFiles.filter(
+    f => !f.isProtected && f.groupId !== 999 && checkedSet.has(f.path)
+  ).length
+  const isCategoryFiltered = selectedGroupId !== 0 || Boolean(q)
 
   function toggleSingleFileCheck(file: QQScannedFileEntry, nextChecked?: boolean) {
     if (file.isProtected || file.groupId === 999) {
@@ -172,11 +176,17 @@ export default function QQCleanerCommand() {
       .filter(Boolean)
       .join('\n')
 
+    const crossNote =
+      isCategoryFiltered && targetFiles.length !== currentCategoryCheckedCount
+        ? t('confirmCleanCrossNote', { current: currentCategoryCheckedCount, total: targetFiles.length })
+        : ''
+
     const confirmed = await confirmAlert({
       title: t('confirmCleanTitle', { count: targetFiles.length }),
       message: t('confirmCleanMsg', {
         scope: selectedAccount === 'ALL' ? t('allAccountsLabel') : selectedAccount,
         bytes: formatBytes(targetBytes),
+        crossNote,
         breakdown: breakdownLines,
         reason: getForbiddenReason()
       }),
@@ -348,7 +358,15 @@ export default function QQCleanerCommand() {
     },
     subList: {
       title: rightTitle,
-      subtitle: t('subListSubtitle', { shown: shownText, count: targetFiles.length, bytes: formatBytes(targetBytes) }),
+      subtitle:
+        isCategoryFiltered && targetFiles.length !== currentCategoryCheckedCount
+          ? t('subListSubtitleSplit', {
+              shown: shownText,
+              current: currentCategoryCheckedCount,
+              total: targetFiles.length,
+              bytes: formatBytes(targetBytes)
+            })
+          : t('subListSubtitle', { shown: shownText, count: targetFiles.length, bytes: formatBytes(targetBytes) }),
       checkable: selectableVisible.length > 0,
       checked: allVisibleChecked ? true : someVisibleChecked ? 'indeterminate' : false,
       onCheckChange: () => toggleAllVisibleCheck(),

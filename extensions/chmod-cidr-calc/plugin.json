@@ -55,7 +55,11 @@
         "ipcalc",
         "netmask",
         "permissions",
-        "ipv4"
+        "ipv4",
+        "ip calculator",
+        "linux permissions",
+        "network mask",
+        "umask"
       ],
       "features": {
         "chmod-cidr-calc": {
@@ -81,5 +85,18 @@
     {
       "path": "screenshots/01.png"
     }
+  ],
+  "keywords": [
+    "权限计算",
+    "网段计算",
+    "子网掩码",
+    "ip计算",
+    "chmod",
+    "cidr",
+    "子网划分",
+    "linux权限",
+    "755",
+    "644",
+    "掩码"
   ]
 }

@@ -57,7 +57,11 @@
         "fetch",
         "axios",
         "request",
-        "debug"
+        "debug",
+        "postman",
+        "endpoint",
+        "debug api",
+        "http client"
       ],
       "features": {
         "curl-http": {
@@ -86,5 +90,17 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "接口调试",
+    "发请求",
+    "测接口",
+    "http请求",
+    "curl",
+    "postman",
+    "api调试",
+    "接口测试",
+    "get请求",
+    "post请求"
   ]
 }

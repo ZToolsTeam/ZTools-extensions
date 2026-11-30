@@ -19,6 +19,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
 import zlib from 'node:zlib'
+import { execFileSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { scanPluginSecurity } from './scan-plugin-security.mjs'
 import {
@@ -220,12 +221,90 @@ export function collectPluginScreenshots(pluginDir, manifest) {
  * - 多语言截图：screenshots/<版本>/<locale>/<序号>-<内容哈希前 8 位>.png
  * 带版本号与内容哈希，与安装包一样长期强缓存；同一版本里换了图也会得到新地址，不会被旧缓存挡住。
  */
-export function screenshotCdnName(version, index, hash, locale = null) {
-  const filename = `${String(index + 1).padStart(2, '0')}-${hash.slice(0, 8)}.png`
+export function screenshotCdnName(version, index, hash, locale = null, ext = 'png') {
+  const filename = `${String(index + 1).padStart(2, '0')}-${hash.slice(0, 8)}.${ext}`
   if (locale) {
     return `screenshots/${version}/${locale}/${filename}`
   }
   return `screenshots/${version}/${filename}`
+}
+
+const MAX_README_LENGTH = 12000
+
+function readNormalizedMarkdown(filePath) {
+  if (!fs.existsSync(filePath)) return ''
+  try {
+    const raw = fs.readFileSync(filePath, 'utf8').replace(/^\uFEFF/, '').replace(/\r\n/g, '\n').trim()
+    if (!raw) return ''
+    return raw.length > MAX_README_LENGTH ? raw.slice(0, MAX_README_LENGTH) : raw
+  } catch {
+    return ''
+  }
+}
+
+/** 读取插件目录下 README.md（规范化换行并限长 12000 字符），供官网详情页 SSR 与 SEO 抓取 */
+export function readPluginReadme(pluginDir) {
+  return readNormalizedMarkdown(path.join(pluginDir, 'README.md'))
+}
+
+/**
+ * 读取插件目录下多语言 README（README.en.md / README.en-US.md / README.<BCP47>.md），
+ * 映射为 `{ [locale]: markdown }` 写入 catalog.json 的 `i18n[locale].readme`。
+ * 若同时存在 README.en-US.md 与 README.en.md，优先采用显式完整标签 README.en-US.md。
+ */
+export function readPluginLocalizedReadmes(pluginDir) {
+  if (!fs.existsSync(pluginDir)) return {}
+  const result = {}
+  const entries = fs.readdirSync(pluginDir, { withFileTypes: true })
+  const candidates = []
+  for (const entry of entries) {
+    if (!entry.isFile()) continue
+    const match = /^README\.([A-Za-z0-9_-]+)\.md$/.exec(entry.name)
+    if (!match) continue
+    const rawTag = match[1].replace(/_/g, '-')
+    const locale = rawTag.toLowerCase() === 'en' ? 'en-US' : rawTag
+    if (!LOCALE_TAG_REGEX.test(locale)) continue
+    candidates.push({ fileName: entry.name, locale, isExplicit: rawTag.toLowerCase() !== 'en' })
+  }
+  // 先读短标签（如 README.en.md），再读显式完整标签（如 README.en-US.md），确保完整标签优先覆盖
+  candidates.sort((a, b) => Number(a.isExplicit) - Number(b.isExplicit) || a.fileName.localeCompare(b.fileName))
+  for (const item of candidates) {
+    const text = readNormalizedMarkdown(path.join(pluginDir, item.fileName))
+    if (text) {
+      result[item.locale] = text
+    }
+  }
+  return result
+}
+
+const WEBP_PY_SCRIPT = `
+import io, json, sys
+from PIL import Image
+raw = sys.stdin.buffer.read()
+img = Image.open(io.BytesIO(raw))
+if img.width > 1600:
+    h = max(1, round(img.height * 1600 / img.width))
+    img = img.resize((1600, h), Image.Resampling.LANCZOS)
+out = io.BytesIO()
+img.save(out, format='WEBP', quality=82, method=6)
+buf = out.getvalue()
+header = json.dumps({'w': img.width, 'h': img.height}).encode('utf-8')
+sys.stdout.buffer.write(header + b'\\n' + buf)
+`
+
+/** 将 PNG Buffer 转为高质量 WebP（宽上限 1600px，quality=82），大幅降低 CDN 与官网加载体积 */
+function convertShotToWebp(shot) {
+  const stdout = execFileSync('python', ['-c', WEBP_PY_SCRIPT], {
+    input: shot.data,
+    maxBuffer: 10 * 1024 * 1024,
+    windowsHide: true
+  })
+  const nl = stdout.indexOf(0x0a)
+  if (nl < 0) throw new Error('WebP 转换输出格式异常')
+  const meta = JSON.parse(stdout.subarray(0, nl).toString('utf8'))
+  const data = stdout.subarray(nl + 1)
+  const hash = crypto.createHash('sha256').update(data).digest('hex')
+  return { ...shot, data, width: meta.w, height: meta.h, hash, ext: 'webp' }
 }
 
 /**
@@ -276,35 +355,48 @@ export function resolveCatalogCategories(manifest) {
 }
 
 /**
- * 构建写入 catalog.json / plugins.json 的 i18n 对象，透传合法多语言文本并替换为 CDN 截图 URL
+ * 构建写入 catalog.json / plugins.json 的 i18n 对象，透传合法多语言文本、多语言 README 并替换为 CDN 截图 URL
  */
-export function buildCatalogI18n(manifest, i18nScreenshotsByLocale = {}, { revokedOnly = false } = {}) {
-  const rawI18n = manifest?.i18n
-  if (!rawI18n || typeof rawI18n !== 'object' || Array.isArray(rawI18n)) {
+export function buildCatalogI18n(
+  manifest,
+  i18nScreenshotsByLocale = {},
+  { revokedOnly = false, i18nReadmesByLocale = {} } = {}
+) {
+  const rawI18n = manifest?.i18n && typeof manifest.i18n === 'object' && !Array.isArray(manifest.i18n)
+    ? manifest.i18n
+    : {}
+  const locales = new Set(Object.keys(rawI18n))
+  if (!revokedOnly && i18nReadmesByLocale && typeof i18nReadmesByLocale === 'object') {
+    for (const locale of Object.keys(i18nReadmesByLocale)) {
+      locales.add(locale)
+    }
+  }
+  if (locales.size === 0) {
     return undefined
   }
   const result = {}
-  for (const [locale, entry] of Object.entries(rawI18n)) {
+  for (const locale of locales) {
     if (!LOCALE_TAG_REGEX.test(locale)) continue
-    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+    const entry = rawI18n[locale]
+    const validEntry = entry && typeof entry === 'object' && !Array.isArray(entry) ? entry : {}
     const out = {}
-    if (typeof entry.name === 'string' && entry.name.trim()) {
-      out.name = entry.name.trim()
+    if (typeof validEntry.name === 'string' && validEntry.name.trim()) {
+      out.name = validEntry.name.trim()
     }
-    if (typeof entry.description === 'string' && entry.description.trim()) {
-      out.description = entry.description.trim()
+    if (typeof validEntry.description === 'string' && validEntry.description.trim()) {
+      out.description = validEntry.description.trim()
     }
-    if (typeof entry.revokedReason === 'string' && entry.revokedReason.trim()) {
-      out.revokedReason = entry.revokedReason.trim()
+    if (typeof validEntry.revokedReason === 'string' && validEntry.revokedReason.trim()) {
+      out.revokedReason = validEntry.revokedReason.trim()
     }
     if (!revokedOnly) {
-      if (Array.isArray(entry.keywords)) {
-        const kws = entry.keywords.filter((k) => typeof k === 'string' && k.trim()).map((k) => k.trim())
+      if (Array.isArray(validEntry.keywords)) {
+        const kws = validEntry.keywords.filter((k) => typeof k === 'string' && k.trim()).map((k) => k.trim())
         if (kws.length > 0) out.keywords = kws
       }
-      if (entry.features && typeof entry.features === 'object' && !Array.isArray(entry.features)) {
+      if (validEntry.features && typeof validEntry.features === 'object' && !Array.isArray(validEntry.features)) {
         const featuresOut = {}
-        for (const [code, feat] of Object.entries(entry.features)) {
+        for (const [code, feat] of Object.entries(validEntry.features)) {
           if (!code.trim() || !feat || typeof feat !== 'object' || Array.isArray(feat)) continue
           const featOut = {}
           if (typeof feat.explain === 'string' && feat.explain.trim()) {
@@ -324,6 +416,10 @@ export function buildCatalogI18n(manifest, i18nScreenshotsByLocale = {}, { revok
       const localeShots = i18nScreenshotsByLocale[locale]
       if (Array.isArray(localeShots) && localeShots.length > 0) {
         out.screenshots = localeShots
+      }
+      const localeReadme = i18nReadmesByLocale?.[locale]
+      if (typeof localeReadme === 'string' && localeReadme.trim()) {
+        out.readme = localeReadme.trim().slice(0, MAX_README_LENGTH)
       }
     }
     if (Object.keys(out).length > 0) {
@@ -576,24 +672,24 @@ export async function buildPluginsRelease(options = {}) {
       iconUrl = `${cdnBaseUrl}/${relPrefix}/${iconTargetName}`
     }
 
-    // 5. 截图随版本上传到 CDN（不进安装包），目录里只写地址、说明与尺寸（同步覆盖多语言截图）
-    const screenshots = shotResult.items.map((shot) => {
-      const cdnName = screenshotCdnName(version, shot.index, shot.hash)
+    const webp = Boolean(options.webp)
+    const emitShot = (shot, locale = null) => {
+      const prepared = webp ? convertShotToWebp(shot) : { ...shot, ext: 'png' }
+      const cdnName = screenshotCdnName(version, prepared.index, prepared.hash, locale, prepared.ext)
       const target = path.join(pluginOutputDir, ...cdnName.split('/'))
       fs.mkdirSync(path.dirname(target), { recursive: true })
-      fs.writeFileSync(target, shot.data)
-      return { url: `${cdnBaseUrl}/${relPrefix}/${cdnName}`, title: shot.title, width: shot.width, height: shot.height }
-    })
+      fs.writeFileSync(target, prepared.data)
+      return { url: `${cdnBaseUrl}/${relPrefix}/${cdnName}`, title: prepared.title, width: prepared.width, height: prepared.height }
+    }
+
+    // 5. 截图随版本上传到 CDN（不进安装包），目录里只写地址、说明与尺寸（同步覆盖多语言截图）
+    const screenshots = shotResult.items.map((shot) => emitShot(shot, null))
     const i18nScreenshotsByLocale = {}
     let i18nScreenshotCount = 0
     for (const [locale, localeShots] of Object.entries(shotResult.i18nItems || {})) {
       i18nScreenshotsByLocale[locale] = localeShots.map((shot) => {
-        const cdnName = screenshotCdnName(version, shot.index, shot.hash, locale)
-        const target = path.join(pluginOutputDir, ...cdnName.split('/'))
-        fs.mkdirSync(path.dirname(target), { recursive: true })
-        fs.writeFileSync(target, shot.data)
         i18nScreenshotCount++
-        return { url: `${cdnBaseUrl}/${relPrefix}/${cdnName}`, title: shot.title, width: shot.width, height: shot.height }
+        return emitShot(shot, locale)
       })
     }
     if (screenshots.length || i18nScreenshotCount) {
@@ -617,7 +713,9 @@ export async function buildPluginsRelease(options = {}) {
     const defaultLocale = typeof manifest.defaultLocale === 'string' && LOCALE_TAG_REGEX.test(manifest.defaultLocale)
       ? manifest.defaultLocale
       : undefined
-    const catalogI18n = buildCatalogI18n(manifest, i18nScreenshotsByLocale)
+    const readme = readPluginReadme(dir)
+    const i18nReadmesByLocale = readPluginLocalizedReadmes(dir)
+    const catalogI18n = buildCatalogI18n(manifest, i18nScreenshotsByLocale, { i18nReadmesByLocale })
 
     const pluginMetadata = {
       id: manifest.id,
@@ -625,6 +723,7 @@ export async function buildPluginsRelease(options = {}) {
       name: manifest.name,
       version: manifest.version,
       description: manifest.description,
+      ...(readme ? { readme } : {}),
       author: manifest.author,
       // 保留中文分类数组兼容老客户端；新客户端优先按标准英文 slug categoryId 归类与本地化渲染
       category,
@@ -637,6 +736,12 @@ export async function buildPluginsRelease(options = {}) {
       minZToolsVersion: manifest.minZToolsVersion || '2.0.0',
       // 客户端只认 minAppVersion：低于它时不提供更新、安装前提示先升级客户端
       ...(minAppVersion ? { minAppVersion } : {}),
+      ...(typeof manifest.minClientVersion === 'string' && manifest.minClientVersion.trim()
+        ? { minClientVersion: manifest.minClientVersion.trim() }
+        : {}),
+      ...(Array.isArray(manifest.requiredCapabilities) && manifest.requiredCapabilities.length > 0
+        ? { requiredCapabilities: [...manifest.requiredCapabilities] }
+        : {}),
       requireAdmin: !!manifest.requireAdmin,
       // 平台声明由 plugin.json 的 targets 决定（安全扫描已校验必填与格式），不再默认填「双端」
       targets: manifest.targets,
@@ -742,6 +847,7 @@ async function runCli() {
   const urlPrefix = getArg('--url-prefix', process.env.PLUGIN_URL_PREFIX || 'plugins-v2')
   const failFast = args.includes('--fail-fast')
   const skipScan = args.includes('--skip-scan')
+  const webp = args.includes('--webp')
 
   const result = await buildPluginsRelease({
     pluginsDir,
@@ -749,7 +855,8 @@ async function runCli() {
     cdnBaseUrl,
     urlPrefix,
     failFast,
-    skipScan
+    skipScan,
+    webp
   })
 
   if (!result.success) {

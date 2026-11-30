@@ -41,7 +41,12 @@
         "secure delete",
         "wipe",
         "overwrite",
-        "privacy"
+        "privacy",
+        "file shredder",
+        "permanent delete",
+        "wipe file",
+        "erase permanently",
+        "unrecoverable delete"
       ],
       "screenshots": [
         {
@@ -57,5 +62,15 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "文件粉碎",
+    "彻底删除",
+    "不可恢复删除",
+    "粉碎文件",
+    "强力删文件",
+    "防恢复删除",
+    "安全删除",
+    "shred"
   ]
 }

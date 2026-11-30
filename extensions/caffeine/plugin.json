@@ -64,7 +64,11 @@
         "keep awake",
         "prevent sleep",
         "screen on",
-        "awake"
+        "awake",
+        "stay awake",
+        "no sleep",
+        "no lock",
+        "insomnia"
       ],
       "features": {
         "caffeine-panel": {
@@ -100,5 +104,17 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "防休眠",
+    "常亮",
+    "不锁屏",
+    "屏幕常亮",
+    "防锁屏",
+    "防熄屏",
+    "保持唤醒",
+    "咖啡因",
+    "别休眠",
+    "不黑屏"
   ]
 }

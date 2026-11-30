@@ -69,11 +69,15 @@ test('复制历史结果、置顶结果与示例时，不把输入框里的当�
   assert.equal(host.clipboard.text, '42')
   await view.run(view.item('h-old'), '粘贴到前台')
   assert.deepEqual(host.clipboard.pasted, ['2'])
+  // 输入有效算式时静态示例自动收起，清空输入后示例恢复展示
+  assert.equal(view.items().some((it) => it.props.id === 'eg-0'), false)
+  await view.search('')
   await view.run(view.item('eg-0'), '复制表达式')
   assert.equal(host.clipboard.text, '1024 * 768')
   assert.deepEqual(stored().map((it) => it.expression), ['7*6', '1+1'], '历史里不能出现未被复制过的 9*9')
 
   // 复制当前结果本身仍然记入历史
+  await view.search('9*9')
   await view.run(view.item('calc-success'), '复制计算结果')
   assert.equal(stored()[0].expression, '9*9')
   view.unmount()

@@ -75,7 +75,13 @@
         "tunnel",
         "port forward",
         "git proxy",
-        "npm proxy"
+        "npm proxy",
+        "ssh config",
+        "server",
+        "remote host",
+        "dev proxy",
+        "system proxy",
+        "terminal connect"
       ],
       "features": {
         "ssh-all": {
@@ -120,5 +126,15 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "ssh",
+    "主机管理",
+    "连接服务器",
+    "代理切换",
+    "系统代理",
+    "服务器快捷连接",
+    "远程主机",
+    "proxy"
   ]
 }

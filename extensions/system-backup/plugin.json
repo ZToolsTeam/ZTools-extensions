@@ -37,7 +37,11 @@
         "snapshot",
         "ssh",
         "git",
-        "hosts"
+        "hosts",
+        "config backup",
+        "restore settings",
+        "system backup",
+        "archive config"
       ],
       "screenshots": [
         {
@@ -53,5 +57,14 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "配置备份",
+    "快照备份",
+    "备份设置",
+    "还原配置",
+    "系统快照",
+    "配置恢复",
+    "backup"
   ]
 }

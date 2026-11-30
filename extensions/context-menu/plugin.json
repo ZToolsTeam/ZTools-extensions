@@ -35,7 +35,11 @@
         "windows 11",
         "explorer",
         "registry",
-        "shell"
+        "shell",
+        "shell menu",
+        "explorer menu",
+        "right-click menu",
+        "menu manager"
       ],
       "screenshots": [
         {
@@ -48,5 +52,15 @@
     {
       "path": "screenshots/01.png"
     }
+  ],
+  "keywords": [
+    "右键菜单",
+    "管理右键",
+    "清理右键",
+    "右键精简",
+    "鼠标右键",
+    "右键选项",
+    "context menu",
+    "shell menu"
   ]
 }

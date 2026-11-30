@@ -38,7 +38,13 @@
         "cache",
         "temp files",
         "recycle bin",
-        "disk cleanup"
+        "disk cleanup",
+        "junk cleaner",
+        "clean cache",
+        "free space",
+        "system cleaner",
+        "trash",
+        "purge"
       ],
       "screenshots": [
         {
@@ -51,5 +57,17 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "垃圾清理",
+    "清理垃圾",
+    "清垃圾",
+    "清缓存",
+    "释放空间",
+    "c盘清理",
+    "电脑清理",
+    "临时文件",
+    "回收站",
+    "系统清理"
   ]
 }

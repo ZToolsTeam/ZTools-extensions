@@ -77,7 +77,13 @@
         "gitignore",
         "conventional commits",
         "reset",
-        "revert"
+        "revert",
+        "git helper",
+        "git undo",
+        "rebase",
+        "cheatsheet",
+        "git rescue",
+        "git commands"
       ],
       "features": {
         "git-emergency": {
@@ -122,5 +128,16 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "git",
+    "git救命",
+    "撤销提交",
+    "回滚",
+    "git命令",
+    "git速查",
+    "冲突解决",
+    "提交撤销",
+    "代码回退"
   ]
 }

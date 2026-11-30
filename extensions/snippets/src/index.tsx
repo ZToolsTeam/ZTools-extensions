@@ -30,6 +30,13 @@ import { t } from './i18n.js'
 export * from './types.js'
 export * from './macro-engine.js'
 
+function fencedBlock(content: string): string {
+  const runs = String(content).match(/`+/g) || []
+  const longest = runs.reduce((max, run) => Math.max(max, run.length), 0)
+  const fence = '`'.repeat(Math.max(3, longest + 1))
+  return `${fence}text\n${content}\n${fence}`
+}
+
 function getCategoryIcon(category: SnippetCategory): Icon {
   switch (category) {
     case 'invoice':
@@ -75,8 +82,16 @@ export function SnippetEditForm({ initialData, onSave }: SnippetEditFormProps) {
       })
       return
     }
-    await onSave(payload, initialData)
-    pop()
+    try {
+      await onSave(payload, initialData)
+      pop()
+    } catch (error) {
+      await showToast({
+        style: Toast.Style.Failure,
+        title: t('cannotSaveTitle'),
+        message: error instanceof Error ? error.message : String(error)
+      })
+    }
   }, [initialData, title, category, keyword, content, onSave, pop])
 
   return (
@@ -94,6 +109,7 @@ export function SnippetEditForm({ initialData, onSave }: SnippetEditFormProps) {
         value={title}
         onChange={setTitle}
         placeholder={t('fieldTitlePlaceholder')}
+        autoFocus={true}
       />
       <Form.Dropdown
         id="category"
@@ -270,13 +286,24 @@ export function Snippets({ featureCode = 'snippets-all', initialSnippets }: Snip
   return (
     <List
       isLoading={isLoading}
+      isShowingDetail={true}
       searchText={searchText}
       onSearchTextChange={setSearchText}
       searchBarPlaceholder={t('searchPlaceholder')}
+      actions={
+        <ActionPanel>
+          <Action
+            title={t('newSnippetAction')}
+            icon={Icon.Plus}
+            shortcut={{ modifiers: ['ctrl'], key: 'n' }}
+            onAction={() => push(<SnippetEditForm onSave={handleSaveSnippet} />)}
+          />
+        </ActionPanel>
+      }
       searchBarAccessory={
         <List.Dropdown
           value={categoryFilter}
-          onChange={(value) => { setCategoryFilter(value); setSearchText('') }}
+          onChange={(value) => setCategoryFilter(value)}
           tooltip={t('filterTooltip')}
         >
           <List.Dropdown.Item title={t('filterAll')} value="all" icon={Icon.List} />
@@ -310,7 +337,12 @@ export function Snippets({ featureCode = 'snippets-all', initialSnippets }: Snip
           subtitle={snippets.length === 0 ? t('emptyNoSnippetsSubtitle') : t('emptyNoMatchSubtitle')}
           actions={
             <ActionPanel>
-              <Action title={t('newSnippetAction')} icon={Icon.Plus} onAction={() => push(<SnippetEditForm onSave={handleSaveSnippet} />)} />
+              <Action
+                title={t('newSnippetAction')}
+                icon={Icon.Plus}
+                shortcut={{ modifiers: ['ctrl'], key: 'n' }}
+                onAction={() => push(<SnippetEditForm onSave={handleSaveSnippet} />)}
+              />
             </ActionPanel>
           }
         />
@@ -326,6 +358,26 @@ export function Snippets({ featureCode = 'snippets-all', initialSnippets }: Snip
             { tag: item.keyword ? t('keywordTag', { keyword: item.keyword }) : getSnippetCategoryLabel(item.category) },
             { text: t('useCountText', { count: item.useCount || 0 }) }
           ]}
+          detail={
+            <List.Item.Detail
+              markdown={fencedBlock(item.content)}
+              metadata={
+                <List.Item.Detail.Metadata>
+                  <List.Item.Detail.Metadata.Label
+                    title={t('fieldCategory')}
+                    text={getSnippetCategoryLabel(item.category)}
+                  />
+                  {item.keyword ? (
+                    <List.Item.Detail.Metadata.Label title={t('fieldKeyword')} text={item.keyword} />
+                  ) : null}
+                  <List.Item.Detail.Metadata.Label
+                    title={t('metaUseCount')}
+                    text={t('useCountText', { count: item.useCount || 0 })}
+                  />
+                </List.Item.Detail.Metadata>
+              }
+            />
+          }
           actions={
             <ActionPanel>
               <Action
@@ -336,7 +388,7 @@ export function Snippets({ featureCode = 'snippets-all', initialSnippets }: Snip
               <Action
                 title={t('copyAction')}
                 onAction={() => handleUseSnippet(item, false)}
-                shortcut={{ modifiers: ['ctrl'], key: 'enter' }}
+                shortcut={{ modifiers: ['ctrl'], key: 'return' }}
               />
               <Action
                 title={t('editAction')}
@@ -345,6 +397,12 @@ export function Snippets({ featureCode = 'snippets-all', initialSnippets }: Snip
                 onAction={() =>
                   push(<SnippetEditForm initialData={item} onSave={handleSaveSnippet} />)
                 }
+              />
+              <Action
+                title={t('newSnippetAction')}
+                icon={Icon.Plus}
+                shortcut={{ modifiers: ['ctrl'], key: 'n' }}
+                onAction={() => push(<SnippetEditForm onSave={handleSaveSnippet} />)}
               />
               <Action
                 title={t('deleteAction')}

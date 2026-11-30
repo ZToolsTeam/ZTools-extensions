@@ -84,7 +84,12 @@
         "plain text",
         "fifo",
         "lifo",
-        "queue"
+        "queue",
+        "strip formatting",
+        "paste queue",
+        "sequential paste",
+        "unformatted paste",
+        "fifo paste"
       ],
       "features": {
         "paste-stack-queue": {
@@ -136,5 +141,15 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "纯文本粘贴",
+    "粘贴栈",
+    "去除格式",
+    "清格式粘贴",
+    "批量粘贴",
+    "顺序粘贴",
+    "无格式粘贴",
+    "paste stack"
   ]
 }

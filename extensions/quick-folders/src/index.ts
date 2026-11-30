@@ -11,7 +11,8 @@ import {
   useLocale,
   useNavigation,
   showToast,
-  Toast
+  Toast,
+  confirmAlert
 } from '@ztools/declarative-ui'
 import {
   addCustomFolder,
@@ -215,8 +216,15 @@ export default function QuickFoldersCommand() {
     }
   }
 
-  async function handleRemoveCustom(id: string) {
-    const next = removeCustomFolder(customFolders, id)
+  async function handleRemoveCustom(folder: FolderItem) {
+    const confirmed = await confirmAlert({
+      title: t('confirmRemoveTitle', { name: folder.name }),
+      message: t('confirmRemoveMsg'),
+      primaryAction: { title: t('removeFolderAction'), style: 'destructive' },
+      dismissAction: { title: t('confirmCancel') }
+    })
+    if (!confirmed) return
+    const next = removeCustomFolder(customFolders, folder.id)
     if (await persistCustomFolders(next)) {
       await showToast({ style: Toast.Style.Success, title: t('toastFolderRemoved') })
     }
@@ -292,7 +300,7 @@ export default function QuickFoldersCommand() {
                   title: t('removeFolderAction'),
                   icon: Icon.Trash,
                   style: Action.Style.Destructive,
-                  onAction: () => handleRemoveCustom(f.id)
+                  onAction: () => handleRemoveCustom(f)
                 })
               ]
             : [])
@@ -308,10 +316,24 @@ export default function QuickFoldersCommand() {
     filterBar: {
       summaryText: t('summaryText', { systemCount: folders.length, customCount: customFolders.length }),
       actions: [
-        { id: 'add-folder', title: t('addFolderAction'), icon: Icon.Plus, onAction: () => pickAndAddFolder() },
-        { id: 'manual-add-folder', title: t('manualAddFolderAction'), icon: Icon.Pencil, onAction: () => openManualAddForm() }
+        { id: 'add-folder', title: t('addFolderAction'), icon: Icon.Plus, onAction: () => pickAndAddFolder() }
       ]
     },
+    actions: ActionPanel({
+      children: [
+        Action({
+          title: t('addFolderAction'),
+          icon: Icon.Plus,
+          shortcut: { modifiers: ['ctrl'], key: 'n' },
+          onAction: () => pickAndAddFolder()
+        }),
+        Action({
+          title: t('manualAddFolderAction'),
+          icon: Icon.Pencil,
+          onAction: () => openManualAddForm()
+        })
+      ]
+    }),
     children: [
       custom.length > 0 &&
         List.Section({

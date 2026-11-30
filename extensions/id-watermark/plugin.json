@@ -68,7 +68,12 @@
         "privacy",
         "image",
         "protect",
-        "stamp"
+        "stamp",
+        "id watermark",
+        "add watermark",
+        "photo watermark",
+        "privacy watermark",
+        "protect id"
       ],
       "features": {
         "id-watermark-workbench": {
@@ -102,5 +107,15 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "防盗水印",
+    "证件水印",
+    "身份证水印",
+    "加水印",
+    "图片水印",
+    "仅供办理",
+    "合同水印",
+    "打水印"
   ]
 }

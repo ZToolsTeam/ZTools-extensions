@@ -67,7 +67,13 @@
         "secret",
         "api key",
         "generator",
-        "security"
+        "security",
+        "password manager",
+        "password generator",
+        "secrets",
+        "credentials",
+        "login",
+        "strong password"
       ],
       "features": {
         "vault-list": {
@@ -103,5 +109,17 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "密码保险箱",
+    "密码管理",
+    "存密码",
+    "记密码",
+    "生成密码",
+    "随机密码",
+    "强密码",
+    "密码本",
+    "账号密码",
+    "password"
   ]
 }

@@ -31,7 +31,12 @@
     "otp",
     "验证码",
     "动态口令",
-    "authenticator"
+    "authenticator",
+    "两步验证",
+    "谷歌验证器",
+    "令牌",
+    "安全码",
+    "身份验证器"
   ],
   "category": [
     "安全隐私"
@@ -48,7 +53,12 @@
         "otp",
         "authenticator",
         "security",
-        "codes"
+        "codes",
+        "google authenticator",
+        "two factor",
+        "mfa",
+        "verification code",
+        "token"
       ],
       "screenshots": [
         {

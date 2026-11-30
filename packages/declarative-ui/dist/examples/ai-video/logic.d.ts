@@ -52,7 +52,7 @@ export interface AiVideoBatchResult {
     fromFallback?: boolean;
 }
 export declare const FORBIDDEN_VIDEO_PATH: RegExp;
-export declare const AI_VIDEO_EXTENSIONS: readonly [".mp4", ".mkv", ".mov", ".avi", ".flv", ".webm", ".wmv", ".ts", ".m4v"];
+export declare const AI_VIDEO_EXTENSIONS: readonly ['.mp4', '.mkv', '.mov', '.avi', '.flv', '.webm', '.wmv', '.ts', '.m4v'];
 export declare const AI_VIDEO_SUPPORTED_TEXT = ".mp4 / .mkv / .mov / .avi / .webm";
 export declare const AI_VIDEO_IMPORT_RULES: ExampleImportRules;
 export declare const AI_VIDEO_MODELS: AiVideoModelPreset[];

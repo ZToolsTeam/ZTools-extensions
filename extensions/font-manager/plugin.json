@@ -71,7 +71,12 @@
         "typography",
         "font preview",
         "system fonts",
-        "license"
+        "license",
+        "font",
+        "font manager",
+        "typeface",
+        "preview font",
+        "installed fonts"
       ],
       "features": {
         "font-manager-all": {
@@ -117,5 +122,15 @@
     {
       "path": "screenshots/03-interactive.png"
     }
+  ],
+  "keywords": [
+    "字体管理",
+    "看字体",
+    "预览字体",
+    "已装字体",
+    "找字体",
+    "字体预览",
+    "系统字体",
+    "fonts"
   ]
 }

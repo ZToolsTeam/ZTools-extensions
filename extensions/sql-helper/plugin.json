@@ -76,7 +76,13 @@
         "mybatis",
         "ddl",
         "entity",
-        "codegen"
+        "codegen",
+        "sql formatter",
+        "format sql",
+        "beautify sql",
+        "minify sql",
+        "sql converter",
+        "query format"
       ],
       "features": {
         "sql-formatter": {
@@ -125,5 +131,14 @@
     {
       "path": "screenshots/03-interactive.png"
     }
+  ],
+  "keywords": [
+    "sql格式化",
+    "美化sql",
+    "压缩sql",
+    "sql转换",
+    "建表语句",
+    "sql整理",
+    "sql"
   ]
 }

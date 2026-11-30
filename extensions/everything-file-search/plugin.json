@@ -17,7 +17,12 @@
     "everything",
     "mft",
     "usn",
-    "全盘搜索"
+    "全盘搜索",
+    "搜文件",
+    "搜索文件",
+    "本地搜索",
+    "文件查找",
+    "快速找文件"
   ],
   "permissions": [
     "clipboard",
@@ -50,7 +55,13 @@
         "find files",
         "mft",
         "usn",
-        "search"
+        "search",
+        "find file",
+        "instant search",
+        "local search",
+        "locate file",
+        "spotlight",
+        "search files"
       ],
       "screenshots": [
         {

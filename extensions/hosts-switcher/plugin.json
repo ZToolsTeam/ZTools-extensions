@@ -65,7 +65,12 @@
         "dns",
         "switchhosts",
         "domain mapping",
-        "network"
+        "network",
+        "hosts switcher",
+        "local dns",
+        "etc hosts",
+        "flush dns",
+        "switch hosts"
       ],
       "features": {
         "hosts-all": {
@@ -108,5 +113,15 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "hosts",
+    "域名映射",
+    "改hosts",
+    "切换hosts",
+    "本地域名",
+    "屏蔽域名",
+    "刷新dns",
+    "hosts管理"
   ]
 }

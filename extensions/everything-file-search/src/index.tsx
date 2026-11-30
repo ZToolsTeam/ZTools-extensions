@@ -41,7 +41,44 @@ const platformNames = () => supportsSystemQuickLook()
 const AUTO_SHA256_MAX_BYTES = 64 * 1024 * 1024;
 
 /** 输入停顿多久后才发起检索；同时用递增序号只采用最新一次检索的结果 */
-export const SEARCH_DEBOUNCE_MS = 150;
+export const SEARCH_DEBOUNCE_MS = 120;
+
+/** 每页从底层引擎拉取的最大条数（支持分页续拉） */
+export const PAGE_SIZE = 100;
+
+const SORT_CYCLE_ORDER: readonly SortOption[] = [
+  "relevance",
+  "mtime-desc",
+  "size-desc",
+  "name-asc",
+  "name-desc",
+  "size-asc",
+  "mtime-asc"
+];
+
+function sortOptionLabel(opt: SortOption): string {
+  switch (opt) {
+    case "relevance": return t("sortRelevance");
+    case "name-asc": return t("sortNameAsc");
+    case "name-desc": return t("sortNameDesc");
+    case "size-desc": return t("sortSizeDesc");
+    case "size-asc": return t("sortSizeAsc");
+    case "mtime-desc": return t("sortMtimeDesc");
+    case "mtime-asc": return t("sortMtimeAsc");
+  }
+}
+
+function parentDirectoryOf(dirPath: string): string {
+  const trimmed = dirPath.trim().replace(/[\\/]+$/, "");
+  if (!trimmed) return "";
+  if (/^[a-zA-Z]:$/.test(trimmed)) return "";
+  const sep = trimmed.includes("\\") ? "\\" : "/";
+  const idx = trimmed.lastIndexOf(sep);
+  if (idx <= 0) return sep === "/" && trimmed.length > 1 ? "/" : "";
+  const parent = trimmed.slice(0, idx);
+  if (/^[a-zA-Z]:$/.test(parent)) return `${parent}\\`;
+  return parent;
+}
 
 async function toastResult(res: FileActionResult) {
   await showToast(res.success ? Toast.Style.Success : Toast.Style.Failure, res.message);
@@ -223,10 +260,14 @@ export function FileQuickLookDetailView({
 export default function EverythingFileSearchCommand() {
   useLocale();
   const [query, setQuery] = useState("");
-  const [sortOption, setSortOption] = useState<SortOption>("name-asc");
+  const [sortOption, setSortOption] = useState<SortOption>("relevance");
   const [typeFilter, setTypeFilter] = useState<TypeFilter>("all");
+  const [pathPrefix, setPathPrefix] = useState("");
   // 不在客户端里运行时直接显示提示，不显示任何示例文件
   const [allFiles, setAllFiles] = useState<FileRecord[]>([]);
+  const [totalMatches, setTotalMatches] = useState(0);
+  const [hasMore, setHasMore] = useState(false);
+  const [elapsedMs, setElapsedMs] = useState<number | undefined>(undefined);
   const inClient = isRealElectronHost();
   const [isLoading, setIsLoading] = useState<boolean>(() => inClient);
   const [searchError, setSearchError] = useState("");
@@ -236,7 +277,23 @@ export default function EverythingFileSearchCommand() {
   const searchSeqRef = useRef(0);
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
-  const runSearch = (text: string, delayMs: number) => {
+  const runSearch = (
+    text: string,
+    delayMs: number,
+    overrides?: {
+      typeFilter?: TypeFilter;
+      sortBy?: SortOption;
+      pathPrefix?: string;
+      offset?: number;
+      append?: boolean;
+    }
+  ) => {
+    const activeType = overrides?.typeFilter ?? typeFilter;
+    const activeSort = overrides?.sortBy ?? sortOption;
+    const activePrefix = overrides?.pathPrefix ?? pathPrefix;
+    const offset = overrides?.offset ?? 0;
+    const append = overrides?.append === true;
+
     const seq = ++searchSeqRef.current;
     if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
     setIsLoading(true);
@@ -245,17 +302,38 @@ export default function EverythingFileSearchCommand() {
       let results: FileRecord[] = [];
       let notice = "";
       let failure = "";
+      let matchedTotal = 0;
+      let more = false;
+      let costMs: number | undefined;
       try {
-        const outcome = await searchLocalFilesDetailed(text, 50);
+        const outcome = await searchLocalFilesDetailed(text, PAGE_SIZE, undefined, {
+          offset,
+          typeFilter: activeType,
+          sortBy: activeSort,
+          pathPrefix: activePrefix
+        });
         results = outcome.files;
         notice = outcome.scopeNotice;
+        matchedTotal = outcome.totalMatches;
+        more = outcome.hasMore;
+        costMs = outcome.elapsedMs;
       } catch (err) {
         failure = err instanceof Error ? err.message : String(err);
       }
       if (seq !== searchSeqRef.current) return;
       setSearchError(failure);
       setScopeNotice(notice);
-      setAllFiles(results);
+      setTotalMatches(matchedTotal);
+      setHasMore(more);
+      setElapsedMs(costMs);
+      if (append) {
+        setAllFiles((prev) => {
+          const seen = new Set(prev.map((item) => item.path));
+          return [...prev, ...results.filter((item) => !seen.has(item.path))];
+        });
+      } else {
+        setAllFiles(results);
+      }
       setIsLoading(false);
     }, delayMs);
   };
@@ -263,6 +341,34 @@ export default function EverythingFileSearchCommand() {
   const handleSearchTextChange = (text: string) => {
     setQuery(text);
     runSearch(text, SEARCH_DEBOUNCE_MS);
+  };
+
+  const handleTypeFilterChange = (nextType: TypeFilter) => {
+    setTypeFilter(nextType);
+    if (inClient) {
+      runSearch(query, 0, { typeFilter: nextType, offset: 0, append: false });
+    }
+  };
+
+  const handleCycleSort = () => {
+    const idx = SORT_CYCLE_ORDER.indexOf(sortOption);
+    const nextSort = SORT_CYCLE_ORDER[(idx + 1) % SORT_CYCLE_ORDER.length] ?? "relevance";
+    setSortOption(nextSort);
+    if (inClient) {
+      runSearch(query, 0, { sortBy: nextSort, offset: 0, append: false });
+    }
+  };
+
+  const handleScopeDirectory = (nextDir: string) => {
+    setPathPrefix(nextDir);
+    if (inClient) {
+      runSearch(query, 0, { pathPrefix: nextDir, offset: 0, append: false });
+    }
+  };
+
+  const handleLoadMore = () => {
+    if (!inClient || isLoading || !hasMore) return;
+    runSearch(query, 0, { offset: allFiles.length, append: true });
   };
 
   useEffect(() => {
@@ -277,7 +383,7 @@ export default function EverythingFileSearchCommand() {
     };
   }, []);
 
-  // 排序与筛选后的展示列表
+  // 底层已按 typeFilter 与 sortOption 过滤排序；本地兜底再按 relevance / 同口径校验一次
   const displayedFiles = sortAndFilterFiles(allFiles, sortOption, typeFilter);
   const totalSizeBytes = displayedFiles.reduce((acc, f) => acc + (f.isDir ? 0 : f.size || 0), 0);
 
@@ -310,6 +416,35 @@ export default function EverythingFileSearchCommand() {
   };
 
   const notInClientMsg = getNotInClientMessage();
+  const scopeParts: string[] = [];
+  if (pathPrefix) scopeParts.push(t("scopeDirPrefix", { dir: truncatePath(pathPrefix, 32) }));
+  if (scopeNotice) scopeParts.push(scopeNotice);
+  const scopeLead = scopeParts.length > 0 ? `${scopeParts.join(" · ")} · ` : "";
+  const elapsedText = elapsedMs !== undefined && elapsedMs >= 0
+    ? t("summaryElapsed", { ms: elapsedMs < 10 ? elapsedMs.toFixed(1) : Math.round(elapsedMs) })
+    : "";
+  const remainingCount = Math.max(0, totalMatches - displayedFiles.length);
+  const filterBarActions = [
+    {
+      id: "cycle-sort",
+      title: t("sortCycleBtn", { label: sortOptionLabel(sortOption) }),
+      onAction: handleCycleSort
+    },
+    ...(pathPrefix
+      ? [{
+          id: "exit-dir-scope",
+          title: t("exitDirBtn"),
+          onAction: () => handleScopeDirectory("")
+        }]
+      : []),
+    ...(hasMore && remainingCount > 0
+      ? [{
+          id: "load-more",
+          title: t("loadMoreBtn", { count: Math.min(PAGE_SIZE, remainingCount) }),
+          onAction: handleLoadMore
+        }]
+      : [])
+  ];
 
   return (
     <List
@@ -322,41 +457,42 @@ export default function EverythingFileSearchCommand() {
           ? t("summarySearchFailed", { error: notInClientMsg })
           : searchError
             ? t("summarySearchFailed", { error: searchError })
-            : t("summaryMatched", {
-                scope: scopeNotice ? `${scopeNotice} · ` : "",
-                count: displayedFiles.length,
-                size: formatBytes(totalSizeBytes),
-                queryPart: query ? t("summaryQueryPart", { query }) : ""
-              })
+            : totalMatches > displayedFiles.length
+              ? t("summaryMatchedWithTotal", {
+                  scope: scopeLead,
+                  count: displayedFiles.length,
+                  total: totalMatches,
+                  size: formatBytes(totalSizeBytes),
+                  elapsed: elapsedText,
+                  queryPart: query ? t("summaryQueryPart", { query }) : ""
+                })
+              : t("summaryMatched", {
+                  scope: scopeLead,
+                  count: displayedFiles.length,
+                  size: formatBytes(totalSizeBytes),
+                  queryPart: `${elapsedText}${query ? t("summaryQueryPart", { query }) : ""}`
+                }),
+        actions: inClient ? filterBarActions : []
       }}
       searchBarAccessory={
         <List.Dropdown
           tooltip={t("dropdownTooltip")}
+          value={`type:${typeFilter}`}
           onChange={(val: string) => {
-            if (val.startsWith("sort:")) {
-              setSortOption(val.replace("sort:", "") as SortOption);
-            } else if (val.startsWith("type:")) {
-              setTypeFilter(val.replace("type:", "") as TypeFilter);
+            if (val.startsWith("type:")) {
+              handleTypeFilterChange(val.replace("type:", "") as TypeFilter);
             }
           }}
         >
           <List.Dropdown.Section title={t("secTypeFilter")}>
             <List.Dropdown.Item title={t("typeAll")} value="type:all" />
+            <List.Dropdown.Item title={t("typeFolder")} value="type:folder" />
             <List.Dropdown.Item title={t("typeDocument")} value="type:document" />
             <List.Dropdown.Item title={t("typeImage")} value="type:image" />
             <List.Dropdown.Item title={t("typeVideo")} value="type:video" />
             <List.Dropdown.Item title={t("typeAudio")} value="type:audio" />
             <List.Dropdown.Item title={t("typeArchive")} value="type:archive" />
             <List.Dropdown.Item title={t("typeCode")} value="type:code" />
-            <List.Dropdown.Item title={t("typeFolder")} value="type:folder" />
-          </List.Dropdown.Section>
-          <List.Dropdown.Section title={t("secSortOption")}>
-            <List.Dropdown.Item title={t("sortNameAsc")} value="sort:name-asc" />
-            <List.Dropdown.Item title={t("sortNameDesc")} value="sort:name-desc" />
-            <List.Dropdown.Item title={t("sortSizeDesc")} value="sort:size-desc" />
-            <List.Dropdown.Item title={t("sortSizeAsc")} value="sort:size-asc" />
-            <List.Dropdown.Item title={t("sortMtimeDesc")} value="sort:mtime-desc" />
-            <List.Dropdown.Item title={t("sortMtimeAsc")} value="sort:mtime-asc" />
           </List.Dropdown.Section>
         </List.Dropdown>
       }
@@ -398,7 +534,7 @@ export default function EverythingFileSearchCommand() {
                   <Action
                     title={t("actionRevealInFm", { fm: platformNames().manager })}
                     icon={Icon.Folder}
-                    shortcut={{ modifiers: ["ctrl"], key: "enter" }}
+                    shortcut={{ modifiers: ["ctrl"], key: "return" }}
                     onAction={async () => toastResult(await revealFile(file.path))}
                   />
                   {/* 系统快速预览只在 macOS 上有；Windows 上不提供，避免把「在资源管理器中定位」当成预览成功 */}
@@ -413,10 +549,38 @@ export default function EverythingFileSearchCommand() {
                   <Action.Push
                     title={t("actionInstantPreview")}
                     icon={Icon.Eye}
-                    shortcut={{ modifiers: ["ctrl", "shift"], key: "y" }}
+                    shortcut={{ modifiers: [], key: "space" }}
                     target={() => <FileQuickLookDetailView file={file} />}
                   />
                 </ActionPanel.Section>
+
+                {(isDir || pathPrefix) ? (
+                  <ActionPanel.Section title={t("secDirectoryNav")}>
+                    {isDir ? (
+                      <Action
+                        title={t("actionSearchInDir")}
+                        icon={Icon.Folder}
+                        shortcut={{ modifiers: ["ctrl"], key: "arrowRight" }}
+                        onAction={() => handleScopeDirectory(file.path)}
+                      />
+                    ) : null}
+                    {pathPrefix ? (
+                      <Action
+                        title={t("actionParentDirScope")}
+                        icon={Icon.ArrowLeft}
+                        shortcut={{ modifiers: ["ctrl"], key: "arrowLeft" }}
+                        onAction={() => handleScopeDirectory(parentDirectoryOf(pathPrefix))}
+                      />
+                    ) : null}
+                    {pathPrefix ? (
+                      <Action
+                        title={t("actionExitDirScope")}
+                        icon={Icon.Globe}
+                        onAction={() => handleScopeDirectory("")}
+                      />
+                    ) : null}
+                  </ActionPanel.Section>
+                ) : null}
 
                 <ActionPanel.Section title={t("secQuickCopy")}>
                   <Action.CopyToClipboard

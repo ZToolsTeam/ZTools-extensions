@@ -41,7 +41,7 @@ export interface OcrBatchResult {
     error?: string;
     fromFallback?: boolean;
 }
-export declare const OCR_IMAGE_EXTENSIONS: readonly [".png", ".jpg", ".jpeg", ".webp", ".bmp", ".gif", ".tiff"];
+export declare const OCR_IMAGE_EXTENSIONS: readonly ['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.tiff'];
 export declare const OCR_SUPPORTED_TEXT = ".png / .jpg / .jpeg / .webp / .bmp / .gif / .tiff";
 /** OCR 文件夹导入规则：单次上限 100 张图片 */
 export declare const OCR_IMPORT_RULES: ExampleImportRules;

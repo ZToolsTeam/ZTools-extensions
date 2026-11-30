@@ -436,17 +436,6 @@ export default function KillProcessCommand() {
                       shortcut={{ modifiers: ["ctrl", "shift"], key: "c" }}
                     />
                   ) : null}
-                  <Action.CopyToClipboard
-                    title={t("copyTaskkillCmd")}
-                    content={`taskkill /F /PID ${proc.pid}`}
-                    icon={Icon.CopyClipboard}
-                  />
-                  <Action
-                    title={t("refreshList")}
-                    icon={Icon.Repeat}
-                    shortcut={{ modifiers: ["ctrl"], key: "r" }}
-                    onAction={handleRefresh}
-                  />
                 </ActionPanel>
               }
             />

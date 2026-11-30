@@ -21,7 +21,11 @@
     "process",
     "kill",
     "cpu",
-    "内存占用"
+    "内存占用",
+    "谁占了端口",
+    "cpu高",
+    "内存高",
+    "杀端口"
   ],
   "features": [
     {
@@ -86,7 +90,13 @@
         "cpu",
         "memory",
         "netstat",
-        "task manager"
+        "task manager",
+        "process monitor",
+        "port lookup",
+        "kill port",
+        "top",
+        "pid",
+        "activity monitor"
       ],
       "features": {
         "kill-high-cpu": {

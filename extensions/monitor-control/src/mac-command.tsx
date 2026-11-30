@@ -20,7 +20,7 @@ function LevelForm({ title, initial, apply }: { title: string; initial: string; 
     finally { guard.current = false; if (alive.current) setBusy(false) }
   }
   return <Form navigationTitle={title} isLoading={busy} actions={<ActionPanel><Action.SubmitForm title={t('applyAndVerifyAction')} onSubmit={submit} /></ActionPanel>}>
-    <Form.TextField id="level" title={t('targetPercentField')} value={value} onChange={setValue} />
+    <Form.TextField id="level" title={t('targetPercentField')} value={value} autoFocus onChange={setValue} />
     <Form.Description title={t('descriptionField')} text={error || t('levelFormHint')} />
   </Form>
 }

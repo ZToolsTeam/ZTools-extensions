@@ -351,10 +351,10 @@ export function BatchAudioCommand() {
     if (hasSize) {
       const volRatio = Math.max(10, Math.min(100, Math.round((f.sizeBytes! / maxAudioBytes) * 100)))
       accessories.push({ progress: { value: volRatio } })
-      accessories.push({ tag: { value: `→ .${outExt.toUpperCase()} ~${formatBytes(estOut!)}` } })
+      accessories.push({ tag: { value: isItemRunning ? t('tagProcessing') : `→ .${outExt.toUpperCase()} ~${formatBytes(estOut!)}` } })
       accessories.push({ text: formatBytes(f.sizeBytes!) })
     } else {
-      accessories.push({ tag: { value: `→ .${outExt.toUpperCase()}` } })
+      accessories.push({ tag: { value: isItemRunning ? t('tagProcessing') : `→ .${outExt.toUpperCase()}` } })
       accessories.push({ text: t('sizeUnknown') })
     }
 
@@ -474,22 +474,43 @@ export function BatchAudioCommand() {
     }),
     filterBar: FilterBar({
       summaryText,
-      actions: [
-        {
-          id: 'pick-files',
-          label: t('btnPickFiles'),
-          title: t('btnPickFiles'),
-          style: 'secondary',
-          onAction: handlePickAudioFiles
-        },
-        {
-          id: 'pick-folder',
-          label: t('btnPickFolder'),
-          title: t('btnPickFolder'),
-          style: 'secondary',
-          onAction: handlePickAudioFolder
-        }
-      ]
+      actions:
+        selectedFiles.length > 0
+          ? [
+              {
+                id: 'pick-files',
+                label: t('btnPickFiles'),
+                title: t('btnPickFiles'),
+                style: 'secondary',
+                onAction: handlePickAudioFiles
+              },
+              {
+                id: 'run-batch',
+                label: isProcessing ? t('btnProcessing') : t('btnRunBatch', { count: selectedFiles.length }),
+                title: isProcessing ? t('btnProcessing') : t('btnRunBatch', { count: selectedFiles.length }),
+                style: 'primary',
+                disabled: isProcessing,
+                onAction: () => {
+                  void handleRunBatchChecked()
+                }
+              }
+            ]
+          : [
+              {
+                id: 'pick-files',
+                label: t('btnPickFiles'),
+                title: t('btnPickFiles'),
+                style: 'secondary',
+                onAction: handlePickAudioFiles
+              },
+              {
+                id: 'pick-folder',
+                label: t('btnPickFolder'),
+                title: t('btnPickFolder'),
+                style: 'secondary',
+                onAction: handlePickAudioFolder
+              }
+            ]
     }),
     workbenchPanel: {
       title: t('wbTitle'),

@@ -40,7 +40,13 @@
         "screen color",
         "hex",
         "rgb",
-        "hsl"
+        "hsl",
+        "screen color picker",
+        "pipette",
+        "pick color",
+        "grab color",
+        "color sampler",
+        "hex picker"
       ],
       "screenshots": [
         {
@@ -56,5 +62,16 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "屏幕取色",
+    "吸管",
+    "吸色",
+    "取屏幕颜色",
+    "抓颜色",
+    "屏幕吸管",
+    "滴管",
+    "拾色器",
+    "eyedropper"
   ]
 }

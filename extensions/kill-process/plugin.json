@@ -36,7 +36,13 @@
         "task manager",
         "terminate",
         "cpu",
-        "memory"
+        "memory",
+        "kill process",
+        "end task",
+        "force quit",
+        "frozen app",
+        "kill app",
+        "stop process"
       ],
       "screenshots": [
         {
@@ -49,5 +55,16 @@
     {
       "path": "screenshots/01.png"
     }
+  ],
+  "keywords": [
+    "结束进程",
+    "杀进程",
+    "强杀",
+    "软件卡死",
+    "强制关闭",
+    "任务管理器",
+    "关不掉",
+    "杀掉程序",
+    "kill"
   ]
 }

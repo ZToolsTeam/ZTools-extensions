@@ -37,7 +37,12 @@
         "memory",
         "temp files",
         "cleanup",
-        "processes"
+        "processes",
+        "speed up",
+        "ram",
+        "optimize",
+        "performance",
+        "lag"
       ],
       "screenshots": [
         {
@@ -53,5 +58,16 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "开机启动项",
+    "加速",
+    "清理内存",
+    "内存加速",
+    "电脑卡顿",
+    "优化加速",
+    "释放内存",
+    "系统加速",
+    "启动项"
   ]
 }

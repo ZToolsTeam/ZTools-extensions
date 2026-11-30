@@ -56,7 +56,12 @@
         "optimize",
         "react",
         "vue",
-        "data uri"
+        "data uri",
+        "svg preview",
+        "svg optimizer",
+        "svg to png",
+        "icon viewer",
+        "vector"
       ],
       "features": {
         "svg-icon-studio": {
@@ -85,5 +90,14 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "svg预览",
+    "svg压缩",
+    "看svg",
+    "svg转png",
+    "图标预览",
+    "优化svg",
+    "svg工具"
   ]
 }

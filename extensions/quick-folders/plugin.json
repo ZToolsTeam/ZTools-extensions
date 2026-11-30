@@ -40,7 +40,12 @@
         "desktop",
         "downloads",
         "appdata",
-        "temp"
+        "temp",
+        "favorite folders",
+        "bookmarks folder",
+        "open desktop",
+        "open downloads",
+        "directory shortcuts"
       ],
       "screenshots": [
         {
@@ -56,5 +61,15 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "常用文件夹",
+    "快捷目录",
+    "打开桌面",
+    "打开下载",
+    "收藏文件夹",
+    "快速进目录",
+    "文件夹收藏",
+    "直达目录"
   ]
 }

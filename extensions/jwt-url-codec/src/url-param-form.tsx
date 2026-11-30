@@ -54,6 +54,7 @@ export function UrlParamForm({
         placeholder={t('urlParamKeyPlaceholder')}
         value={paramKey}
         onChange={setParamKey}
+        autoFocus={true}
       />
       <Form.TextArea
         id="value"

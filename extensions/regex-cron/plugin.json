@@ -76,7 +76,11 @@
         "cron",
         "crontab",
         "tester",
-        "schedule"
+        "schedule",
+        "regular expression",
+        "cron parser",
+        "regex tester",
+        "pattern"
       ],
       "features": {
         "regex-dict": {
@@ -124,5 +128,15 @@
     {
       "path": "screenshots/03-interactive.png"
     }
+  ],
+  "keywords": [
+    "正则",
+    "正则表达式",
+    "测正则",
+    "cron",
+    "定时任务表达式",
+    "crontab",
+    "正则测试",
+    "regex"
   ]
 }

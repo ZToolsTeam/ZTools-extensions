@@ -46,7 +46,13 @@
         "history",
         "screen",
         "image",
-        "pin"
+        "pin",
+        "screen capture",
+        "snip",
+        "snipping tool",
+        "capture screen",
+        "screenshot history",
+        "print screen"
       ],
       "screenshots": [
         {
@@ -62,5 +68,16 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "截图",
+    "截屏",
+    "截图历史",
+    "刚才的截图",
+    "找截图",
+    "区域截图",
+    "全屏截图",
+    "抓图",
+    "screenshot"
   ]
 }

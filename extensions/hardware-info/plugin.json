@@ -41,7 +41,10 @@
         "ram",
         "disk",
         "system info",
-        "specs"
+        "specs",
+        "gpu",
+        "motherboard",
+        "pc specs"
       ],
       "screenshots": [
         {
@@ -54,5 +57,17 @@
     {
       "path": "screenshots/01.png"
     }
+  ],
+  "keywords": [
+    "硬件信息",
+    "看配置",
+    "电脑配置",
+    "显卡",
+    "cpu",
+    "内存型号",
+    "硬盘信息",
+    "主板",
+    "系统配置",
+    "鲁大师"
   ]
 }

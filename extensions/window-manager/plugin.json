@@ -20,7 +20,14 @@
     "左右分屏",
     "窗口居中",
     "多显示器",
-    "window"
+    "window",
+    "分屏",
+    "左半屏",
+    "右半屏",
+    "最大化",
+    "窗口排版",
+    "排列窗口",
+    "分屏工具"
   ],
   "features": [
     {
@@ -119,7 +126,15 @@
         "split",
         "tiling",
         "center",
-        "multi-monitor"
+        "multi-monitor",
+        "window manager",
+        "split screen",
+        "snap window",
+        "tile window",
+        "center window",
+        "maximize",
+        "window layout",
+        "resize window"
       ],
       "features": {
         "win-snap-half": {

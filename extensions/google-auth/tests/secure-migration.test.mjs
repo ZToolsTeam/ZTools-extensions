@@ -80,7 +80,7 @@ test('[故障注入] 写入加密存储失败：明文保留不删，进入可�
 
   // 故障消除后重新读取：完成迁移
   ss.faults.set = null
-  await view.run(view.items()[0], '添加新账号') // 仍被拦截（状态未刷新）
+  await view.run(view.tree(), '添加 2FA 账号') // 仍被拦截（状态未刷新）
   assert.deepEqual(plain(), JSON.parse(JSON.stringify(old)))
   view.unmount()
   const again = await open()

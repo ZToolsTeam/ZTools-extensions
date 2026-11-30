@@ -57,7 +57,13 @@
         "querystring",
         "hmac",
         "decode",
-        "encode"
+        "encode",
+        "jwt decode",
+        "url parser",
+        "query params",
+        "url decode",
+        "bearer token",
+        "inspect jwt"
       ],
       "features": {
         "jwt-url-codec": {
@@ -86,5 +92,15 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "jwt",
+    "jwt解析",
+    "token解析",
+    "url解析",
+    "链接参数",
+    "网址参数",
+    "解析token",
+    "解码jwt"
   ]
 }

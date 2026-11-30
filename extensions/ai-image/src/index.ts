@@ -484,7 +484,9 @@ export function AiImageCommand() {
       const volRatio = Math.max(10, Math.min(100, Math.round((f.sizeBytes / maxKnownBytes) * 100)))
       accessories.push({ progress: { value: volRatio } })
     }
-    if (outcome) {
+    if (isItemProcessing) {
+      accessories.push({ tag: { value: t('tagProcessing') } })
+    } else if (outcome) {
       accessories.push(
         outcome.ok
           ? { tag: { value: outcome.resolution ? t('tagOutputWithRes', { res: outcome.resolution }) : t('tagOutput') } }
@@ -628,28 +630,52 @@ export function AiImageCommand() {
     }),
     filterBar: FilterBar({
       summaryText,
-      actions: [
-        {
-          id: 'pick-files',
-          label: t('btnPickFiles'),
-          title: t('btnPickFiles'),
-          icon: Icon.Document,
-          style: 'secondary',
-          onAction: () => {
-            void handlePickFiles()
-          }
-        },
-        {
-          id: 'pick-folder',
-          label: t('btnPickFolder'),
-          title: t('btnPickFolder'),
-          icon: Icon.Folder,
-          style: 'secondary',
-          onAction: () => {
-            void handlePickFolder()
-          }
-        }
-      ]
+      actions:
+        selectedFiles.length > 0 && activeEngine.available
+          ? [
+              {
+                id: 'pick-files',
+                label: t('btnPickFiles'),
+                title: t('btnPickFiles'),
+                icon: Icon.Document,
+                style: 'secondary',
+                onAction: () => {
+                  void handlePickFiles()
+                }
+              },
+              {
+                id: 'run-batch',
+                label: isProcessing ? t('btnProcessing') : t('btnRunBatch', { count: selectedFiles.length }),
+                title: isProcessing ? t('btnProcessing') : t('btnRunBatch', { count: selectedFiles.length }),
+                style: 'primary',
+                disabled: isProcessing,
+                onAction: () => {
+                  void runBatch(selectedFiles, true)
+                }
+              }
+            ]
+          : [
+              {
+                id: 'pick-files',
+                label: t('btnPickFiles'),
+                title: t('btnPickFiles'),
+                icon: Icon.Document,
+                style: 'secondary',
+                onAction: () => {
+                  void handlePickFiles()
+                }
+              },
+              {
+                id: 'pick-folder',
+                label: t('btnPickFolder'),
+                title: t('btnPickFolder'),
+                icon: Icon.Folder,
+                style: 'secondary',
+                onAction: () => {
+                  void handlePickFolder()
+                }
+              }
+            ]
     }),
     workbenchPanel: {
       title: t('wbTitle'),

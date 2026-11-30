@@ -756,22 +756,39 @@ export function MultiDownloadCommand() {
     }),
     filterBar: {
       summaryText,
-      actions: [
-        {
-          id: "pick-files",
-          label: t("btnPickFiles"),
-          title: t("btnPickFiles"),
-          style: "secondary",
-          onAction: handlePickFiles
-        },
-        {
-          id: "pick-folder",
-          label: t("btnPickFolder"),
-          title: t("btnPickFolder"),
-          style: "secondary",
-          onAction: handlePickFolder
-        }
-      ]
+      actions: activeDownloadUrl
+        ? [
+            {
+              id: "start-download",
+              label: t("actionDownloadLink"),
+              title: t("actionDownloadLink"),
+              style: "primary",
+              onAction: () => void handleStartDownload()
+            },
+            {
+              id: "pick-files",
+              label: t("btnPickFiles"),
+              title: t("btnPickFiles"),
+              style: "secondary",
+              onAction: handlePickFiles
+            }
+          ]
+        : [
+            {
+              id: "pick-files",
+              label: t("btnPickFiles"),
+              title: t("btnPickFiles"),
+              style: "secondary",
+              onAction: handlePickFiles
+            },
+            {
+              id: "pick-folder",
+              label: t("btnPickFolder"),
+              title: t("btnPickFolder"),
+              style: "secondary",
+              onAction: handlePickFolder
+            }
+          ]
     },
     subList: {
       title: t("subListTitle", {

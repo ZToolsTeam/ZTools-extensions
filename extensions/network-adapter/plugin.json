@@ -39,7 +39,14 @@
         "ip",
         "mac",
         "dns",
-        "gateway"
+        "gateway",
+        "network adapter",
+        "ip address",
+        "mac address",
+        "ethernet",
+        "wifi adapter",
+        "network interface",
+        "my ip"
       ],
       "screenshots": [
         {
@@ -55,5 +62,16 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "网卡管理",
+    "看ip",
+    "本机ip",
+    "mac地址",
+    "禁用网卡",
+    "重启网卡",
+    "以太网",
+    "wifi网卡",
+    "网络适配器"
   ]
 }

@@ -81,7 +81,11 @@
         "text recognition",
         "screenshot",
         "extract text",
-        "offline"
+        "offline",
+        "image to text",
+        "screenshot ocr",
+        "copy text from image",
+        "scan text"
       ],
       "features": {
         "ocr-region": {
@@ -125,5 +129,16 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "文字识别",
+    "识字",
+    "图片转文字",
+    "截图识字",
+    "提取文字",
+    "扫文字",
+    "图文识别",
+    "ocr",
+    "复制图片文字"
   ]
 }

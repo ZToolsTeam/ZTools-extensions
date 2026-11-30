@@ -79,6 +79,7 @@ export function HostsProfileForm({
         placeholder={t('winFieldNamePlaceholder')}
         value={name}
         onChange={setName}
+        autoFocus={true}
       />
       <Form.TextArea
         id="rawContent"

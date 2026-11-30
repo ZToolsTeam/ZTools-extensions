@@ -119,6 +119,7 @@ function renderTodoFormView(options: {
         placeholder: t("titlePlaceholder"),
         value: options.title,
         error: options.error,
+        autoFocus: true,
         onChange: options.onTitleChange
       }),
       Form.Dropdown(
@@ -285,8 +286,15 @@ export default function TodoCommand() {
     await showToast(Toast.Style.Success, completed ? t("markedCompleted") : t("markedIncomplete"));
   };
 
-  const handleDelete = async (id: string) => {
-    if (await commit(current => deleteTodoItem(current, id))) await showToast(Toast.Style.Success, t("todoDeleted"));
+  const handleDelete = async (item: TodoItem) => {
+    const confirmed = await confirmAlert({
+      title: t("deleteConfirmTitle", { title: item.title }),
+      message: t("deleteConfirmMsg"),
+      primaryAction: { title: t("deleteConfirmPrimary"), style: "destructive" },
+      dismissAction: { title: t("cancel") }
+    });
+    if (!confirmed) return;
+    if (await commit(current => deleteTodoItem(current, item.id))) await showToast(Toast.Style.Success, t("todoDeleted"));
   };
 
   const handleClearCompleted = async () => {
@@ -324,6 +332,7 @@ export default function TodoCommand() {
       const item = createTodo(title, "medium");
       if (await commit(current => [item, ...current])) {
         setSearchText("");
+        if (filter === "completed") setFilter("all");
         await showToast(Toast.Style.Success, t("todoAdded"));
       }
     } catch (err: unknown) {
@@ -341,7 +350,11 @@ export default function TodoCommand() {
     push(() =>
       CreateTodoForm({
         initialTitle,
-        onCreated: (newTodo) => commit(current => [newTodo, ...current])
+        onCreated: async (newTodo) => {
+          const ok = await commit(current => [newTodo, ...current]);
+          if (ok && filter === "completed") setFilter("all");
+          return ok;
+        }
       })
     );
   };
@@ -399,6 +412,7 @@ export default function TodoCommand() {
     Action({
       title: t("newTodo"),
       icon: Icon.Plus,
+      shortcut: { modifiers: ["ctrl"], key: "n" },
       onAction: () => handleOpenCreateForm()
     }),
     // 没有已完成项时不提供「清空已完成」，避免空状态下次动作是无效操作
@@ -430,6 +444,20 @@ export default function TodoCommand() {
       searchBarPlaceholder: t("searchPlaceholder"),
       searchText,
       onSearchTextChange: (text: string) => setSearchText(text),
+      ...(loadError ? {} : {
+        filterBar: {
+          actions: [
+            {
+              id: "new-todo",
+              label: t("newTodoBtn"),
+              title: t("newTodo"),
+              icon: Icon.Plus,
+              style: "primary",
+              onAction: () => handleOpenCreateForm(searchText.trim())
+            }
+          ]
+        }
+      }),
       searchBarAccessory: List.Dropdown(
         {
           tooltip: t("filterTooltip"),
@@ -486,6 +514,7 @@ export default function TodoCommand() {
                 Action({
                   title: t("editTodo"),
                   icon: Icon.Pencil,
+                  shortcut: { modifiers: ["ctrl"], key: "e" },
                   onAction: () => handleOpenEditForm(item)
                 }),
                 Action.CopyToClipboard({
@@ -496,7 +525,9 @@ export default function TodoCommand() {
                 Action({
                   title: t("deleteTodo"),
                   icon: Icon.Trash,
-                  onAction: () => handleDelete(item.id)
+                  style: Action.Style.Destructive,
+                  shortcut: { modifiers: ["ctrl"], key: "backspace" },
+                  onAction: () => handleDelete(item)
                 })
               ])
             })

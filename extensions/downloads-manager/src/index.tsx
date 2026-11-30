@@ -395,7 +395,7 @@ export default function DownloadsManagerCommand(props?: {
         key="reveal"
         title={t('actionRevealFolder')}
         icon={Icon.Folder}
-        shortcut={{ modifiers: ['ctrl'], key: 'enter' }}
+        shortcut={{ modifiers: ['ctrl'], key: 'return' }}
         onAction={async () => {
           const ok = await revealDownloadItem(item.path)
           await showToast({
@@ -527,7 +527,38 @@ export default function DownloadsManagerCommand(props?: {
       searchText={searchQuery}
       onSearchTextChange={(q: string) => setSearchQuery(q)}
       filterBar={{
-        summaryText: loadError ? t('summaryLoadError') : filteredSummaryText(filteredEntries.length, summary.totalCount, summary.sources.length, summary.partial, summary.scanIssues.length)
+        summaryText: loadError ? t('summaryLoadError') : filteredSummaryText(filteredEntries.length, summary.totalCount, summary.sources.length, summary.partial, summary.scanIssues.length),
+        actions: [
+          {
+            id: 'open-download-dir',
+            label: t('btnOpenDownloadDir'),
+            title: t('btnOpenDownloadDir'),
+            icon: Icon.Folder,
+            style: 'primary',
+            onAction: () => {
+              const targetDir = summary.downloadDir || summary.sources[0]?.path || ''
+              if (!targetDir) {
+                void showToast({ style: Toast.Style.Failure, title: t('toastNoDownloadDir') })
+                return
+              }
+              void openDownloadItem(targetDir).then((ok) => {
+                if (!ok) {
+                  void showToast({ style: Toast.Style.Failure, title: t('toastOpenFailed'), message: targetDir })
+                }
+              })
+            }
+          },
+          {
+            id: 'refresh-downloads',
+            label: t('btnRefresh'),
+            title: t('actionRefreshAll'),
+            icon: Icon.ArrowClockwise,
+            style: 'secondary',
+            onAction: () => {
+              void reloadDownloads(customDirs)
+            }
+          }
+        ]
       }}
       searchBarAccessory={
         <List.Dropdown

@@ -79,7 +79,14 @@
         "privacy",
         "photo",
         "mediainfo",
-        "scrub"
+        "scrub",
+        "remove metadata",
+        "strip exif",
+        "photo privacy",
+        "remove gps",
+        "image metadata",
+        "scrub exif",
+        "clean photo"
       ],
       "features": {
         "media-metadata-workbench": {
@@ -124,5 +131,15 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "清除exif",
+    "隐私抹除",
+    "照片隐私",
+    "去除定位",
+    "抹除照片信息",
+    "exif清理",
+    "去掉拍摄信息",
+    "照片脱敏"
   ]
 }

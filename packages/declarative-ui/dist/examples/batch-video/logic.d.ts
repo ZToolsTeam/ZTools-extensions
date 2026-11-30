@@ -34,7 +34,7 @@ export interface RealVideoFileItem {
 export declare const DLL_PLUGIN_NAME = "BatchVideoPlugin";
 export declare const FORBIDDEN_TARGET_PATTERN: RegExp;
 export declare const FORBIDDEN_REASON = "\u89C6\u9891\u6279\u5904\u7406\u8F93\u51FA\u8DEF\u5F84\u4E0D\u53EF\u6307\u5411\u7CFB\u7EDF\u53D7\u4FDD\u62A4\u76EE\u5F55\u6216\u5305\u542B\u8DEF\u5F84\u7A7F\u8D8A";
-export declare const BATCH_VIDEO_EXTENSIONS: readonly [".mp4", ".mkv", ".mov", ".avi", ".flv", ".webm", ".wmv", ".ts", ".m4v", ".gif"];
+export declare const BATCH_VIDEO_EXTENSIONS: readonly ['.mp4', '.mkv', '.mov', '.avi', '.flv', '.webm', '.wmv', '.ts', '.m4v', '.gif'];
 export declare const BATCH_VIDEO_SUPPORTED_TEXT = ".mp4 / .mkv / .mov / .avi / .webm / .gif";
 export declare const BATCH_VIDEO_IMPORT_RULES: ExampleImportRules;
 /**

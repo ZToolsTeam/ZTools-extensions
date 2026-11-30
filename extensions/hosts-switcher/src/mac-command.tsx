@@ -24,7 +24,7 @@ export function ProfileForm({ initial, saved }: { initial?: Profile; saved: () =
     finally { active.current = false; if (alive.current) setBusy(false) }
   }
   return <Form navigationTitle={initial ? t('macFormNavEdit') : t('macFormNavNew')} isLoading={busy} actions={<ActionPanel><Action.SubmitForm title={t('macSaveLocalAction')} onSubmit={submit} /></ActionPanel>}>
-    <Form.TextField id="name" title={t('macFieldNameTitle')} value={name} onChange={setName} /><Form.TextArea id="content" title={t('macFieldContentTitle')} value={content} onChange={setContent} placeholder="127.0.0.1 example.local" />
+    <Form.TextField id="name" title={t('macFieldNameTitle')} value={name} onChange={setName} autoFocus={true} /><Form.TextArea id="content" title={t('macFieldContentTitle')} value={content} onChange={setContent} placeholder="127.0.0.1 example.local" />
     <Form.Description title={t('macApplyHintTitle')} text={t('macApplyHintText')} />
     {error && <Form.Description title={t('macUnsavedTitle')} text={error} />}
   </Form>

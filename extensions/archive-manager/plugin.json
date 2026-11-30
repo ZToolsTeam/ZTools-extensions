@@ -22,7 +22,16 @@
     "extract",
     "解压",
     "压缩包",
-    "查看压缩包"
+    "查看压缩包",
+    "压缩",
+    "打包",
+    "解包",
+    "rar",
+    "7z",
+    "tar",
+    "归档",
+    "文件压缩",
+    "看压缩包"
   ],
   "features": [
     {
@@ -75,7 +84,13 @@
         "unzip",
         "extract",
         "decompress",
-        "files"
+        "files",
+        "compress",
+        "rar",
+        "7z",
+        "tar",
+        "package",
+        "unarchive"
       ],
       "features": {
         "archive-inspect": {

@@ -29,7 +29,7 @@ export function AudioVolumeForm({ device, manager, onSaved }: { device: AudioDev
     finally { pending.current = false; if (mounted.current) setBusy(false) }
   }
   return <Form navigationTitle={t('volumeFormNavTitle', { name: device.name })} isLoading={busy} actions={<ActionPanel><Action.SubmitForm title={t('applyVolumeAction')} onSubmit={submit} /></ActionPanel>}>
-    <Form.TextField id="volume" title={t('volumeFieldTitle')} value={volume} onChange={value => { if (!pending.current) setVolume(value) }} />
+    <Form.TextField id="volume" title={t('volumeFieldTitle')} value={volume} autoFocus onChange={value => { if (!pending.current) setVolume(value) }} />
   </Form>
 }
 export function AudioDeviceDetailView({ device }: { device: AudioDevice }) {

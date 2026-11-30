@@ -22,7 +22,11 @@
     "音量",
     "隐藏文件",
     "回收站",
-    "防止熄屏"
+    "防止熄屏",
+    "清空回收站",
+    "深浅色切换",
+    "暗黑模式",
+    "系统命令"
   ],
   "features": [
     {
@@ -76,7 +80,12 @@
         "shutdown",
         "volume",
         "mute",
-        "recycle bin"
+        "recycle bin",
+        "lock screen",
+        "empty trash",
+        "dark mode",
+        "system commands",
+        "power"
       ],
       "features": {
         "sys-power": {

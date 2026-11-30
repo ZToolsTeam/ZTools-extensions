@@ -219,10 +219,48 @@ export function FileInspectorCommand(props: FileInspectorCommandProps = {}) {
           {
             id: 'pick-file',
             title: t('btnSelectFile'),
+            style: 'secondary',
             onAction: () => {
               void handlePickFile()
             }
-          }
+          },
+          ...(fileInfo
+            ? mode === 'file-fix-extension'
+              ? fileInfo.extensionMismatch
+                ? [{
+                    id: 'fix-ext',
+                    title: t('actionFixExt', { ext: fileInfo.realExtension }),
+                    style: 'primary',
+                    disabled: isLoading,
+                    onAction: () => { void handleFixExtension() }
+                  }]
+                : fileInfo.isText
+                  ? [{
+                      id: 'save-utf8-bom',
+                      title: t('actionSaveUtf8Bom'),
+                      style: 'primary',
+                      disabled: isLoading,
+                      onAction: () => { void handleConvertToUtf8Bom() }
+                    }]
+                  : []
+              : fileInfo.isText
+                ? [{
+                    id: 'save-utf8-bom',
+                    title: t('actionSaveUtf8Bom'),
+                    style: 'primary',
+                    disabled: isLoading,
+                    onAction: () => { void handleConvertToUtf8Bom() }
+                  }]
+                : fileInfo.extensionMismatch
+                  ? [{
+                      id: 'fix-ext',
+                      title: t('actionFixExt', { ext: fileInfo.realExtension }),
+                      style: 'primary',
+                      disabled: isLoading,
+                      onAction: () => { void handleFixExtension() }
+                    }]
+                  : []
+            : [])
         ]
       }}
       workbenchPanel={{

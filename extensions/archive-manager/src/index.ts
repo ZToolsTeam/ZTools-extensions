@@ -683,7 +683,7 @@ export function ArchiveManagerCommand() {
         title: t('actionTrashArchive'),
         icon: Icon.Trash,
         style: Action.Style.Destructive,
-        shortcut: { modifiers: [], key: 'delete' },
+        shortcut: { modifiers: ['ctrl', 'shift'], key: 'delete' },
         onAction: handleTrashArchive
       }),
       ActionPanel.Section({
@@ -842,22 +842,51 @@ export function ArchiveManagerCommand() {
     }),
     filterBar: FilterBar({
       summaryText,
-      actions: [
-        {
-          id: 'pick-files',
-          label: t('btnPickFiles'),
-          title: t('btnPickFiles'),
-          style: 'secondary',
-          onAction: handlePickFiles
-        },
-        {
-          id: 'pick-folder',
-          label: t('btnPickFolder'),
-          title: t('btnPickFolder'),
-          style: 'secondary',
-          onAction: handlePickFolder
-        }
-      ]
+      actions:
+        archives.length > 0 && selectedArchivePath && !inspectError && entries.length > 0
+          ? [
+              {
+                id: 'pick-files',
+                label: t('btnPickFiles'),
+                title: t('btnPickFiles'),
+                style: 'secondary',
+                onAction: handlePickFiles
+              },
+              {
+                id: 'extract-action',
+                label: isExtracting
+                  ? t('btnExtracting')
+                  : hasChecked
+                    ? t('btnExtractSelected', { count: checkedEntries.length })
+                    : t('btnExtractAll'),
+                title: isExtracting
+                  ? t('btnExtracting')
+                  : hasChecked
+                    ? t('btnExtractSelected', { count: checkedEntries.length })
+                    : t('btnExtractAll'),
+                style: 'primary',
+                disabled: isExtracting,
+                onAction: () => {
+                  void (hasChecked ? handleExtractSelectedEntries(checkedEntries) : handleExtractAll())
+                }
+              }
+            ]
+          : [
+              {
+                id: 'pick-files',
+                label: t('btnPickFiles'),
+                title: t('btnPickFiles'),
+                style: 'secondary',
+                onAction: handlePickFiles
+              },
+              {
+                id: 'pick-folder',
+                label: t('btnPickFolder'),
+                title: t('btnPickFolder'),
+                style: 'secondary',
+                onAction: handlePickFolder
+              }
+            ]
     }),
     subList: {
       title: hasChecked

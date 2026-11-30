@@ -63,7 +63,12 @@
         "directory sync",
         "backup",
         "incremental",
-        "compare folders"
+        "compare folders",
+        "backup folder",
+        "mirror",
+        "sync files",
+        "rsync",
+        "two-way sync"
       ],
       "features": {
         "folder-sync-workbench": {
@@ -98,5 +103,14 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "目录同步",
+    "文件夹同步",
+    "备份文件夹",
+    "双向同步",
+    "增量同步",
+    "镜像备份",
+    "同步目录"
   ]
 }

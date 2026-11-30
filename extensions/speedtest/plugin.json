@@ -64,7 +64,12 @@
         "ping",
         "latency",
         "network",
-        "throughput"
+        "throughput",
+        "speed test",
+        "internet speed",
+        "bandwidth test",
+        "download speed",
+        "upload speed"
       ],
       "features": {
         "speedtest-full": {
@@ -100,5 +105,15 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "网速测试",
+    "网络测速",
+    "测网速",
+    "宽带测速",
+    "下载速度",
+    "延迟测试",
+    "ping测速",
+    "speedtest"
   ]
 }

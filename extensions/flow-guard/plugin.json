@@ -42,7 +42,15 @@
         "udp",
         "ports",
         "connections",
-        "monitor"
+        "monitor",
+        "network traffic",
+        "bandwidth",
+        "net speed",
+        "traffic monitor",
+        "upload",
+        "download",
+        "who uses network",
+        "flow"
       ],
       "screenshots": [
         {
@@ -58,5 +66,15 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "流量监控",
+    "网速监控",
+    "谁在占网速",
+    "看网速",
+    "上传下载",
+    "网络流量",
+    "带宽监控",
+    "占带宽"
   ]
 }

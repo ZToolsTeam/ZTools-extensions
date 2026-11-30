@@ -59,7 +59,12 @@
         "certificate",
         "dns",
         "dig",
-        "domain"
+        "domain",
+        "https check",
+        "domain check",
+        "dns lookup",
+        "cert expiry",
+        "whois"
       ],
       "features": {
         "ssl-domain-check": {
@@ -89,5 +94,15 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "ssl证书",
+    "证书过期",
+    "域名诊断",
+    "https检测",
+    "whois",
+    "查域名",
+    "域名解析",
+    "ssl检查"
   ]
 }

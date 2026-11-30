@@ -37,7 +37,14 @@
         "mp4",
         "gif",
         "capture",
-        "ffmpeg"
+        "ffmpeg",
+        "screen recorder",
+        "record screen",
+        "video capture",
+        "screen capture",
+        "recording",
+        "screencast",
+        "gif recorder"
       ],
       "screenshots": [
         {
@@ -53,5 +60,16 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "录屏",
+    "屏幕录制",
+    "录制视频",
+    "录桌面",
+    "录gif",
+    "录教学",
+    "录像",
+    "电脑录屏",
+    "screen record"
   ]
 }

@@ -41,7 +41,12 @@
         "junction",
         "symlink",
         "disk space",
-        "windows"
+        "windows",
+        "c drive full",
+        "migrate folder",
+        "free c drive",
+        "disk mover",
+        "move to d drive"
       ],
       "screenshots": [
         {
@@ -57,5 +62,16 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "c盘搬家",
+    "c盘瘦身",
+    "迁移文件夹",
+    "c盘满了",
+    "软件搬家",
+    "目录迁移",
+    "符号链接",
+    "转移到d盘",
+    "释放c盘"
   ]
 }

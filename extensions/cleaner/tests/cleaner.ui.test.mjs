@@ -77,7 +77,7 @@ test('默认勾选安全缓存，WPS 备份与“下载”里的文件默认不�
   assert.match(host.confirms[0].title, /把 2 个文件移入回收站/)
   assert.deepEqual(trashed.sort(), [`${TEMP}\\a.tmp`, `${TEMP}\\b.tmp`])
   assert.equal(host.dllCalls.length, 0, '清理不能走整类清理接口')
-  const done = host.toasts.find(t => /回收站/.test(t.title))
+  const done = host.toasts.filter(t => /回收站/.test(t.title)).at(-1)
   assert.equal(done.style, Toast.Style.Success)
   assert.equal(done.title, '已移入回收站 2 个文件')
 })
@@ -218,11 +218,11 @@ test('安全红线：分组行与文件行 Enter 主动作不触发全局清理�
   const view = await mount(CleanerCommand)
   await waitFor(view, loaded)
 
-  // 1. 分组行主动作应切换勾选（或查看样本），而非全局清理
+  // 1. 分组行主动作应钻取当前规则的样本文件明细，而非全局清理
   const temp = subItems(view).find(it => it.props.id === 'group-sys-temp')
   const groupActions = view.actions(temp)
   assert.ok(!groupActions[0].props.title.startsWith('清理已勾选'), '分组行 Enter 主动作不能触发全局清理')
-  assert.match(groupActions[0].props.title, /勾选此项/)
+  assert.match(groupActions[0].props.title, /查看样本文件明细/)
   const groupCleanAct = cleanAction(view, temp)
   assert.ok(groupCleanAct && groupCleanAct.props.shortcut, '清理动作应作为次动作并带快捷键')
 

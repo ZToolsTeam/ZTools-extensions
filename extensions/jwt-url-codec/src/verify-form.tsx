@@ -82,6 +82,7 @@ export function JwtVerifyForm({
         value={secret}
         onChange={setSecret}
         info={t('fieldSecretInfo')}
+        autoFocus={true}
       />
     </Form>
   )

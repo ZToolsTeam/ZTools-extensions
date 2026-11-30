@@ -37,7 +37,13 @@
         "cache",
         "cleanup",
         "recycle bin",
-        "storage"
+        "storage",
+        "wechat cleaner",
+        "clean wechat",
+        "wechat cache",
+        "wechat storage",
+        "free wechat space",
+        "weixin cleaner"
       ],
       "screenshots": [
         {
@@ -53,5 +59,15 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "微信清理",
+    "清理微信",
+    "微信占空间",
+    "微信c盘满了",
+    "清微信缓存",
+    "微信垃圾",
+    "删微信视频",
+    "微信瘦身"
   ]
 }

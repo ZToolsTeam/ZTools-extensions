@@ -52,7 +52,7 @@ export interface AiImageBatchResult {
     fromFallback?: boolean;
 }
 export declare const FORBIDDEN_PATH_PATTERN: RegExp;
-export declare const AI_IMAGE_EXTENSIONS: readonly [".png", ".jpg", ".jpeg", ".webp", ".bmp"];
+export declare const AI_IMAGE_EXTENSIONS: readonly ['.png', '.jpg', '.jpeg', '.webp', '.bmp'];
 export declare const AI_IMAGE_SUPPORTED_TEXT = ".png / .jpg / .jpeg / .webp / .bmp";
 export declare const AI_IMAGE_IMPORT_RULES: ExampleImportRules;
 export declare const AI_IMAGE_ENGINES: AiImageEnginePreset[];

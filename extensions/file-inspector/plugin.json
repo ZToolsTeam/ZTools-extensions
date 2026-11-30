@@ -75,7 +75,12 @@
         "bom",
         "csv",
         "extension",
-        "magic bytes"
+        "magic bytes",
+        "gbk",
+        "fix garbled",
+        "file type",
+        "mime",
+        "transcode"
       ],
       "features": {
         "file-inspector-workbench": {
@@ -120,5 +125,17 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "文件透视",
+    "文件转码",
+    "编码转换",
+    "乱码修复",
+    "gbk转utf8",
+    "utf8",
+    "真实格式",
+    "改后缀",
+    "bom",
+    "文件乱码"
   ]
 }

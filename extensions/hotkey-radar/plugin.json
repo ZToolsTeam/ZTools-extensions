@@ -65,7 +65,11 @@
         "shortcut",
         "conflict",
         "cheatsheet",
-        "keybindings"
+        "keybindings",
+        "shortcut conflict",
+        "hotkey radar",
+        "shortcuts",
+        "detect hotkey"
       ],
       "features": {
         "hotkey-conflict-radar": {
@@ -101,5 +105,14 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "热键侦测",
+    "快捷键冲突",
+    "热键冲突",
+    "谁占了快捷键",
+    "查看快捷键",
+    "热键占用",
+    "快捷键速查"
   ]
 }

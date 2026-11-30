@@ -77,7 +77,7 @@ export function EditRegexText({ sample, onSave }: { sample: string; onSave: (val
   return <Form navigationTitle={t('editSampleNavTitle')} actions={<ActionPanel>
     <Action.SubmitForm title={t('startMatchSubmit')} onSubmit={() => { onSave(value); pop() }} />
   </ActionPanel>}>
-    <Form.TextArea id="sample" title={t('sampleFieldTitle')} placeholder={t('sampleFieldPlaceholder')} value={value} onChange={setValue} />
+    <Form.TextArea id="sample" title={t('sampleFieldTitle')} placeholder={t('sampleFieldPlaceholder')} value={value} autoFocus onChange={setValue} />
   </Form>
 }
 
@@ -164,6 +164,17 @@ export function RegexCronCommand(props: RegexCronCommandProps = {}) {
       filterBar={currentMode === 'cron' ? {
         summaryText: cronResult.calculatedAt ? t('cronSummaryAt', { at: cronResult.calculatedAt }) : t('cronSummaryDefault'),
         actions: [{ id: 'refresh-cron', title: t('cronRefreshAction'), onAction: () => setCronRefresh(value => value + 1) }]
+      } : currentMode === 'tester' ? {
+        summaryText: testSample
+          ? (regexMatchResult?.isValidRegex
+              ? t('testerMatchedTitle', {
+                  prefix: regexMatchResult.truncated ? t('testerPrefixTruncated') : t('testerPrefixTotal'),
+                  count: regexMatchResult.totalMatches,
+                  ms: regexMatchResult.elapsedMs
+                })
+              : t('testerSampleHeading'))
+          : t('testerSampleEmpty').replace(/\*/g, ''),
+        actions: [{ id: 'edit-sample', title: t('editSampleAction'), style: 'primary', onAction: editSample }]
       } : undefined}
     >
       {currentMode === 'dict' && (
@@ -209,13 +220,13 @@ ${item.invalidExamples.map((ex) => `- \`${ex}\` ${t('dictInvalidNote')}`).join('
                   <Action
                     title={t('loadIntoTesterAction')}
                     icon={Icon.Play}
-                    shortcut={{ modifiers: ['cmd'], key: 't' }}
+                    shortcut={{ modifiers: ['ctrl'], key: 't' }}
                     onAction={() => handleLoadIntoTester(item)}
                   />
                   <Action.CopyToClipboard
                     title={t('copySlashLiteralAction')}
                     content={`/${item.pattern}/${item.recommendedFlags || ''}`}
-                    shortcut={{ modifiers: ['cmd'], key: 'c' }}
+                    shortcut={{ modifiers: ['ctrl'], key: 'c' }}
                   />
                 </ActionPanel>
               }

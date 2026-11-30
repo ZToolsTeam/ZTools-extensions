@@ -506,7 +506,7 @@ export function BatchImageCommand() {
         progress: { value: Math.max(8, Math.min(100, Math.round((f.sizeBytes / maxImageBytes) * 100))) }
       })
     }
-    accessories.push({ tag: { value: describeOutcomeTag(f.result) } })
+    accessories.push({ tag: { value: isProcessingItem ? t('tagProcessing') : describeOutcomeTag(f.result) } })
     accessories.push({ text: f.sizeBytes === null ? t('sizeUnknown') : formatBytes(f.sizeBytes) })
 
     const doneResult = f.result?.status === 'done' ? f.result : null
@@ -588,7 +588,7 @@ export function BatchImageCommand() {
               title: t('actionTrashSource'),
               icon: Icon.Trash,
               style: Action.Style.Destructive,
-              shortcut: { modifiers: [], key: 'delete' },
+              shortcut: { modifiers: ['ctrl', 'shift'], key: 'delete' },
               onAction: () => handleTrashOriginalImage(f)
             })
           ]
@@ -628,16 +628,18 @@ export function BatchImageCommand() {
   const inClient = isRealElectronHost()
   const summaryText = isImporting
     ? t('summaryImporting', { dirs: importProgress?.visitedDirs ?? 0, files: importProgress?.matchedFiles ?? 0 })
-    : files.length === 0
-      ? inClient
-        ? t('summaryEmptyClient')
-        : t('hostRequired')
-      : t('summaryNormal', {
-          selected: selectedFiles.length,
-          total: files.length,
-          size: selectedSizeText,
-          result: resultText
-        })
+    : isRunning
+      ? t('summaryProcessing', { count: selectedFiles.length })
+      : files.length === 0
+        ? inClient
+          ? t('summaryEmptyClient')
+          : t('hostRequired')
+        : t('summaryNormal', {
+            selected: selectedFiles.length,
+            total: files.length,
+            size: selectedSizeText,
+            result: resultText
+          })
 
   const emptyText = !inClient
     ? t('hostRequired')
@@ -668,22 +670,43 @@ export function BatchImageCommand() {
     }),
     filterBar: FilterBar({
       summaryText,
-      actions: [
-        {
-          id: 'pick-files',
-          label: t('btnPickFiles'),
-          title: t('btnPickFiles'),
-          style: 'secondary',
-          onAction: handlePickFiles
-        },
-        {
-          id: 'pick-folder',
-          label: t('btnPickFolder'),
-          title: t('btnPickFolder'),
-          style: 'secondary',
-          onAction: handlePickFolder
-        }
-      ]
+      actions:
+        selectedFiles.length > 0
+          ? [
+              {
+                id: 'pick-files',
+                label: t('btnPickFiles'),
+                title: t('btnPickFiles'),
+                style: 'secondary',
+                onAction: handlePickFiles
+              },
+              {
+                id: 'run-batch',
+                label: isRunning ? t('btnProcessing') : t('btnRunBatch', { count: selectedFiles.length }),
+                title: isRunning ? t('btnProcessing') : t('btnRunBatch', { count: selectedFiles.length }),
+                style: 'primary',
+                disabled: isRunning,
+                onAction: () => {
+                  void executeBatchProcess(selectedFiles)
+                }
+              }
+            ]
+          : [
+              {
+                id: 'pick-files',
+                label: t('btnPickFiles'),
+                title: t('btnPickFiles'),
+                style: 'secondary',
+                onAction: handlePickFiles
+              },
+              {
+                id: 'pick-folder',
+                label: t('btnPickFolder'),
+                title: t('btnPickFolder'),
+                style: 'secondary',
+                onAction: handlePickFolder
+              }
+            ]
     }),
     workbenchPanel: {
       title: t('wbTitle'),

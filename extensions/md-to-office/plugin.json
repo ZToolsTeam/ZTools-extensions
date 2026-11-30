@@ -65,7 +65,13 @@
         "docx",
         "convert",
         "office",
-        "export"
+        "export",
+        "markdown to word",
+        "md to docx",
+        "export word",
+        "convert markdown",
+        "ai to word",
+        "office export"
       ],
       "features": {
         "md-to-office-workbench": {
@@ -100,5 +106,15 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "markdown转word",
+    "md转word",
+    "ai文档转word",
+    "转docx",
+    "导出word",
+    "chatgpt转word",
+    "deepseek转word",
+    "文档转换"
   ]
 }

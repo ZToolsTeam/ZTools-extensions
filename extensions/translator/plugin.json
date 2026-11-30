@@ -21,7 +21,12 @@
     "划词翻译",
     "词典",
     "中英互译",
-    "变量命名"
+    "变量命名",
+    "英译中",
+    "中译英",
+    "查单词",
+    "驼峰命名",
+    "翻译单词"
   ],
   "features": [
     {
@@ -84,7 +89,10 @@
         "english",
         "chinese",
         "camelcase",
-        "naming"
+        "naming",
+        "english to chinese",
+        "chinese to english",
+        "offline translate"
       ],
       "features": {
         "translate-standard": {

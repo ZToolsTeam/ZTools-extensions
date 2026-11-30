@@ -11,13 +11,14 @@ function CustomDurationForm({ start }: { start: (seconds: number) => Promise<boo
   return <Form navigationTitle={t('customFormTitle')} actions={<ActionPanel><Action.SubmitForm title={t('startCleanAction')} onSubmit={async values => {
     if (await start(Number(values.seconds))) pop()
   }} /></ActionPanel>}>
-    <Form.TextField id="seconds" title={t('durationFieldTitle')} defaultValue="45" placeholder={t('durationPlaceholder')} />
+    <Form.TextField id="seconds" title={t('durationFieldTitle')} defaultValue="45" autoFocus placeholder={t('durationPlaceholder')} />
   </Form>
 }
 export function CleanKeyboardCommand() {
   useLocale()
   const [state, setState] = useState<KeyboardLockState | null>(null), [error, setError] = useState('')
   const [busy, setBusy] = useState(false), [pointer, setPointer] = useState(false)
+  const { push } = useNavigation()
   const id = useRef(createLockOperationId()), alive = useRef(true), changing = useRef(false)
   const revision = useRef(0), refreshing = useRef<number | null>(null)
   const refresh = async () => {
@@ -67,14 +68,24 @@ export function CleanKeyboardCommand() {
     searchBarAccessory={!locked ? <List.Dropdown value={pointer ? 'all' : 'keyboard'} onChange={value => setPointer(value === 'all')}>
       <List.Dropdown.Item value="keyboard" title={t('modeKeyboardOnly')} /><List.Dropdown.Item value="all" title={t('modeKeyboardAndPointer')} />
     </List.Dropdown> : undefined}
-    filterBar={{ summaryText: error ? t('summaryUnconfirmed', { error }) : locked ? t('summaryLocked', { seconds: state.remainingSeconds }) : state?.reason ? unlockReasons[state.reason] || t('summaryExitedFallback') : t('summaryDefault') }}>
+    filterBar={{
+      summaryText: error ? t('summaryUnconfirmed', { error }) : locked ? t('summaryLocked', { seconds: state.remainingSeconds }) : state?.reason ? unlockReasons[state.reason] || t('summaryExitedFallback') : t('summaryDefault'),
+      actions: locked
+        ? [{ id: 'unlock-now', title: t('unlockNowAction'), style: 'primary', onAction: () => void change() }]
+        : state
+          ? [
+              { id: 'start-clean', title: t('startCleanAction'), style: 'primary', onAction: () => void change(CLEAN_DURATION_PRESETS[0]) },
+              { id: 'custom-duration', title: t('customDurationAction'), onAction: () => push(<CustomDurationForm start={change} />) }
+            ]
+          : [{ id: 'recheck', title: t('recheckAction'), onAction: () => void refresh() }]
+    }}>
     {locked ? <List.Item id="active" icon={Icon.Lock} title={error ? t('activeUnconfirmedTitle') : state.lockPointer ? t('activeBothLockedTitle') : t('activeKeyboardLockedTitle')}
       subtitle={t('activeSubtitle')} accessories={error ? [] : [{ text: t('blockedEventsAcc', { count: state.blockedEvents }) }]}
       actions={<ActionPanel><Action title={t('unlockNowAction')} icon={Icon.Unlock} onAction={async () => { await change() }} /></ActionPanel>} /> :
       state ? <>{CLEAN_DURATION_PRESETS.map(seconds => <List.Item key={seconds} id={`duration-${seconds}`} icon={Icon.Clock} title={t('cleanPresetTitle', { duration: formatCleanDuration(seconds) })}
         subtitle={pointer ? t('presetSubtitleBoth') : t('presetSubtitleKeyboard')}
         actions={<ActionPanel><Action title={t('startCleanAction')} icon={Icon.Lock} onAction={async () => { await change(seconds) }} />
-          <Action.Push title={t('customDurationAction')} target={<CustomDurationForm start={change} />} shortcut={{ modifiers: ['cmd'], key: 'enter' }} />
+          <Action.Push title={t('customDurationAction')} target={<CustomDurationForm start={change} />} shortcut={{ modifiers: ['ctrl'], key: 'enter' }} />
         </ActionPanel>} />)}</> : <List.Item id="unavailable" icon={Icon.Info} title={error ? t('unavailableErrorTitle') : t('checkingTitle')} subtitle={error || t('connectingSubtitle')}
         actions={<ActionPanel><Action title={t('recheckAction')} onAction={refresh} /></ActionPanel>} />}
   </List>

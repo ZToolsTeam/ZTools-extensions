@@ -148,6 +148,7 @@ export function VaultEntryForm({ initialPassword = '', initialEntry, onSave }: V
         placeholder={t('fieldTitlePlaceholder')}
         value={title}
         onChange={setTitle}
+        autoFocus={true}
       />
       <Form.Dropdown
         id="category"
@@ -546,6 +547,7 @@ export function PasswordVault({
           value={passwordInput}
           onChange={setPasswordInput}
           error={authError || undefined}
+          autoFocus={true}
         />
         {!hasExistingVault ? (
           <Form.PasswordField
@@ -750,7 +752,10 @@ export function PasswordGenerator() {
   return (
     <List
       searchBarPlaceholder={t('genSearchPlaceholder')}
-      filterBar={{ summaryText: t('genSummary') }}
+      filterBar={{
+        summaryText: t('genSummary'),
+        actions: [{ id: 'regenerate', title: t('actionRegenerate'), onAction: regenerate }]
+      }}
     >
       {GENERATOR_PRESETS.map((preset) => {
         const password = passwords[preset.id] || ''

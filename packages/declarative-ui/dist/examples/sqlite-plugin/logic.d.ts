@@ -10,7 +10,7 @@ export type { NativeInvocationResult };
 export declare const DLL_PLUGIN_NAME = "SqlitePlugin";
 export declare const FORBIDDEN_TARGET_PATTERN: RegExp;
 export declare const FORBIDDEN_REASON = "\u7981\u6B62\u5305\u542B\u8DEF\u5F84\u7A7F\u8D8A\u6216\u9AD8\u5371\u7834\u574F\u6027\u7CFB\u7EDF\u6307\u4EE4";
-export declare const SQLITE_EXTENSIONS: readonly [".db", ".sqlite", ".sqlite3", ".db3"];
+export declare const SQLITE_EXTENSIONS: readonly ['.db', '.sqlite', '.sqlite3', '.db3'];
 export declare const SQLITE_SUPPORTED_TEXT = ".db / .sqlite / .sqlite3 / .db3";
 export declare const SQLITE_IMPORT_RULES: ExampleImportRules;
 export type SqliteTableId = 'all_tables' | 'clipboard_history' | 'snippets' | 'notes' | 'plugin_kv_cache' | 'audit_logs' | string;

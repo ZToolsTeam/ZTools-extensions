@@ -401,7 +401,11 @@ export function PdfCommand() {
       icon: { source: Icon.Document },
       accessories: [
         { progress: { value: volRatio } },
-        ...(outcome ? [{ tag: { value: outcome.ok ? t('tagExported') : t('tagExportFailed') } }] : []),
+        ...(isProcessing
+          ? [{ tag: { value: t('tagExporting') } }]
+          : outcome
+            ? [{ tag: { value: outcome.ok ? t('tagExported') : t('tagExportFailed') } }]
+            : []),
         { text: sizeText(f.sizeBytes) }
       ],
       actions: ActionPanel({ title: f.name, children: actions })
@@ -450,22 +454,43 @@ export function PdfCommand() {
     }),
     filterBar: FilterBar({
       summaryText,
-      actions: [
-        {
-          id: 'pick-files',
-          label: t('btnPickFiles'),
-          title: t('btnPickFiles'),
-          style: 'secondary',
-          onAction: handlePickFiles
-        },
-        {
-          id: 'pick-folder',
-          label: t('btnPickFolder'),
-          title: t('btnPickFolder'),
-          style: 'secondary',
-          onAction: handlePickFolder
-        }
-      ]
+      actions:
+        selectedFiles.length > 0
+          ? [
+              {
+                id: 'pick-files',
+                label: t('btnPickFiles'),
+                title: t('btnPickFiles'),
+                style: 'secondary',
+                onAction: handlePickFiles
+              },
+              {
+                id: 'run-export',
+                label: isRunning ? t('btnExporting') : t('btnRunExport', { count: selectedFiles.length }),
+                title: isRunning ? t('btnExporting') : t('btnRunExport', { count: selectedFiles.length }),
+                style: 'primary',
+                disabled: isRunning,
+                onAction: () => {
+                  void handleRun(selectedFiles)
+                }
+              }
+            ]
+          : [
+              {
+                id: 'pick-files',
+                label: t('btnPickFiles'),
+                title: t('btnPickFiles'),
+                style: 'secondary',
+                onAction: handlePickFiles
+              },
+              {
+                id: 'pick-folder',
+                label: t('btnPickFolder'),
+                title: t('btnPickFolder'),
+                style: 'secondary',
+                onAction: handlePickFolder
+              }
+            ]
     }),
     workbenchPanel: {
       title: t('panelTitle'),

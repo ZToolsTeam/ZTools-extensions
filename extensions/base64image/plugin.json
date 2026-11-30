@@ -32,7 +32,14 @@
     "image",
     "datauri",
     "编码",
-    "解码"
+    "解码",
+    "图片转base64",
+    "base64图片",
+    "图片编码",
+    "base64转图片",
+    "图片转码",
+    "dataurl",
+    "图转码"
   ],
   "category": [
     "开发工具"
@@ -49,7 +56,13 @@
         "dataurl",
         "encode",
         "decode",
-        "converter"
+        "converter",
+        "image to base64",
+        "base64 to image",
+        "data uri",
+        "img encode",
+        "img decode",
+        "picture encode"
       ],
       "screenshots": [
         {

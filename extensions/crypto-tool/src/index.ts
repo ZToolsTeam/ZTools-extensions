@@ -151,6 +151,7 @@ export function AesForm({ draft = DEFAULT_AES_DRAFT, onDraftChange }: DraftProps
         placeholder: direction === "encrypt" ? t("plaintextPlaceholder") : t("ciphertextPlaceholder"),
         value: text,
         error,
+        autoFocus: true,
         onChange: (v: string) => { setText(v); resetResult(); }
       }),
       Form.PasswordField({ id: "key", title: t("passphraseTitle"), placeholder: t("passphrasePlaceholder"), value: key, onChange: (v: string) => { setKey(v); resetResult(); } }),
@@ -191,7 +192,7 @@ export function HmacForm({ draft = DEFAULT_HMAC_DRAFT, onDraftChange }: DraftPro
           Form.Dropdown.Item({ title: "HMAC-MD5", value: "md5" })
         ]
       ),
-      Form.TextArea({ id: "text", title: t("messageField"), placeholder: t("messagePlaceholder"), value: text, onChange: (v: string) => setText(v) }),
+      Form.TextArea({ id: "text", title: t("messageField"), placeholder: t("messagePlaceholder"), value: text, autoFocus: true, onChange: (v: string) => setText(v) }),
       Form.PasswordField({ id: "key", title: t("secretField"), placeholder: t("secretPlaceholder"), value: key, onChange: (v: string) => setKey(v) }),
       Form.Description({ title: t("hmacResultTitle"), text: hasInput ? value : t("hmacResultHint") })
     ]
@@ -282,21 +283,35 @@ export default function CryptoToolCommand() {
   const commonItemActions = (value: string, label: string) =>
     ActionPanel({ title: label }, [
       Action.CopyToClipboard({ title: t("copy"), content: value, icon: Icon.CopyClipboard }),
-      Action({ title: t("clearInput"), icon: Icon.Trash, onAction: clearAllInput }),
+      Action.Paste({ title: t("pasteToActive"), content: value, icon: Icon.ArrowRight, shortcut: { modifiers: ["ctrl"], key: "return" } }),
+      Action({ title: t("clearInput"), icon: Icon.Trash, shortcut: { modifiers: ["ctrl"], key: "backspace" }, onAction: clearAllInput }),
       // AES / HMAC / UUID 是另开表单的全局工具，排在后面收进动作面板，不占回车与次动作位
       ...globalActions
     ]);
 
   let items: ReturnType<typeof List.Item>[];
   if (mode === "url" || mode === "unicode" || mode === "hex") {
-    items = !inputText ? [List.Item({ id: "empty", title: t("codecEmptyTitle"), subtitle: t("codecEmptySub"), icon: Icon.Text, actions: emptyActions })] : (["encode", "decode"] as const).map(direction => {
+    if (!inputText) {
+      items = [List.Item({ id: "empty", title: t("codecEmptyTitle"), subtitle: t("codecEmptySub"), icon: Icon.Text, actions: emptyActions })];
+    } else {
+      let encodeItem: ReturnType<typeof List.Item>;
       try {
-        const value = direction === "encode" ? encodeText(inputText, mode) : decodeText(inputText, mode);
-        return List.Item({ id: direction, title: value || t("emptyTextLabel"), subtitle: `${CODEC_LABEL[mode]} ${direction === "encode" ? t("encodeWord") : t("decodeWord")}`, icon: Icon.Text, detail: List.Item.Detail({ markdown: valueMarkdown(value) }), actions: commonItemActions(value, direction === "encode" ? t("encodeResult") : t("decodeResult")) });
+        const value = encodeText(inputText, mode);
+        encodeItem = List.Item({ id: "encode", title: value || t("emptyTextLabel"), subtitle: `${CODEC_LABEL[mode]} ${t("encodeWord")}`, icon: Icon.Text, detail: List.Item.Detail({ markdown: valueMarkdown(value) }), actions: commonItemActions(value, t("encodeResult")) });
       } catch (err: unknown) {
-        return List.Item({ id: `${direction}-error`, title: direction === "encode" ? t("cannotEncode") : t("cannotDecode"), subtitle: err instanceof Error ? err.message : String(err), icon: Icon.ExclamationMark, actions: errorActions });
+        encodeItem = List.Item({ id: "encode-error", title: t("cannotEncode"), subtitle: err instanceof Error ? err.message : String(err), icon: Icon.ExclamationMark, actions: errorActions });
       }
-    });
+      let decodeItem: ReturnType<typeof List.Item>;
+      let effectiveDecode = false;
+      try {
+        const value = decodeText(inputText, mode);
+        effectiveDecode = value !== inputText;
+        decodeItem = List.Item({ id: "decode", title: value || t("emptyTextLabel"), subtitle: `${CODEC_LABEL[mode]} ${t("decodeWord")}`, icon: Icon.Text, detail: List.Item.Detail({ markdown: valueMarkdown(value) }), actions: commonItemActions(value, t("decodeResult")) });
+      } catch (err: unknown) {
+        decodeItem = List.Item({ id: "decode-error", title: t("cannotDecode"), subtitle: err instanceof Error ? err.message : String(err), icon: Icon.ExclamationMark, actions: errorActions });
+      }
+      items = effectiveDecode ? [decodeItem, encodeItem] : [encodeItem, decodeItem];
+    }
   } else if (mode === "base64-decode") {
     const decoded = decodeBase64(inputText);
     const encoded = inputText.trim()
@@ -408,6 +423,20 @@ export default function CryptoToolCommand() {
       searchBarPlaceholder: mode === "hash" ? t("placeholderHash") : mode === "base64-decode" ? t("placeholderBase64") : t("placeholderCodec"),
       searchText: inputText,
       onSearchTextChange: (text: string) => { setFileHash(null); setInputText(text); },
+      filterBar: {
+        actions: [
+          {
+            id: "read-clipboard",
+            label: t("readClipboardBtn"),
+            title: t("pasteFromClipboard"),
+            icon: Icon.Clipboard,
+            style: "primary",
+            onAction: () => {
+              void pasteFromClipboard();
+            }
+          }
+        ]
+      },
       searchBarAccessory: List.Dropdown(
         { tooltip: t("modeTooltip"), value: mode, onChange: (v: string) => setMode(isMode(v) ? v : "hash") },
         [

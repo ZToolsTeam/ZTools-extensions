@@ -1,4 +1,4 @@
-import React, { Action, ActionPanel, Icon, List, Toast, confirmAlert, showToast, useEffect, useLocale, useRef, useState, getLocale } from '@ztools/declarative-ui'
+import React, { Action, ActionPanel, Color, Icon, List, Toast, confirmAlert, showToast, useEffect, useLocale, useRef, useState, getLocale } from '@ztools/declarative-ui'
 import { filterStartup, scanStartup, startupInvoke, startupOperation, type StartupReport, type MacStartupItem } from './mac-service.js'
 import { t } from './i18n.js'
 
@@ -68,7 +68,7 @@ export default function MacStartupCommand({ featureCode }: { featureCode?: strin
     ] }}>
     {filter !== 'backups' && rows.map(item => <List.Item key={item.id} id={item.id} title={item.label} subtitle={item.program} icon={Icon.Gear}
       accessories={[{ tag: item.enabled ? t('macTagAllowed') : t('macTagBlocked') }, { text: item.running ? `${t('macStateRunning')}${item.pid ? ` · PID ${item.pid}` : ''}` : item.loaded ? t('macStateLoaded') : t('macStateUnloaded') },
-        ...(item.scheduled ? [{ tag: t('macTagTask') }] : []), ...(item.requiresAdmin ? [{ tag: t('macTagAdmin') }] : []), ...(item.programState === 'missing' ? [{ tag: t('macTagMissing') }] : [])]}
+        ...(item.scheduled ? [{ tag: t('macTagTask') }] : []), ...(item.requiresAdmin ? [{ tag: t('macTagAdmin') }] : []), ...(item.programState === 'missing' ? [{ tag: { value: t('macTagMissing'), color: Color.Red } }] : [])]}
       actions={<ActionPanel>
         <Action title={item.blockedReason ? t('macActionViewBlocked') : item.enabled ? t('macActionBlock') : t('macActionAllow')} onAction={async () => {
           if (item.blockedReason) await showToast({ style: Toast.Style.Failure, title: t('macToastBlockedItem'), message: item.blockedReason })

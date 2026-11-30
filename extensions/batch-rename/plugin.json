@@ -41,7 +41,11 @@
         "files",
         "prefix",
         "suffix",
-        "numbering"
+        "numbering",
+        "bulk rename",
+        "rename files",
+        "file renamer",
+        "find replace filename"
       ],
       "screenshots": [
         {
@@ -54,5 +58,17 @@
     {
       "path": "screenshots/01.png"
     }
+  ],
+  "keywords": [
+    "批量重命名",
+    "批量改名",
+    "重命名",
+    "改文件名",
+    "统一改名",
+    "加前缀",
+    "加后缀",
+    "加序号",
+    "替换文件名",
+    "文件改名"
   ]
 }

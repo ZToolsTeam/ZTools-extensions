@@ -52,11 +52,11 @@ export declare function useExampleImportQueue<TItem>(options: UseExampleImportQu
     importStatusText: string;
     fileInputProps: {
         fileInput: {
-            allowDirectories: true;
             allowClipboardImage?: boolean;
             dropTitle?: string;
             dropSubtitle?: string;
             onTextPaste?: (text: string) => boolean | void | Promise<boolean | void>;
+            allowDirectories: true;
         };
         onFileInput: (raw: unknown) => void | Promise<void>;
     };

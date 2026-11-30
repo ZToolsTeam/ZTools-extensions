@@ -72,7 +72,11 @@
         "timer",
         "countdown",
         "productivity",
-        "break"
+        "break",
+        "alarm",
+        "stopwatch",
+        "productivity timer",
+        "work timer"
       ],
       "features": {
         "pomodoro-main": {
@@ -115,5 +119,17 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "番茄钟",
+    "倒计时",
+    "专注",
+    "计时器",
+    "定时提醒",
+    "番茄工作法",
+    "倒数计时",
+    "专注计时",
+    "timer",
+    "pomodoro"
   ]
 }

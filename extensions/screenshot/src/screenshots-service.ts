@@ -344,14 +344,7 @@ export function buildScreenshotDetailMarkdown(
     ocrEnabled && item.ocrText
       ? t("detailOcrSection", { text: item.ocrText })
       : "";
-  return `${previewBlock}
-
----
-${ocrBlock}
-${t("detailPathLine", { path: inlineCode(item.path) })}
-${t("detailResLine", { dims: item.dimensions })}
-${t("detailSizeLine", { size: item.formattedSize, bytes: item.sizeBytes === null ? "" : ` (${item.sizeBytes.toLocaleString(getLocale())} ${item.sizeBytes === 1 ? "byte" : "bytes"})` })}
-${t("detailTimeLine", { date: item.formattedDate })}`;
+  return ocrBlock ? `${previewBlock}\n\n---\n${ocrBlock}` : previewBlock;
 }
 
 /**

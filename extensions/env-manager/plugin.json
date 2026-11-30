@@ -73,7 +73,11 @@
         "path",
         "variables",
         "shell",
-        "registry"
+        "registry",
+        "environment variables",
+        "system env",
+        "user env",
+        "config"
       ],
       "features": {
         "env-all": {
@@ -114,5 +118,14 @@
     {
       "path": "screenshots/01.png"
     }
+  ],
+  "keywords": [
+    "环境变量",
+    "path",
+    "系统变量",
+    "用户变量",
+    "配置path",
+    "改环境变量",
+    "env"
   ]
 }

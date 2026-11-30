@@ -93,7 +93,11 @@
         "edge",
         "firefox",
         "favorites",
-        "search"
+        "search",
+        "browser bookmarks",
+        "safari",
+        "saved links",
+        "web bookmarks"
       ],
       "features": {
         "bookmarks-all": {
@@ -146,5 +150,16 @@
     {
       "path": "screenshots/01.png"
     }
+  ],
+  "keywords": [
+    "书签",
+    "收藏夹",
+    "网页书签",
+    "浏览器书签",
+    "chrome书签",
+    "edge书签",
+    "找网址",
+    "搜书签",
+    "bookmarks"
   ]
 }

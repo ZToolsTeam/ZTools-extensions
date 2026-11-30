@@ -693,7 +693,20 @@ export default function DiskAnalyzerCommand() {
           style: 'secondary',
           disabled: isScanning,
           onAction: () => refreshAnalysis(true)
-        }
+        },
+        ...(selectedEntries.length > 0
+          ? [
+              {
+                id: 'act-batch-trash',
+                label: t('btnBatchTrash', { trash: defaultTrash, count: selectedEntries.length }),
+                title: t('btnBatchTrash', { trash: defaultTrash, count: selectedEntries.length }),
+                style: 'primary',
+                onAction: () => {
+                  void handleBatchTrashSelected()
+                }
+              }
+            ]
+          : [])
       ]
     },
     subList: {
@@ -705,7 +718,7 @@ export default function DiskAnalyzerCommand() {
           ? false
           : allFilteredChecked
           ? true
-          : selectedEntries.length > 0
+          : selectableInFilter.some(f => selectedSet.has(f.path))
           ? 'indeterminate'
           : false,
       onCheckChange: () => toggleSelectAllFiltered(),
@@ -747,7 +760,7 @@ export default function DiskAnalyzerCommand() {
                 {
                   tag: {
                     value: `${d.usagePercent}%`,
-                    ...(isDanger ? { color: 'red' } : {})
+                    ...(isDanger ? { color: Color.Red } : {})
                   }
                 }
               ],

@@ -60,7 +60,7 @@ export default function BrowserBookmarks({ initialFilter = 'all', platform = det
           // 客户端只打开不含用户名、密码的网址（shell_open_external 会拒绝），这类书签只提供复制
           ? <Action.CopyToClipboard title={t('copyLinkWithCredentials')} content={item.url} />
           : <Action.OpenInBrowser title={t('openInBrowser')} url={item.url} />}
-        {!hasCredentials(item.url) && <Action.CopyToClipboard title={t('copyLink')} content={item.url} shortcut={{ modifiers: ['cmd'], key: 'enter' }} />}
+        {!hasCredentials(item.url) && <Action.CopyToClipboard title={t('copyLink')} content={item.url} shortcut={{ modifiers: ['ctrl'], key: 'enter' }} />}
         <Action.CopyToClipboard title={t('copyMarkdownLink')} content={bookmarkMarkdown(item)} />
         <Action.CopyToClipboard title={t('copyTitle')} content={item.title} />
       </ActionPanel>} />)}

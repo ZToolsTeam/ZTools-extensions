@@ -380,7 +380,7 @@ export function BatchVideoCommand() {
     if (f.sizeBytes !== null) {
       accessories.push({ progress: { value: Math.max(8, Math.min(100, Math.round((f.sizeBytes / maxVideoBytes) * 100))) } })
     }
-    accessories.push({ tag: { value: describeOutcomeTag(f.result) } })
+    accessories.push({ tag: { value: isItemRunning ? t('tagProcessing') : describeOutcomeTag(f.result) } })
     accessories.push({ text: f.sizeBytes === null ? t('sizeUnknown') : formatBytes(f.sizeBytes) })
 
     const actionChildren: Array<ReturnType<typeof Action> | ReturnType<typeof ActionPanel.Section>> = [
@@ -517,22 +517,60 @@ export function BatchVideoCommand() {
     }),
     filterBar: FilterBar({
       summaryText,
-      actions: [
-        {
-          id: 'pick-files',
-          label: t('btnPickFiles'),
-          title: t('btnPickFiles'),
-          style: 'secondary',
-          onAction: handleAddVideoFiles
-        },
-        {
-          id: 'pick-folder',
-          label: t('btnPickFolder'),
-          title: t('btnPickFolder'),
-          style: 'secondary',
-          onAction: handleAddVideoFolder
-        }
-      ]
+      actions: running
+        ? [
+            {
+              id: 'pick-files',
+              label: t('btnPickFiles'),
+              title: t('btnPickFiles'),
+              style: 'secondary',
+              onAction: handleAddVideoFiles
+            },
+            {
+              id: 'stop-batch',
+              label: t('btnStopProcessing'),
+              title: t('btnStopProcessing'),
+              style: 'destructive',
+              onAction: () => {
+                void requestStop()
+              }
+            }
+          ]
+        : selectedFiles.length > 0
+          ? [
+              {
+                id: 'pick-files',
+                label: t('btnPickFiles'),
+                title: t('btnPickFiles'),
+                style: 'secondary',
+                onAction: handleAddVideoFiles
+              },
+              {
+                id: 'run-batch',
+                label: t('btnRunBatch', { count: selectedFiles.length }),
+                title: t('btnRunBatch', { count: selectedFiles.length }),
+                style: 'primary',
+                onAction: () => {
+                  void executeBatch(selectedFiles)
+                }
+              }
+            ]
+          : [
+              {
+                id: 'pick-files',
+                label: t('btnPickFiles'),
+                title: t('btnPickFiles'),
+                style: 'secondary',
+                onAction: handleAddVideoFiles
+              },
+              {
+                id: 'pick-folder',
+                label: t('btnPickFolder'),
+                title: t('btnPickFolder'),
+                style: 'secondary',
+                onAction: handleAddVideoFolder
+              }
+            ]
     }),
     workbenchPanel: {
       title: t('wbTitle'),
