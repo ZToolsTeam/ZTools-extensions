@@ -2,6 +2,9 @@
   "id": "kill-process",
   "name": "结束进程",
   "version": "2.0.10",
+  "minAppVersion": "1.1.8.0",
+  "revoked": true,
+  "revokedReason": "功能已合并至「进程监控」(process-monitor)，请改用进程监控",
   "description": "按内存或 CPU 占用列出正在运行的进程，确认后结束单个进程或整个进程树，可用于关闭无响应的程序",
   "author": "ZTools Team",
   "category": [
@@ -30,13 +33,20 @@
     "en-US": {
       "name": "Kill Process",
       "description": "List running processes sorted by memory or CPU usage and terminate a single process or entire process tree after confirmation to close unresponsive apps.",
+      "revokedReason": "Merged into \"Process & Port Monitor\" (process-monitor). Please use Process & Port Monitor instead.",
       "keywords": [
         "kill",
         "process",
         "task manager",
         "terminate",
         "cpu",
-        "memory"
+        "memory",
+        "kill process",
+        "end task",
+        "force quit",
+        "frozen app",
+        "kill app",
+        "stop process"
       ],
       "screenshots": [
         {
@@ -49,5 +59,16 @@
     {
       "path": "screenshots/01.png"
     }
+  ],
+  "keywords": [
+    "结束进程",
+    "杀进程",
+    "强杀",
+    "软件卡死",
+    "强制关闭",
+    "任务管理器",
+    "关不掉",
+    "杀掉程序",
+    "kill"
   ]
 }

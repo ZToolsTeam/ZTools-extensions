@@ -1,5 +1,5 @@
 import React from "@ztools/declarative-ui";
-import { List, ActionPanel, Action, Icon, showToast, Toast, useLocale } from "@ztools/declarative-ui";
+import { List, ActionPanel, Action, Icon, Clipboard, showToast, Toast, useLocale } from "@ztools/declarative-ui";
 import { useState, useMemo } from "@ztools/declarative-ui";
 import {
   SystemActionItem,
@@ -11,40 +11,37 @@ import { t } from "./i18n.js";
 
 export * from "./system-actions.js";
 
-const CATEGORY_ORDER: SystemCategory[] = ["power", "audio", "maintenance"];
+const CATEGORY_ORDER: SystemCategory[] = ["power", "schedule", "audio", "maintenance"];
 
-const CATEGORY_KEYS: Record<SystemCategory, "catPower" | "catAudio" | "catMaintenance"> = {
+const CATEGORY_KEYS: Record<SystemCategory, "catPower" | "catSchedule" | "catAudio" | "catMaintenance"> = {
   power: "catPower",
+  schedule: "catSchedule",
   audio: "catAudio",
   maintenance: "catMaintenance"
 };
 
-const ITEM_TEXT_KEYS: Record<string, { title: Parameters<typeof t>[0]; desc: Parameters<typeof t>[0] }> = {
-  "lock-screen": { title: "itemTitleLockScreen", desc: "itemDescLockScreen" },
-  sleep: { title: "itemTitleSleep", desc: "itemDescSleep" },
-  hibernate: { title: "itemTitleHibernate", desc: "itemDescHibernate" },
-  restart: { title: "itemTitleRestart", desc: "itemDescRestart" },
-  "shut-down": { title: "itemTitleShutDown", desc: "itemDescShutDown" },
-  "log-out": { title: "itemTitleLogOut", desc: "itemDescLogOut" },
-  "toggle-mute": { title: "itemTitleToggleMute", desc: "itemDescToggleMute" },
-  "volume-up": { title: "itemTitleVolumeUp", desc: "itemDescVolumeUp" },
-  "volume-down": { title: "itemTitleVolumeDown", desc: "itemDescVolumeDown" },
-  "toggle-hidden-files": { title: "itemTitleToggleHiddenFiles", desc: "itemDescToggleHiddenFiles" },
-  "empty-trash": { title: "itemTitleEmptyTrash", desc: "itemDescEmptyTrash" },
-  "toggle-caffeinate": { title: "itemTitleToggleCaffeinate", desc: "itemDescToggleCaffeinate" }
-};
-
-function getItemTitle(item: SystemActionItem): string {
-  return ITEM_TEXT_KEYS[item.id] ? t(ITEM_TEXT_KEYS[item.id].title) : item.title;
+export interface SystemCommandProps {
+  initialCategory?: "all" | SystemCategory;
 }
 
-function getItemDesc(item: SystemActionItem): string {
-  return ITEM_TEXT_KEYS[item.id] ? t(ITEM_TEXT_KEYS[item.id].desc) : item.description;
+/** 复制文本：等宿主确认写入剪贴板成功后才提示成功，失败如实报错，绝不伪造成功 */
+async function copyWithToast(text: string, successTitle: string, successMessage?: string): Promise<void> {
+  try {
+    await Clipboard.copy(text);
+  } catch (err) {
+    await showToast({
+      style: Toast.Style.Failure,
+      title: t("copyFailedTitle"),
+      message: err instanceof Error ? err.message : String(err)
+    });
+    return;
+  }
+  await showToast({ style: Toast.Style.Success, title: successTitle, message: successMessage });
 }
 
-/** 执行并提示结果：成功、失败、取消分别提示，失败带上客户端返回的原因 */
+/** 执行并提示结果：成功、失败、取消分别提示，失败带上客户端返回的原因与取消计划指引 */
 async function runAction(item: SystemActionItem): Promise<void> {
-  const title = getItemTitle(item);
+  const title = item.title;
   const res = await executeSystemAction(item);
   if (res.canceled) {
     await showToast({ style: Toast.Style.Animated, title: t("canceledTitle"), message: t("canceledMessage", { title }) });
@@ -52,17 +49,75 @@ async function runAction(item: SystemActionItem): Promise<void> {
   }
   await showToast(
     res.success
-      ? { style: Toast.Style.Success, title: res.message }
-      : { style: Toast.Style.Failure, title: t("failedTitle", { title }), message: res.message }
+      ? { style: Toast.Style.Success, title: res.message, ...(res.detail ? { message: res.detail } : {}) }
+      : {
+          style: Toast.Style.Failure,
+          title: t("failedTitle", { title }),
+          message: res.detail ? t("detailJoin", { message: res.message, detail: res.detail }) : res.message
+        }
   );
 }
 
-export default function SystemCommand() {
+function renderAccessories(item: SystemActionItem): Array<{ tag: { value: string } }> {
+  if (item.destructive) {
+    return [{ tag: { value: t("confirmTag") } }];
+  }
+  if (item.invoke.kind === "copy-command") {
+    return [{ tag: { value: t("copyCmdTag") } }];
+  }
+  return [];
+}
+
+function renderActionPanel(item: SystemActionItem, title: string) {
+  if (item.invoke.kind === "copy-command") {
+    const command = item.invoke.command;
+    return (
+      <ActionPanel title={title}>
+        <Action
+          title={t("copyCancelCmdAction")}
+          icon={Icon.Clipboard}
+          onAction={() => copyWithToast(command, t("copiedCancelCmdTitle"), t("copiedCancelCmdMessage"))}
+        />
+      </ActionPanel>
+    );
+  }
+
+  if (item.timeoutSeconds !== undefined && item.equivalentCommand) {
+    const cmd = item.equivalentCommand;
+    return (
+      <ActionPanel title={title}>
+        <Action
+          title={t("actionConfirm", { title })}
+          icon={Icon.ExclamationMark}
+          onAction={() => runAction(item)}
+        />
+        <Action
+          title={t("copyEquivalentCmdAction")}
+          icon={Icon.Clipboard}
+          shortcut={{ modifiers: ["ctrl"], key: "return" }}
+          onAction={() => copyWithToast(cmd, t("copiedCmdTitle"), cmd)}
+        />
+      </ActionPanel>
+    );
+  }
+
+  return (
+    <ActionPanel title={title}>
+      <Action
+        title={item.destructive ? t("actionConfirm", { title }) : title}
+        icon={item.destructive ? Icon.ExclamationMark : Icon.Checkmark}
+        onAction={() => runAction(item)}
+      />
+    </ActionPanel>
+  );
+}
+
+export default function SystemCommand(props: SystemCommandProps = {}) {
   const locale = useLocale();
   const [searchText, setSearchText] = useState("");
-  const [category, setCategory] = useState("all");
+  const [category, setCategory] = useState<string>(props.initialCategory ?? "all");
 
-  const filtered = useMemo(() => filterSystemActions(searchText, category), [searchText, category]);
+  const filtered = useMemo(() => filterSystemActions(searchText, category), [searchText, category, locale]);
 
   const sections = useMemo(
     () =>
@@ -90,24 +145,16 @@ export default function SystemCommand() {
       {sections.map((section) => (
         <List.Section key={section.title} title={t("sectionTitle", { title: section.title, count: section.items.length })}>
           {section.items.map((item) => {
-            const title = getItemTitle(item);
+            const title = item.title;
             return (
               <List.Item
                 key={item.id}
                 id={item.id}
                 title={title}
-                subtitle={getItemDesc(item)}
+                subtitle={item.description}
                 icon={item.icon}
-                accessories={item.destructive ? [{ tag: { value: t("confirmTag") } }] : []}
-                actions={
-                  <ActionPanel title={title}>
-                    <Action
-                      title={item.destructive ? t("actionConfirm", { title }) : title}
-                      icon={item.destructive ? Icon.ExclamationMark : Icon.Checkmark}
-                      onAction={() => runAction(item)}
-                    />
-                  </ActionPanel>
-                }
+                accessories={renderAccessories(item)}
+                actions={renderActionPanel(item, title)}
               />
             );
           })}
@@ -116,3 +163,9 @@ export default function SystemCommand() {
     </List>
   );
 }
+
+export const commands = {
+  "sys-power": () => <SystemCommand />,
+  "sys-shutdown-timer": () => <SystemCommand initialCategory="schedule" />,
+  "sys-misc": () => <SystemCommand />
+};

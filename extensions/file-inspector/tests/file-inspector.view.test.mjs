@@ -42,10 +42,11 @@ test('二进制文件不能转码，后缀修正成功更新当前路径并移�
   const view = await mount(FileInspectorCommand)
   try {
     await pick(view)
-    assert.deepEqual(view.tree().props.filterBar.actions.map(a => a.id), ['pick-file'])
+    assert.deepEqual(view.tree().props.filterBar.actions.map(a => a.id), ['pick-file', 'fix-ext'])
     assert.ok(!view.actions(view.item('line-1')).some(a => a.props.title.includes('UTF-8')))
     await view.run(view.item('line-1'), '修正扩展名为 .png')
     assert.match(view.text(), /sample.png/)
+    assert.deepEqual(view.tree().props.filterBar.actions.map(a => a.id), ['pick-file'])
     assert.ok(!view.actions(view.item('line-1')).some(a => a.props.title.includes('修正')))
   } finally { view.unmount() }
 })

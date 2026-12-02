@@ -1,144 +1,202 @@
-// 本插件与客户端接口的对接测试（导入本插件的 dist/，用注入的客户端替身）
-// 覆盖：只显示客户端返回的进程；读取 / 启动失败如实报错；客户端成功但没有新进程时不报成功；不在客户端里运行时不显示示例数据
+// 微信多开插件与真实 WeChatMultiPlugin.dll 8 个导出方法契约单元测试
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setRuntimeLocale } from '@ztools/declarative-ui'
 
 setRuntimeLocale('zh-CN')
-const {
-  getHostRequiredMessage,
-  getLaunchLimitNote,
-  fetchWeChatMultiSnapshot,
-  launchWechatAgain,
-  filterWechatInstances
-} = await import('../dist/logic.js')
+const wechat = await import('../dist/logic.js')
 
-const statusHost = (status) => ({
-  dllplugin_call: async ({ plugin, func }) => {
-    assert.equal(plugin, 'WeChatMultiPlugin')
-    assert.equal(func, 'getStatus')
-    return status
+test('wechat-multi 全部 8 个真实 C++ 方法契约完整对齐', async () => {
+  const called = []
+  const host = {
+    dllplugin_call: async ({ plugin, func, params }) => {
+      assert.equal(plugin, 'WeChatMultiPlugin')
+      called.push({ func, params })
+      switch (func) {
+        case 'IsWeChatInstalled':
+          return {
+            installed: true,
+            path: 'C:\\Program Files\\Tencent\\Weixin\\Weixin.exe',
+            version: 4,
+            versionName: '4.0.3.22'
+          }
+        case 'GetAccounts':
+          return {
+            success: true,
+            accounts: [
+              { index: 1, wxid: 'wxid_work01', nickname: '工作号', remark: '主工作微信', avatarPath: '', running: true },
+              { index: 2, wxid: 'wxid_life02', nickname: '生活号', remark: '', avatarPath: '', running: false }
+            ]
+          }
+        case 'GetInstances':
+          return {
+            success: true,
+            instances: [
+              {
+                pid: 4321,
+                wxid: 'wxid_work01',
+                state: 'logged_in',
+                displayName: '主工作微信',
+                remark: '主工作微信',
+                nickname: '工作号',
+                avatarPath: ''
+              }
+            ]
+          }
+        case 'LaunchWeChat':
+          if (params.wxid === 'wxid_work01') {
+            return { success: true, action: 'already_running', pid: 4321, message: 'Account is already running' }
+          }
+          return { success: true, action: 'launched', pid: 8888 }
+        case 'SetCallback':
+          return { success: true, message: 'Callbacks disabled for stability' }
+        case 'DeleteAccount':
+          return { success: true }
+        case 'SetAccountRemark':
+          return { success: true }
+        case 'ShowInstance':
+          return { success: true, pid: params.pid, activated: true, message: 'Instance window activated' }
+        default:
+          throw new Error(`未预期的非白名单方法调用: ${func}`)
+      }
+    }
   }
+
+  // 1. IsWeChatInstalled
+  const installed = await wechat.checkWeChatInstalled(host)
+  assert.equal(installed.ok, true)
+  assert.equal(installed.installed, true)
+  assert.equal(installed.version, 4)
+  assert.equal(installed.versionName, '4.0.3.22')
+
+  // 2. GetAccounts
+  const accounts = await wechat.getWeChatAccounts(host)
+  assert.equal(accounts.ok, true)
+  assert.equal(accounts.accounts.length, 2)
+  assert.equal(accounts.accounts[0].running, true)
+
+  // 3. GetInstances
+  const instances = await wechat.getWeChatInstances(host)
+  assert.equal(instances.ok, true)
+  assert.equal(instances.instances.length, 1)
+  assert.equal(instances.instances[0].pid, 4321)
+  assert.equal(instances.instances[0].displayName, '主工作微信')
+
+  // 4. LaunchWeChat (新建实例 & 已运行实例)
+  const launched = await wechat.launchWeChat('', host)
+  assert.equal(launched.ok, true)
+  assert.equal(launched.action, 'launched')
+  assert.equal(launched.pid, 8888)
+
+  const alreadyRunning = await wechat.launchWeChat('wxid_work01', host)
+  assert.equal(alreadyRunning.ok, true)
+  assert.equal(alreadyRunning.action, 'already_running')
+  assert.equal(alreadyRunning.pid, 4321)
+  assert.match(alreadyRunning.message, /已在运行中/)
+
+  // 5. SetCallback
+  const cbRes = await wechat.setWeChatCallback({}, host)
+  assert.equal(cbRes.ok, true)
+
+  // 6. SetAccountRemark
+  const remarkRes = await wechat.setWeChatAccountRemark(2, '测试备注', host)
+  assert.equal(remarkRes.ok, true)
+
+  // 7. DeleteAccount
+  const delRes = await wechat.deleteWeChatAccount({ accountIndex: 2 }, host)
+  assert.equal(delRes.ok, true)
+
+  // 8. ShowInstance（已运行实例激活）
+  const showRes = await wechat.showWeChatInstance(4321, host)
+  assert.equal(showRes.ok, true)
+  assert.equal(showRes.activated, true)
+  assert.match(showRes.message, /已激活微信窗口/)
+
+  // 确认全部 8 个真实方法全部覆盖且无越界方法名
+  const calledSet = new Set(called.map((c) => c.func))
+  for (const fn of wechat.WECHAT_MULTI_DLL_FUNCTIONS) {
+    assert.ok(calledSet.has(fn), `缺少对真实导出方法 ${fn} 的契约校验`)
+  }
+  assert.equal(calledSet.size, 8)
 })
 
-test('读取运行中的微信：只用客户端返回的进程与字段', async () => {
-  const snap = await fetchWeChatMultiSnapshot(statusHost({
-    ok: true,
-    success: true,
-    installed: true,
-    installPath: 'C:\\Program Files\\Tencent\\WeChat\\WeChat.exe',
-    instances: [
-      { pid: 4321, name: 'WeChat', memoryBytes: 300 * 1024 * 1024, workingSetBytes: 300 * 1024 * 1024, startTime: '09:15:02' },
-      { pid: 0, name: 'WeChat' },
-      null
-    ]
-  }))
-  assert.equal(snap.ok, true)
-  assert.equal(snap.installed, true)
-  assert.equal(snap.instances.length, 1)
-  assert.deepEqual(snap.instances[0], {
-    id: 'wx-proc-4321', pid: 4321, name: 'WeChat', memoryBytes: 300 * 1024 * 1024, startTime: '09:15:02'
-  })
-  assert.equal('cpuPercent' in snap.instances[0], false, '客户端不返回 CPU，不能显示')
-})
+test('wechat-multi: 微信未安装时如实提示，不返回假路径或假进程', async () => {
+  const host = {
+    dllplugin_call: async ({ func }) => {
+      if (func === 'IsWeChatInstalled') return { installed: false }
+      if (func === 'GetInstances') return { success: true, instances: [] }
+      if (func === 'GetAccounts') return { success: true, accounts: [] }
+      if (func === 'LaunchWeChat') {
+        return { success: false, errorCode: 'FILE_NOT_FOUND', launchErrorCode: -1, error: 'WeChat installation not found' }
+      }
+      throw new Error(`unexpected ${func}`)
+    }
+  }
 
-test('未安装、未运行微信时没有任何进程，部分读取失败时带上提示', async () => {
-  const snap = await fetchWeChatMultiSnapshot(statusHost({
-    ok: true, success: true, installed: false, installPath: '', instances: [], partial: true, warning: '读取微信安装路径失败：超时'
-  }))
+  const snap = await wechat.fetchWeChatMultiSnapshot(host)
   assert.equal(snap.ok, true)
   assert.equal(snap.installed, false)
-  assert.deepEqual(snap.instances, [])
-  assert.equal(snap.warning, '读取微信安装路径失败：超时')
-})
-
-test('[故障] 客户端读取进程失败或调用抛错时 ok 为 false 并带原因', async () => {
-  const failed = await fetchWeChatMultiSnapshot(statusHost({
-    ok: false, success: false, errorCode: 'DETECT_FAILED', error: 'DETECT_FAILED: 读取微信进程失败，不能判断运行实例数'
-  }))
-  assert.equal(failed.ok, false)
-  assert.match(failed.error, /不能判断运行实例数/)
-  assert.deepEqual(failed.instances, [])
-
-  const thrown = await fetchWeChatMultiSnapshot({ dllplugin_call: async () => { throw new Error('IPC 通道已关闭') } })
-  assert.equal(thrown.ok, false)
-  assert.equal(thrown.error, 'IPC 通道已关闭')
-})
-
-test('[边界] 不在客户端里运行时不显示示例进程，启动也如实失败', async () => {
-  const hostRequired = getHostRequiredMessage()
-  const snap = await fetchWeChatMultiSnapshot()
-  assert.equal(snap.ok, false)
-  assert.equal(snap.error, hostRequired)
+  assert.equal(snap.installPath, '')
   assert.deepEqual(snap.instances, [])
 
-  const launch = await launchWechatAgain()
+  const launch = await wechat.launchWeChat('', host)
   assert.equal(launch.ok, false)
-  assert.equal(launch.message, hostRequired)
+  assert.equal(launch.errorCode, 'WECHAT_NOT_FOUND')
+  assert.match(launch.message, /未检测到本地微信/)
 })
 
-test('再运行一次微信：只调用客户端 launchInstance，成功说法不含解除单实例限制', async () => {
-  const calls = []
-  const res = await launchWechatAgain({
-    dllplugin_call: async (payload) => {
-      calls.push(payload)
-      return { ok: true, success: true, launchedCount: 1, pids: [5555], wechatPath: 'C:\\WeChat\\WeChat.exe' }
+test('wechat-multi: 未知微信版本互斥体未在白名单内时如实报错中止', async () => {
+  const host = {
+    dllplugin_call: async ({ func }) => {
+      assert.equal(func, 'LaunchWeChat')
+      return {
+        success: false,
+        errorCode: 'UNSUPPORTED_OPTION',
+        launchErrorCode: -8,
+        error: 'Unsupported WeChat version: instance identity mutex not in whitelist'
+      }
     }
-  })
-  assert.equal(res.ok, true)
-  assert.deepEqual(res.pids, [5555])
-  assert.equal(calls.length, 1)
-  assert.equal(calls[0].func, 'launchInstance')
-  assert.deepEqual(calls[0].params, { count: 1 })
-  assert.equal(/互斥|突破|破解|解锁/.test(res.message), false)
+  }
+
+  const res = await wechat.launchWeChat('', host)
+  assert.equal(res.ok, false)
+  assert.equal(res.errorCode, 'UNSUPPORTED_WECHAT_VERSION')
+  assert.match(res.message, /白名单/)
 })
 
-test('[故障] 未找到微信、客户端没有返回新进程时启动失败，不尝试其他路径', async () => {
-  const calls = []
-  const notFound = await launchWechatAgain({
-    dllplugin_call: async (payload) => {
-      calls.push(payload.func)
-      return { ok: false, success: false, errorCode: 'WECHAT_NOT_FOUND', error: '未检测到本地微信安装路径 (WeChat.exe)' }
-    },
-    process_start: async () => { calls.push('process_start'); return { pid: 1 } },
-    shell_open_path: async () => { calls.push('shell_open_path'); return { success: true } }
-  })
-  assert.equal(notFound.ok, false)
-  assert.match(notFound.message, /未检测到本地微信安装路径/)
-  assert.deepEqual(calls, ['launchInstance'])
+test('wechat-multi: 目标微信以管理员权限运行时给出明确最小权限提示', async () => {
+  const host = {
+    dllplugin_call: async ({ func }) => {
+      assert.equal(func, 'LaunchWeChat')
+      return {
+        success: false,
+        errorCode: 'PERMISSION_DENIED',
+        launchErrorCode: -9,
+        error: 'Cannot access elevated WeChat process under standard user privileges'
+      }
+    }
+  }
 
-  const noPid = await launchWechatAgain({
-    dllplugin_call: async () => ({ ok: true, success: true, launchedCount: 0, pids: [] })
-  })
-  assert.equal(noPid.ok, false)
-  assert.match(noPid.message, /没有返回新进程/)
+  const res = await wechat.launchWeChat('', host)
+  assert.equal(res.ok, false)
+  assert.equal(res.errorCode, 'PERMISSION_DENIED')
+  assert.match(res.message, /管理员权限/)
 })
 
-test('按进程名或 PID 搜索', () => {
-  const items = [
-    { id: 'a', pid: 100, name: 'WeChat', memoryBytes: 0, startTime: '' },
-    { id: 'b', pid: 2048, name: 'Weixin', memoryBytes: 0, startTime: '' }
-  ]
-  assert.deepEqual(filterWechatInstances(items, '2048').map((i) => i.id), ['b'])
-  assert.deepEqual(filterWechatInstances(items, 'wechat').map((i) => i.id), ['a'])
-  assert.equal(filterWechatInstances(items, '').length, 2)
-})
-
-test('i18n 热切换：切换 zh-CN 与 en-US 时宿主提示与多开说明实时更新不冻结', async () => {
+test('wechat-multi: 不在客户端环境与双语热切换均表现正确', async () => {
   try {
     setRuntimeLocale('zh-CN')
-    const zhHost = getHostRequiredMessage()
-    const zhNote = getLaunchLimitNote()
-    assert.match(zhHost, /[\u4e00-\u9fa5]/)
+    const snapZh = await wechat.fetchWeChatMultiSnapshot()
+    assert.equal(snapZh.ok, false)
+    assert.equal(snapZh.error, wechat.getHostRequiredMessage())
+    assert.match(wechat.getLaunchLimitNote(), /不承诺绕过微信协议/)
 
     setRuntimeLocale('en-US')
-    const enHost = getHostRequiredMessage()
-    const enNote = getLaunchLimitNote()
-    assert.notEqual(enHost, zhHost)
-    assert.notEqual(enNote, zhNote)
-    assert.doesNotMatch(`${enHost} ${enNote}`, /[\u4e00-\u9fa5]/)
-    const snapEn = await fetchWeChatMultiSnapshot()
-    assert.equal(snapEn.error, enHost)
+    const snapEn = await wechat.fetchWeChatMultiSnapshot()
+    assert.equal(snapEn.ok, false)
+    assert.doesNotMatch(snapEn.error, /[\u4e00-\u9fa5]/)
+    assert.doesNotMatch(wechat.getLaunchLimitNote(), /[\u4e00-\u9fa5]/)
+    assert.match(wechat.getLaunchLimitNote(), /does not promise bypassing WeChat protocol/i)
   } finally {
     setRuntimeLocale('zh-CN')
   }

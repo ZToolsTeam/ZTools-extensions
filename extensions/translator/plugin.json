@@ -2,7 +2,8 @@
   "id": "translator",
   "name": "划词翻译",
   "description": "中英互译常用词与办公短语（只查客户端内置的离线词库，收录有限），并把英文转成 camelCase / snake_case 变量名",
-  "version": "2.0.6",
+  "version": "2.0.7",
+  "minAppVersion": "1.1.8.0",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -21,7 +22,12 @@
     "划词翻译",
     "词典",
     "中英互译",
-    "变量命名"
+    "变量命名",
+    "英译中",
+    "中译英",
+    "查单词",
+    "驼峰命名",
+    "翻译单词"
   ],
   "features": [
     {
@@ -84,7 +90,10 @@
         "english",
         "chinese",
         "camelcase",
-        "naming"
+        "naming",
+        "english to chinese",
+        "chinese to english",
+        "offline translate"
       ],
       "features": {
         "translate-standard": {

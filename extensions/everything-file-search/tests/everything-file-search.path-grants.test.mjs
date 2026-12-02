@@ -106,7 +106,8 @@ test.afterEach(() => {
 test('检索走插件自己的 filesearch_query（带插件身份），有宿主通道时不调用 __ztoolsLauncher.searchFiles', async () => {
   const { calls } = installGrantHost()
   const view = await mountList()
-  assert.deepEqual(view.items().map((i) => i.props.id).sort(), [folder, photoPng, reportTxt].sort())
+  const resultIds = view.items().filter((i) => !String(i.props.id || '').startsWith('nav:')).map((i) => i.props.id).sort()
+  assert.deepEqual(resultIds, [folder, photoPng, reportTxt].sort())
   assert.equal(calls.launcher, 0, '不能走不带插件身份的悬浮条检索')
   assert.ok(host.ipcCalls.some(([m]) => m === 'filesearch_query'))
   await view.search('report')

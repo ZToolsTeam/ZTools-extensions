@@ -1,7 +1,8 @@
 {
   "id": "todo",
   "name": "待办清单",
-  "version": "1.0.9",
+  "version": "1.0.10",
+  "minAppVersion": "1.1.8.0",
   "description": "极简任务待办清单，回车快速添加任务，支持高优标记与完成状态筛选",
   "author": "ZTools Team",
   "entry": "dist/index.js",
@@ -28,7 +29,14 @@
     "todo",
     "待办",
     "任务",
-    "清单"
+    "清单",
+    "提醒",
+    "计划",
+    "记事",
+    "待办清单",
+    "打卡",
+    "今天要做",
+    "todolist"
   ],
   "category": [
     "办公效率"
@@ -44,7 +52,11 @@
         "tasks",
         "checklist",
         "reminders",
-        "productivity"
+        "productivity",
+        "to-do",
+        "planner",
+        "task list",
+        "daily tasks"
       ],
       "screenshots": [
         {

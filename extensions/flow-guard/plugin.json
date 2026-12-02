@@ -2,7 +2,8 @@
   "id": "flow-guard",
   "name": "流量监控",
   "description": "查看本机各进程的 TCP / UDP 连接和监听端口，按公网、局域网、本机回环分类，可强制结束正在联网的进程",
-  "version": "2.0.11",
+  "version": "2.0.12",
+  "minAppVersion": "1.1.8.0",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -42,7 +43,15 @@
         "udp",
         "ports",
         "connections",
-        "monitor"
+        "monitor",
+        "network traffic",
+        "bandwidth",
+        "net speed",
+        "traffic monitor",
+        "upload",
+        "download",
+        "who uses network",
+        "flow"
       ],
       "screenshots": [
         {
@@ -58,5 +67,15 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "流量监控",
+    "网速监控",
+    "谁在占网速",
+    "看网速",
+    "上传下载",
+    "网络流量",
+    "带宽监控",
+    "占带宽"
   ]
 }

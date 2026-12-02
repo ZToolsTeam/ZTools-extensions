@@ -3,8 +3,9 @@
   "name": "图像转换与元数据",
   "description": "图片格式转换与分辨率、体积等元数据查看",
   "version": "1.0.0",
+  "minAppVersion": "1.1.8.0",
   "revoked": true,
-  "revokedReason": "功能未完成（只有示例数据）",
+  "revokedReason": "功能已合并至图片压缩与工具（batch-image）",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -23,5 +24,14 @@
       "arch": "any"
     }
   ],
-  "nativeComponents": []
+  "nativeComponents": [],
+  "categoryId": "media",
+  "defaultLocale": "zh-CN",
+  "i18n": {
+    "en-US": {
+      "name": "Image Converter & Metadata",
+      "description": "Convert image formats and inspect metadata such as resolution and file size.",
+      "revokedReason": "Merged into Batch Image & Inspector (batch-image)."
+    }
+  }
 }

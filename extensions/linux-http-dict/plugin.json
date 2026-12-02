@@ -1,7 +1,8 @@
 {
   "id": "linux-http-dict",
   "name": "命令与状态码",
-  "version": "1.0.5",
+  "version": "1.0.6",
+  "minAppVersion": "1.1.8.0",
   "description": "离线速查 Linux 常用命令示例、常见 HTTP 状态码含义与排查步骤、常用服务默认端口",
   "author": "ZTools Team",
   "category": [
@@ -81,7 +82,15 @@
         "ports",
         "tldr",
         "shell",
-        "cheatsheet"
+        "cheatsheet",
+        "linux commands",
+        "http status",
+        "status codes",
+        "404",
+        "502",
+        "cli reference",
+        "man",
+        "shell commands"
       ],
       "features": {
         "linux-commands": {
@@ -131,5 +140,16 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "linux命令",
+    "http状态码",
+    "状态码查询",
+    "404",
+    "502",
+    "500",
+    "命令速查",
+    "运维速查",
+    "常见命令"
   ]
 }

@@ -279,9 +279,23 @@ export function generateWifiQrSvgDataUrl(profile: WifiProfileInfo): string {
   return `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`
 }
 
+/** 连接状态三态：明确区分已连接、未连接与系统未提供的未知状态 */
+export type WifiConnectionState = 'connected' | 'disconnected' | 'unknown'
+
+export function getWifiConnectionState(profile: Pick<WifiProfileInfo, 'isConnected'> | null | undefined): WifiConnectionState {
+  if (profile?.isConnected === true) return 'connected'
+  if (profile?.isConnected === false) return 'disconnected'
+  return 'unknown'
+}
+
 /** 至少一个网络带有系统给出的连接状态时，“当前连接”筛选才有意义。 */
 export function hasConnectionInfo(profiles: readonly WifiProfileInfo[]): boolean {
   return profiles.some(item => typeof item?.isConnected === 'boolean')
+}
+
+function connectionSortRank(profile: WifiProfileInfo): number {
+  const state = getWifiConnectionState(profile)
+  return state === 'connected' ? 2 : state === 'unknown' ? 1 : 0
 }
 
 export function filterAndSortWifiProfiles(
@@ -299,7 +313,8 @@ export function filterAndSortWifiProfiles(
 
   const filtered = profiles.filter((item) => {
     if (!item || typeof item.ssid !== 'string') return false
-    if (sec === 'connected' && !item.isConnected) return false
+    // 仅排除明确“未连接”的网络；连接状态未知（undefined）不当作“未连接”误隐藏
+    if (sec === 'connected' && getWifiConnectionState(item) === 'disconnected') return false
     if (sec === 'wpa3' && !item.authType.includes('WPA3')) return false
     if (sec === 'wpa2' && !item.authType.includes('WPA2')) return false
     if (sec === 'open' && !item.isOpenNetwork) return false
@@ -312,9 +327,8 @@ export function filterAndSortWifiProfiles(
 
   return [...filtered].sort((a, b) => {
     if (sortBy === 'connected') {
-      if (Boolean(a.isConnected) !== Boolean(b.isConnected)) {
-        return a.isConnected ? -1 : 1
-      }
+      const rankDiff = connectionSortRank(b) - connectionSortRank(a)
+      if (rankDiff !== 0) return rankDiff
       return (b.signalPercent ?? 0) - (a.signalPercent ?? 0)
     }
     if (sortBy === 'signal') {

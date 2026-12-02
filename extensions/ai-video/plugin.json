@@ -2,7 +2,8 @@
   "id": "ai-video",
   "name": "AI 视频增强",
   "description": "本地 AI 视频画质超清放大、60/120 帧流畅补帧与低清视频画质修复",
-  "version": "2.0.9",
+  "version": "2.0.10",
+  "minAppVersion": "1.1.8.0",
   "draft": true,
   "draftReason": "尚未接入 RIFE、Real-CUGAN 等 AI 视频处理引擎；现有宿主只能普通转码，不能兑现补帧、超分和降噪。完成模型执行、取消与产物验证后再启用",
   "author": "ZTools Team",
@@ -15,7 +16,10 @@
   "permissions": [
     "fs",
     "video",
-    "system"
+    "system",
+    "dialog",
+    "shell",
+    "clipboard"
   ],
   "requireAdmin": false,
   "nativeComponents": [],
@@ -28,5 +32,14 @@
     }
   ],
   "revoked": true,
-  "revokedReason": "AI 视频补帧、超分与降噪引擎尚未接入，当前版本无法完成所列处理任务，暂时下架。"
+  "revokedReason": "AI 视频补帧、超分与降噪引擎尚未接入，当前版本无法完成所列处理任务，暂时下架。",
+  "categoryId": "media",
+  "defaultLocale": "zh-CN",
+  "i18n": {
+    "en-US": {
+      "name": "AI Video Enhancer",
+      "description": "Local AI video super-resolution upscaling, 60/120 FPS frame interpolation, and low-quality video restoration.",
+      "revokedReason": "AI video frame interpolation, super-resolution, and denoising engines are not yet integrated; this version cannot perform the advertised tasks and has been temporarily revoked."
+    }
+  }
 }

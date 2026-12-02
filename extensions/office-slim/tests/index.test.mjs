@@ -10,7 +10,7 @@ const summary = { name: input.displayName, size: 2048, type: 'docx', digest: 'a'
 const result = { success: true, status: 'committed', name: output.displayName, size: 1024, originalSize: 2048, imageCount: 1 }
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done }); return { promise, resolve } }
 const open = async (command = Command) => { const view = await mount(command); views.push(view); return view }
-const pick = async view => { await view.tree().props.filterBar.actions[0].onAction(); await tick() }
+const pick = async view => { await view.tree().props.filterBar.actions.find(a => a.id === 'pick').onAction(); await tick() }
 const process = async view => { await view.actions(view.item('document'))[0].props.onAction(); await tick() }
 const writes = () => host.ipcCalls.filter(([method, params]) => method === 'office_document' && params.action !== 'inspect')
 test.beforeEach(() => {
@@ -23,6 +23,7 @@ test.beforeEach(() => {
 test.afterEach(() => { for (const view of views.splice(0)) view.unmount() })
 test('选择文档后显示真实检查结果；Enter 等保存完成再成功，不出现预估或无损画质承诺', async () => {
   const view = await open(); assert.equal(view.items().length, 0)
+  assert.deepEqual(view.tree().props.filterBar.actions.map(a => a.id), ['pick'])
   await pick(view); assert.match(view.text(), /2.0 KB|2.00 KB/)
   const pending = deferred(); host.ipc.office_document = () => pending.promise
   const running = process(view); await tick(); assert.equal(host.toasts.length, 0)
@@ -30,7 +31,7 @@ test('选择文档后显示真实检查结果；Enter 等保存完成再成功�
   assert.equal(host.lastToast().title, '新副本已保存并通过校验')
   const { operationId, ...params } = writes()[0][1]; assert.match(operationId, /^job_/); assert.deepEqual(params, { action: 'slim', path: input.path, outputPath: output.path, digest: summary.digest, cleanMetadata: true })
   assert.doesNotMatch(view.text(), /预计|80%|65%|无损画质|无残留/)
-  assert.equal(view.tree().props.filterBar.actions.length, 1)
+  assert.deepEqual(view.tree().props.filterBar.actions.map(a => a.id), ['pick', 'process'])
 })
 test('取消选择或保存零写入，失败消息保留，重试不会覆盖原文件', async () => {
   const view = await open()

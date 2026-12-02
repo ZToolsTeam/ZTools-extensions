@@ -673,7 +673,7 @@ function buildPickedColorResultFromRaw(
 
 /**
  * 屏幕拾色器核心 (Screen Eyedropper)
- * 结合 screen_get_cursor_pos 与 ColorPickerPlugin.pickScreenPixel / screen_pick_color 获取真实屏幕像素 RGB/HEX 值；
+ * 结合 screen_get_cursor_pos 与 ColorPickerPlugin.pickScreenPixel 获取真实屏幕像素 RGB/HEX 值；
  * 真实宿主下若失败则如实抛出错误，彻底清零随机伪造假颜色的代码。
  */
 export async function pickScreenColor(hostOverride?: unknown): Promise<PickedColorResult> {
@@ -702,7 +702,7 @@ export async function pickScreenColor(hostOverride?: unknown): Promise<PickedCol
     const cursorX = typeof cursorRes.data?.x === "number" ? cursorRes.data.x : 0;
     const cursorY = typeof cursorRes.data?.y === "number" ? cursorRes.data.y : 0;
 
-    // 2. 优先调用 ColorPickerPlugin.pickScreenPixel 获取真实屏幕像素颜色
+    // 2. 调用 ColorPickerPlugin.pickScreenPixel 获取真实屏幕像素颜色
     const pluginRes = await invokePluginService<RawColorPayload>(
       "ColorPickerPlugin",
       "pickScreenPixel",
@@ -715,34 +715,9 @@ export async function pickScreenColor(hostOverride?: unknown): Promise<PickedCol
       if (picked) return picked;
     }
 
-    // 3. 兼容宿主 screen_pick_color IPC 通道
-    const pickRes = await callHostTransport<RawColorPayload>(
-      "screen_pick_color",
-      { x: cursorX, y: cursorY },
-      hostOverride
-    );
-    checkPermissionError(String(pickRes.error || pickRes.data?.error || ""), pickRes.data);
-    if (pickRes.ok && pickRes.data?.ok !== false) {
-      const picked = buildPickedColorResultFromRaw(pickRes.data, cursorX, cursorY);
-      if (picked) return picked;
-    }
-
-    // 4. 兼容宿主 screen_capture (mode: "color")
-    const capRes = await callHostTransport<RawColorPayload>(
-      "screen_capture",
-      { mode: "color", x: cursorX, y: cursorY },
-      hostOverride
-    );
-    checkPermissionError(String(capRes.error || capRes.data?.error || ""), capRes.data);
-    if (capRes.ok && capRes.data?.ok !== false) {
-      const picked = buildPickedColorResultFromRaw(capRes.data, cursorX, cursorY);
-      if (picked) return picked;
-    }
-
     const errMsg =
       pluginRes.error ||
-      pickRes.error ||
-      capRes.error ||
+      (typeof pluginRes.data?.error === "string" && pluginRes.data.error ? pluginRes.data.error : "") ||
       t("errColorPickerFailed");
     throw new Error(errMsg);
   }

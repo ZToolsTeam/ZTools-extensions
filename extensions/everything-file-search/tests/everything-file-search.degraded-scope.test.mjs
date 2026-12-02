@@ -15,6 +15,7 @@ const waitSearch = async (ms = mod.SEARCH_DEBOUNCE_MS + 30) => {
   await tick(10)
 }
 const summary = (view) => view.tree().props.filterBar.summaryText
+const resultItems = (view) => view.items().filter((i) => !String(i.props.id || '').startsWith('nav:'))
 
 test.beforeEach(() => host.reset())
 
@@ -122,7 +123,7 @@ test('界面：慢的旧请求带着降级标记晚返回时，不能覆盖新�
   await tick(10)
   assert.match(summary(view), /^当前匹配 1 个文件\/目录/)
   assert.ok(!summary(view).includes('全盘索引'))
-  assert.deepEqual(view.items().map((i) => i.props.title), ['new.txt'])
+  assert.deepEqual(resultItems(view).map((i) => i.props.title), ['new.txt'])
   view.unmount()
 })
 

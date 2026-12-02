@@ -3,6 +3,9 @@
   "name": "开机启动项",
   "description": "列出内存占用最高的进程、“启动”文件夹里的开机启动项和临时文件，勾选并确认后结束进程，或把启动项和临时文件移入回收站",
   "version": "2.0.11",
+  "minAppVersion": "1.1.8.0",
+  "revoked": true,
+  "revokedReason": "功能已分别由「进程监控」(process-monitor)、「启动管理」(startup-manager) 与「垃圾清理」(cleaner) 覆盖，请改用对应插件",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -31,13 +34,19 @@
     "en-US": {
       "name": "System Boost & Startup",
       "description": "List top memory-consuming processes, Startup folder items, and temporary files. Confirm to terminate selected processes or move startup entries and temp files to the Recycle Bin.",
+      "revokedReason": "Features are now covered by \"Process & Port Monitor\" (process-monitor), \"Startup Manager\" (startup-manager), and \"System Cleaner\" (cleaner). Please use those plugins instead.",
       "keywords": [
         "boost",
         "startup",
         "memory",
         "temp files",
         "cleanup",
-        "processes"
+        "processes",
+        "speed up",
+        "ram",
+        "optimize",
+        "performance",
+        "lag"
       ],
       "screenshots": [
         {
@@ -53,5 +62,16 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "开机启动项",
+    "加速",
+    "清理内存",
+    "内存加速",
+    "电脑卡顿",
+    "优化加速",
+    "释放内存",
+    "系统加速",
+    "启动项"
   ]
 }

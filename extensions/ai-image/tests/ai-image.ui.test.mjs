@@ -386,7 +386,11 @@ test('ai-image UI: 导入中清空后结果被丢弃且不弹导入成功提示'
         })
     })
 
-  const importPromise = view.tree().props.filterBar.props.actions[1].onAction()
+  // 已有选中图片且引擎可用时，顶栏第 2 按钮切换为主操作「开始处理」，此时通过动作面板触发「选择文件夹…」
+  assert.equal(view.tree().props.filterBar.props.actions[1].id, 'run-batch')
+  const pickFolderAction = view.actions().find(a => a.props.title === '选择文件夹…')
+  assert.ok(pickFolderAction, '动作面板应保留「选择文件夹…」入口')
+  const importPromise = pickFolderAction.props.onAction()
   await tick()
   assert.match(summary(view), /正在导入/)
 

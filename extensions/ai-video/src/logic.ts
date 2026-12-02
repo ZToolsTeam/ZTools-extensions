@@ -1,16 +1,26 @@
 /**
  * AI 视频补帧 (RIFE 60/120fps) 与画质超分增强业务逻辑层 (AiVideo Logic)
- * 真实扫描本机 Videos / Downloads / Desktop 目录下的视频媒体文件，对接 AiVideoPlugin 引擎
+ * 按导入规则接入视频与首帧参考图，校验参数并调用 AiVideoPlugin / 宿主增强接口
  */
 
+import {
+  FileImportOptions,
+  FileImportResult,
+  FileImportRules,
+  FileImportTransport,
+  ImportedFile,
+  collectFolderFiles,
+  expandInputPaths,
+  friendlyFileError,
+  pickFiles,
+  pickFolder
+} from './file-import.js'
 import {
   callHostTransport,
   formatBytes,
   getRealFileSize,
-  getRealSystemPath,
   invokePluginService,
   isRealElectronHost,
-  scanRealDirectoryTree,
   showRealItemInFolder
 } from './native-ipc.js'
 
@@ -31,7 +41,8 @@ export interface AiVideoFileItem {
   path: string
   parentDir: string
   extension: string
-  sizeBytes: number
+  /** 字节数；宿主未返回时为 null（界面显示「大小未识别」） */
+  sizeBytes: number | null
   sourceFps: number | null
   sourceResolution: string
   outputSizeBytes?: number
@@ -81,13 +92,17 @@ export interface AiVideoBatchResult {
   fromFallback?: boolean
 }
 
-function isStrictRealHost(hostOverride?: unknown): boolean {
+export type AiVideoHostOverride = Parameters<typeof callHostTransport>[2]
+
+export function isAiVideoHostReady(hostOverride?: unknown): boolean {
   if (isRealElectronHost(hostOverride)) return true
   if (hostOverride !== undefined && hostOverride !== null) return true
   return false
 }
 
-export const FORBIDDEN_VIDEO_PATH = new RegExp('\\\\Windows\\\\System32|\\.\\.\\\\|\\.\\./', 'i')
+export const HOST_UNAVAILABLE_ERROR = 'HOST_UNAVAILABLE: 需要在 ZTools 客户端中运行'
+
+export const FORBIDDEN_VIDEO_PATH = /(?:^|[\\/])Windows[\\/]System32(?:[\\/]|$)|\.\.[\\/]/i
 
 export const AI_VIDEO_MODELS: AiVideoModelPreset[] = [
   {
@@ -124,70 +139,61 @@ export const AI_VIDEO_MODELS: AiVideoModelPreset[] = [
   }
 ]
 
-export const INITIAL_AI_VIDEO_FILES: AiVideoFileItem[] = [
-  {
-    id: 'ai-vid-1',
-    name: 'Gameplay_Cyberpunk_Benchmark_30fps_Raw.mp4',
-    path: 'D:\\Videos\\Captures\\Gameplay_Cyberpunk_Benchmark_30fps_Raw.mp4',
-    parentDir: 'D:\\Videos\\Captures',
-    extension: '.mp4',
-    sizeBytes: 680 * 1024 * 1024,
-    sourceFps: 30,
-    sourceResolution: '1920×1080'
-  },
-  {
-    id: 'ai-vid-2',
-    name: 'Anime_Trailer_Opening_24fps_1080p.mkv',
-    path: 'D:\\Videos\\Anime\\Anime_Trailer_Opening_24fps_1080p.mkv',
-    parentDir: 'D:\\Videos\\Anime',
-    extension: '.mkv',
-    sizeBytes: 340 * 1024 * 1024,
-    sourceFps: 24,
-    sourceResolution: '1920×1080'
-  },
-  {
-    id: 'ai-vid-3',
-    name: 'Vintage_Tech_Keynote_Archive_720p.mov',
-    path: 'D:\\Workspace\\Videos\\Vintage_Tech_Keynote_Archive_720p.mov',
-    parentDir: 'D:\\Workspace\\Videos',
-    extension: '.mov',
-    sizeBytes: 420 * 1024 * 1024,
-    sourceFps: 30,
-    sourceResolution: '1280×720'
-  },
-  {
-    id: 'ai-vid-4',
-    name: 'Night_City_Drone_Aerial_LowLight.mp4',
-    path: 'D:\\Workspace\\Downloads\\Night_City_Drone_Aerial_LowLight.mp4',
-    parentDir: 'D:\\Workspace\\Downloads',
-    extension: '.mp4',
-    sizeBytes: 510 * 1024 * 1024,
-    sourceFps: 30,
-    sourceResolution: '1920×1080'
-  },
-  {
-    id: 'ai-vid-5',
-    name: 'UI_Motion_Design_Prototype_30fps.webm',
-    path: 'D:\\Videos\\Prototypes\\UI_Motion_Design_Prototype_30fps.webm',
-    parentDir: 'D:\\Videos\\Prototypes',
-    extension: '.webm',
-    sizeBytes: 145 * 1024 * 1024,
-    sourceFps: 30,
-    sourceResolution: '1920×1080'
-  },
-  {
-    id: 'ai-vid-6',
-    name: 'Product_Unboxing_B_Roll_Clip.mp4',
-    path: 'D:\\Videos\\Studio\\Product_Unboxing_B_Roll_Clip.mp4',
-    parentDir: 'D:\\Videos\\Studio',
-    extension: '.mp4',
-    sizeBytes: 275 * 1024 * 1024,
-    sourceFps: 24,
-    sourceResolution: '1920×1080'
-  }
-]
+export const AI_VIDEO_EXTENSIONS = [
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.mp4',
+  '.mov',
+  '.mkv',
+  '.avi',
+  '.flv',
+  '.webm',
+  '.wmv',
+  '.ts',
+  '.m4v'
+] as const
 
-const VIDEO_EXT_REGEX = /\.(?:mp4|mkv|mov|avi|flv|webm|wmv|ts|m4v)$/i
+export const AI_VIDEO_SUPPORTED_TEXT = 'MP4 / MKV / MOV / AVI / WEBM 等视频与 PNG / JPG / WEBP 参考图'
+
+export const AI_VIDEO_INPUT_EXT_REGEX = /\.(?:png|jpg|jpeg|webp|mp4|mov|mkv|avi|flv|webm|wmv|ts|m4v)$/i
+
+/** 排除本插件按「原名_帧率_分辨率.mp4」规则生成的增强输出文件 */
+export function isAiVideoOutputFile(name: string): boolean {
+  return /_(?:60fps|120fps|source)_(?:4k_2160p|2k_1440p|1080p_fhd)\.mp4$/i.test(String(name || '').trim())
+}
+
+export const AI_VIDEO_IMPORT_RULES: FileImportRules = {
+  extensions: AI_VIDEO_EXTENSIONS,
+  forbiddenPath: FORBIDDEN_VIDEO_PATH,
+  excludeFile: isAiVideoOutputFile
+}
+
+export function createAiVideoTransport(hostOverride?: AiVideoHostOverride): FileImportTransport {
+  return (method, params) => callHostTransport(method, params, hostOverride)
+}
+
+export function formatAiVideoError(error: unknown): string {
+  const raw = error instanceof Error ? error.message : String(error ?? '')
+  if (/NO_WINDOW_ENV|HOST_UNAVAILABLE/i.test(raw)) {
+    return '需要在 ZTools 客户端中使用'
+  }
+  return friendlyFileError(error)
+}
+
+export function importedFileToAiVideoItem(file: ImportedFile): AiVideoFileItem {
+  return {
+    id: `ai-vid-${file.path}`,
+    name: file.name,
+    path: file.path,
+    parentDir: file.parentDir,
+    extension: file.extension || '.mp4',
+    sizeBytes: file.sizeBytes,
+    sourceFps: null,
+    sourceResolution: '分辨率未读取'
+  }
+}
 
 export function validateAiVideoPayload(config: Partial<AiVideoBatchConfig>): { valid: boolean; error?: string } {
   if (!config || typeof config !== 'object') {
@@ -202,128 +208,60 @@ export function validateAiVideoPayload(config: Partial<AiVideoBatchConfig>): { v
   return { valid: true }
 }
 
-export type AiVideoQueueSnapshot = AiVideoFileItem[] & {
-  scannedDirs: string[]
-  files: AiVideoFileItem[]
-  items: AiVideoFileItem[]
-  models: AiVideoModelPreset[]
-}
-
-export async function fetchAiVideoQueue(hostOverride?: unknown): Promise<AiVideoQueueSnapshot> {
-  const strictReal = isStrictRealHost(hostOverride)
-  const [videosDir, downloadsDir, desktopDir] = await Promise.all([
-    getRealSystemPath('videos', hostOverride),
-    getRealSystemPath('downloads', hostOverride),
-    getRealSystemPath('desktop', hostOverride)
-  ])
-
-  const scannedDirs = [videosDir, downloadsDir, desktopDir].filter(Boolean)
-  const discovered: AiVideoFileItem[] = []
-  const seenPaths = new Set<string>()
-
-  for (const dir of scannedDirs) {
-    const scanRes = await scanRealDirectoryTree(dir, {
-      maxDepth: 2,
-      maxFiles: 200,
-      collectTopN: 40,
-      filterExt: VIDEO_EXT_REGEX,
-      hostOverride
-    })
-    for (const f of scanRes.files) {
-      if (f.sizeBytes <= 0) continue
-      const normPath = f.path.toLowerCase()
-      if (seenPaths.has(normPath)) continue
-      seenPaths.add(normPath)
-      const dot = f.name.lastIndexOf('.')
-      const ext = dot > 0 ? f.name.slice(dot).toLowerCase() : '.mp4'
-      discovered.push({
-        id: `ai-vid-${discovered.length}-${f.path}`,
-        name: f.name,
-        path: f.path,
-        parentDir: f.path.replace(/[^\\/]+$/, ''),
-        extension: ext,
-        sizeBytes: f.sizeBytes,
-        sourceFps: null,
-        sourceResolution: '分辨率未读取'
-      })
-    }
-  }
-
-  discovered.sort((a, b) => b.sizeBytes - a.sizeBytes)
-
-  // 真实宿主下只展示真实扫描到的视频文件，严禁在 < 4 时拼接 INITIAL_AI_VIDEO_FILES
-  const files = strictReal
-    ? discovered
-    : discovered.length > 0
-      ? discovered
-      : [...INITIAL_AI_VIDEO_FILES]
-
-  return Object.assign([...files], {
-    scannedDirs,
-    files,
-    items: files,
-    models: [...AI_VIDEO_MODELS]
-  })
-}
-
-export const fetchAiVideoWorkspace = fetchAiVideoQueue
-
 export async function executeAiVideoBatch(
   files: AiVideoFileItem[],
   config: AiVideoBatchConfig,
-  hostOverride?: unknown
+  hostOverride?: AiVideoHostOverride,
+  options?: { shouldProcess?: (item: AiVideoFileItem) => boolean }
 ): Promise<AiVideoBatchResult> {
+  const baseFail = (error: string): AiVideoBatchResult => ({
+    ok: false,
+    processedCount: 0,
+    modelId: config?.modelId || '',
+    targetFps: config?.targetFps || '60fps',
+    targetResolution: config?.targetResolution || '4k_2160p',
+    videoEncoder: config?.videoEncoder || 'hevc_nvenc',
+    totalOutputBytes: 0,
+    outputs: [],
+    error,
+    fromFallback: false
+  })
+
   if (!Array.isArray(files) || files.length === 0) {
-    return {
-      ok: false,
-      processedCount: 0,
-      modelId: config?.modelId || '',
-      targetFps: config?.targetFps || '60fps',
-      targetResolution: config?.targetResolution || '4k_2160p',
-      videoEncoder: config?.videoEncoder || 'hevc_nvenc',
-      totalOutputBytes: 0,
-      outputs: [],
-      error: 'EMPTY_QUEUE: 待增强视频队列不能为空'
-    }
+    return baseFail('EMPTY_QUEUE: 待增强视频队列不能为空')
   }
 
   const check = validateAiVideoPayload(config)
   if (!check.valid) {
-    return {
-      ok: false,
-      processedCount: 0,
-      modelId: config.modelId,
-      targetFps: config.targetFps,
-      targetResolution: config.targetResolution,
-      videoEncoder: config.videoEncoder,
-      totalOutputBytes: 0,
-      outputs: [],
-      error: check.error
-    }
+    return baseFail(check.error || 'INVALID_CONFIG')
   }
 
   for (const f of files) {
     if (!f?.path || FORBIDDEN_VIDEO_PATH.test(f.path)) {
-      return {
-        ok: false,
-        processedCount: 0,
-        modelId: config.modelId,
-        targetFps: config.targetFps,
-        targetResolution: config.targetResolution,
-        videoEncoder: config.videoEncoder,
-        totalOutputBytes: 0,
-        outputs: [],
-        error: 'SECURITY_INTERCEPTED: 视频路径不可包含系统受保护路径或路径穿越'
-      }
+      return baseFail('SECURITY_INTERCEPTED: 视频路径不可包含系统受保护路径或路径穿越')
+    }
+    if (!AI_VIDEO_INPUT_EXT_REGEX.test(f.path)) {
+      return baseFail(`UNSUPPORTED_INPUT: 不支持的文件格式 ${f.name || f.path}`)
     }
   }
 
-  const strictReal = isStrictRealHost(hostOverride)
+  if (!isAiVideoHostReady(hostOverride)) {
+    return baseFail(HOST_UNAVAILABLE_ERROR)
+  }
+
+  const activeTargets = options?.shouldProcess ? files.filter(options.shouldProcess) : files
+  if (activeTargets.length === 0) {
+    return baseFail('EMPTY_QUEUE: 待增强视频队列已清空')
+  }
+
   const outputs: AiVideoProcessedItemResult[] = []
   let totalOutputBytes = 0
   let lastError = ''
 
-  for (const f of files) {
+  for (const f of activeTargets) {
+    if (options?.shouldProcess && !options.shouldProcess(f)) {
+      continue
+    }
     const outputDir = config.outputDir || f.parentDir || ''
     const defaultOutputPath = f.path.replace(
       /(\.[^.\\/]+)?$/,
@@ -365,10 +303,8 @@ export async function executeAiVideoBatch(
       if (!Number.isFinite(realSize) || realSize <= 0) {
         realSize = await getRealFileSize(outPath, hostOverride)
       }
-      // 必须有真实的产出文件大小或明确的成功产物校验，绝不在无文件产出时假报成功
+      // 必须有真实产出文件大小，绝不在无文件产出时假报成功
       if (realSize > 0) {
-        f.outputSizeBytes = realSize
-        f.outputPath = outPath
         totalOutputBytes += realSize
         outputs.push({
           inputPath: f.path,
@@ -380,7 +316,8 @@ export async function executeAiVideoBatch(
       }
     }
 
-    lastError = pluginRes.error || (pluginRes.data && pluginRes.data.error) || ''
+    const rawErr = pluginRes.error || (pluginRes.data && pluginRes.data.error) || ''
+    if (rawErr) lastError = formatAiVideoError(rawErr)
   }
 
   if (outputs.length > 0) {
@@ -397,109 +334,64 @@ export async function executeAiVideoBatch(
     }
   }
 
-  const ipcRes = await callHostTransport<AiVideoHostOutput>(
-    'ai_video_enhance_batch',
-    {
-      files: files.map(f => f.path),
-      ...config
-    },
-    hostOverride
-  )
-
-  if (ipcRes.ok && ipcRes.data?.ok !== false) {
-    for (let i = 0; i < files.length; i++) {
-      const f = files[i]
-      const itemRes = Array.isArray(ipcRes.data?.results)
-        ? ipcRes.data.results[i] ?? ipcRes.data.results[0]
-        : ipcRes.data
-      const outPath =
-        itemRes?.outputPath ||
-        ipcRes.data?.outputPath ||
-        f.path.replace(/(\.[^.\\/]+)?$/, `_${config.targetFps}_${config.targetResolution}.mp4`)
-      const realSize =
-        Number(
-          itemRes?.outputBytes ??
-            itemRes?.sizeBytes ??
-            itemRes?.outputSizeBytes ??
-            ipcRes.data?.sizeBytes ??
-            ipcRes.data?.outputSizeBytes ??
-            0
-        ) || (await getRealFileSize(outPath, hostOverride))
-      if (!strictReal || realSize > 0) {
-        const finalSize = realSize > 0 ? realSize : f.sizeBytes
-        totalOutputBytes += finalSize
-        outputs.push({
-          inputPath: f.path,
-          outputPath: outPath,
-          sizeBytes: finalSize,
-          ok: true
-        })
-      }
-    }
-    if (outputs.length > 0) {
-      return {
-        ok: true,
-        processedCount: outputs.length,
-        modelId: config.modelId,
-        targetFps: config.targetFps,
-        targetResolution: config.targetResolution,
-        videoEncoder: config.videoEncoder,
-        totalOutputBytes,
-        outputs,
-        fromFallback: false
-      }
-    }
+  const remainingTargets = options?.shouldProcess ? activeTargets.filter(options.shouldProcess) : activeTargets
+  if (remainingTargets.length === 0) {
+    return baseFail('EMPTY_QUEUE: 待增强视频队列已清空')
   }
 
-  if (strictReal) {
-    const errMsg =
-      lastError ||
-      ipcRes.error ||
-      'AI_VIDEO_ENHANCE_FAILED: AI 视频补帧/超分引擎未能生成有效输出文件'
-    return {
-      ok: false,
-      processedCount: 0,
-      modelId: config.modelId,
-      targetFps: config.targetFps,
-      targetResolution: config.targetResolution,
-      videoEncoder: config.videoEncoder,
-      totalOutputBytes: 0,
-      outputs: [],
-      error: errMsg,
-      fromFallback: false
-    }
-  }
-
-  for (const f of files) {
-    const outPath = f.path.replace(
-      /(\.[^.\\/]+)?$/,
-      `_${config.targetFps}_${config.targetResolution}.mp4`
-    )
-    totalOutputBytes += f.sizeBytes
-    outputs.push({
-      inputPath: f.path,
-      outputPath: outPath,
-      sizeBytes: f.sizeBytes,
-      ok: true
-    })
-  }
-
-  return {
-    ok: true,
-    processedCount: files.length,
-    modelId: config.modelId,
-    targetFps: config.targetFps,
-    targetResolution: config.targetResolution,
-    videoEncoder: config.videoEncoder,
-    totalOutputBytes,
-    outputs,
-    fromFallback: true
-  }
+  // AiVideoPlugin 不可用或全部处理失败时直接返回真实失败原因，不再调用不存在的宿主兜底接口
+  const errMsg =
+    lastError ||
+    'AI_VIDEO_ENHANCE_FAILED: AI 视频补帧/超分引擎未能生成有效输出文件'
+  return baseFail(errMsg)
 }
 
 export const runAiVideoBatch = executeAiVideoBatch
 
-export async function openAiVideoLocation(fullPath: string, hostOverride?: unknown): Promise<boolean> {
+export async function openAiVideoLocation(fullPath: string, hostOverride?: AiVideoHostOverride): Promise<boolean> {
   if (!fullPath) return false
   return showRealItemInFolder(fullPath, hostOverride)
+}
+
+function normalizeImportResult(result: FileImportResult): FileImportResult {
+  if (!result.error) return result
+  return { ...result, error: formatAiVideoError(result.error) }
+}
+
+export async function selectAiVideoFiles(hostOverride?: AiVideoHostOverride): Promise<FileImportResult> {
+  const res = await pickFiles(createAiVideoTransport(hostOverride), AI_VIDEO_IMPORT_RULES, {
+    title: '选择视频或参考图',
+    filterName: '视频与参考图'
+  })
+  return normalizeImportResult(res)
+}
+
+export async function pickAiVideoFolder(hostOverride?: AiVideoHostOverride): Promise<{
+  canceled: boolean
+  folderPath?: string
+  error?: string
+}> {
+  const res = await pickFolder(createAiVideoTransport(hostOverride), { title: '选择视频文件夹' })
+  if (res.error) {
+    return { ...res, error: formatAiVideoError(res.error) }
+  }
+  return res
+}
+
+export async function collectAiVideoFolderFiles(
+  folderPath: string,
+  options: FileImportOptions = {},
+  hostOverride?: AiVideoHostOverride
+): Promise<FileImportResult> {
+  const res = await collectFolderFiles(createAiVideoTransport(hostOverride), folderPath, AI_VIDEO_IMPORT_RULES, options)
+  return normalizeImportResult(res)
+}
+
+export async function expandAiVideoInputPaths(
+  paths: readonly string[],
+  options: FileImportOptions & { knownDirectories?: readonly string[] } = {},
+  hostOverride?: AiVideoHostOverride
+): Promise<FileImportResult> {
+  const res = await expandInputPaths(createAiVideoTransport(hostOverride), paths, AI_VIDEO_IMPORT_RULES, options)
+  return normalizeImportResult(res)
 }

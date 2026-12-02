@@ -1,100 +1,150 @@
+/**
+ * 批量音频转换界面（标准布局三：左侧参数工作台 + 右侧音频队列）
+ *
+ * - 启动自动调用 tool_runtime_capabilities；needs_provisioning 时展示「下载音频引擎」引导并调用 tool_runtime_ensure
+ * - 导入文件自动调用 tool_media_probe 探测时长/采样率/声道
+ * - 决策 7 特性探测门禁：
+ *   * 增益（audioGainDb）与淡入淡出（audioFade）仅在 optionalExtensions 包含 'audio-filters' 时渲染和发送
+ *   * 变速（speedFactor）仅在 optionalExtensions 包含 'speed' 时渲染和发送
+ * - 转换中支持通过 tool_task_cancel 实时取消当前任务
+ */
+
 import {
-  List,
-  ActionPanel,
   Action,
-  Icon,
+  ActionPanel,
   Color,
-  useState,
-  useEffect,
-  useRef,
-  showToast,
+  Icon,
+  List,
   Toast,
   confirmAlert,
-  FilterBar,
-  useLocale
+  showToast,
+  useEffect,
+  useLocale,
+  useRef,
+  useState
 } from '@ztools/declarative-ui'
 import { t } from './i18n.js'
+import { resolveErrorMessage } from './error-i18n.js'
 import {
   AUDIO_IMPORT_RULES,
   AUDIO_IMPORT_SUPPORTED_TEXT,
-  CapabilityActionItem,
-  RealAudioFileItem,
-  checkMergeAudioLimits,
+  cancelAudioTask,
   createAudioImportTransport,
+  ensureAudioEngine,
+  fileNameOf,
   formatBytes,
-  getAudioWorkshopModes,
+  formatDuration,
+  isRealElectronHost,
   openAudioFileLocation,
   pickAudioFolderWithConfirm,
-  processAudioSelection,
-  toAudioItem
+  probeAudioCapabilities,
+  probeAudioFiles,
+  processAudioBatch,
+  toAudioItem,
+  type AudioCapabilityState,
+  type AudioContainer,
+  type AudioTranscodeSettings,
+  type RealAudioFileItem
 } from './logic.js'
-import { isRealElectronHost } from './native-ipc.js'
 import { isDeclarativeFileInputSupported } from './host-compat.js'
 import {
-  FileImportResult,
-  NormalizedFileInput,
   createImportInputProps,
   expandInputPaths,
   friendlyFileError,
   mergeByPath,
   normalizeFileInput,
   pickFiles,
-  summarizeImport
+  summarizeImport,
+  type FileImportResult,
+  type NormalizedFileInput
 } from './file-import.js'
+import { subscribeLegacyFileDrop, subscribeRuntimeProgress } from './tool-runtime.js'
 
 export * from './logic.js'
 
-const FORMAT_RATIO_MAP: Record<string, number> = {
-  mp3_320k: 0.24,
-  flac_lossless: 0.58,
-  wav_pcm: 1.0,
-  aac_256k: 0.20,
-  m4a_aac: 0.22,
-  ogg_vorbis: 0.19
-}
-
-function getLoudnessLabels(): Record<string, string> {
-  return {
-    lufs_16: t('loudness16'),
-    lufs_14: t('loudness14'),
-    lufs_23: t('loudness23'),
-    keep_raw: t('loudnessKeep')
-  }
-}
-
 export function BatchAudioCommand() {
   useLocale()
-  const workshopModes = getAudioWorkshopModes()
-  const loudnessLabels = getLoudnessLabels()
+  const inClient = isRealElectronHost()
   const transport = createAudioImportTransport()
-  const [searchText, setSearchText] = useState('')
-  const [activeModeId, setActiveModeId] = useState<string>(workshopModes[0].id)
-  const [outputFormat, setOutputFormat] = useState<'mp3_320k' | 'flac_lossless' | 'wav_pcm' | 'aac_256k' | 'm4a_aac' | 'ogg_vorbis'>('mp3_320k')
-  const [loudnessTarget, setLoudnessTarget] = useState<'lufs_16' | 'lufs_14' | 'lufs_23' | 'keep_raw'>('keep_raw')
-  const [sampleRateMode, setSampleRateMode] = useState<'48000' | '44100' | 'source'>('source')
-  const [stripSilence, setStripSilence] = useState<boolean>(false)
-  const [afftdnDenoise, setAfftdnDenoise] = useState<boolean>(false)
+
+  const [capability, setCapability] = useState<AudioCapabilityState>({
+    probeStatus: inClient ? 'needs_provisioning' : 'unsupported',
+    transcodeStatus: inClient ? 'needs_provisioning' : 'unsupported',
+    overallStatus: inClient ? 'needs_provisioning' : 'unsupported',
+    extensions: { audioFilters: false, speed: false }
+  })
+  const [capChecked, setCapChecked] = useState<boolean>(!inClient)
+  const [searchText, setSearchText] = useState<string>('')
+  const [container, setContainer] = useState<AudioContainer>('mp3')
+  const [bitrateKbps, setBitrateKbps] = useState<string>('320')
+  const [sampleRateHz, setSampleRateHz] = useState<string>('keep')
+  const [channels, setChannels] = useState<string>('keep')
+  const [gainDb, setGainDb] = useState<string>('0')
+  const [fadeSec, setFadeSec] = useState<string>('0')
+  const [speedFactor, setSpeedFactor] = useState<string>('1')
 
   const [files, setFiles] = useState<RealAudioFileItem[]>([])
   const [checkedIds, setCheckedIds] = useState<string[]>([])
-  const [isImporting, setIsImporting] = useState(false)
+  const [isImporting, setIsImporting] = useState<boolean>(false)
   const [importProgress, setImportProgress] = useState<{ visitedDirs: number; matchedFiles: number } | null>(null)
-  const processing = useRef(false)
-  const [isProcessing, setIsProcessing] = useState(false)
-  const [runningIds, setRunningIds] = useState<string[]>([])
-  const [lastResult, setLastResult] = useState('')
+  const [isProcessing, setIsProcessing] = useState<boolean>(false)
+  const [isProvisioning, setIsProvisioning] = useState<boolean>(false)
+  const [runningItemId, setRunningItemId] = useState<string | null>(null)
+  const [lastResult, setLastResult] = useState<string>('')
 
-  const importBatchRef = useRef(0)
+  const mountedRef = useRef<boolean>(true)
+  const processingRef = useRef<boolean>(false)
+  const stopRequestedRef = useRef<boolean>(false)
+  const activeTaskIdRef = useRef<string | null>(null)
+  const activeItemIdRef = useRef<string | null>(null)
+  const importBatchRef = useRef<number>(0)
   const importAbortRef = useRef<AbortController | null>(null)
-  const filesRef = useRef<RealAudioFileItem[]>(files)
+  const filesRef = useRef<RealAudioFileItem[]>([])
   filesRef.current = files
+  const capabilityRef = useRef<AudioCapabilityState>(capability)
+  capabilityRef.current = capability
 
-  async function runAudioImport(
+  const refreshCapabilities = async () => {
+    if (!inClient) {
+      setCapChecked(true)
+      return
+    }
+    const state = await probeAudioCapabilities()
+    if (!mountedRef.current) return
+    capabilityRef.current = state
+    setCapability(state)
+    setCapChecked(true)
+  }
+
+  const probeAddedItems = async (items: readonly RealAudioFileItem[]) => {
+    if (!inClient || items.length === 0 || capabilityRef.current.probeStatus !== 'ready') return
+    const res = await probeAudioFiles(items.map((item) => item.path))
+    if (!mountedRef.current || !res.ok) return
+    const probeMap = new Map<string, RealAudioFileItem['probe']>()
+    items.forEach((item, index) => {
+      const meta = res.items[index]
+      if (meta) probeMap.set(item.id, meta)
+    })
+    if (probeMap.size === 0) return
+    const next = filesRef.current.map((item) => {
+      const meta = probeMap.get(item.id)
+      if (!meta) return item
+      return {
+        ...item,
+        probe: meta,
+        ...(item.sizeBytes === null && meta.sizeBytes > 0 ? { sizeBytes: meta.sizeBytes } : {})
+      }
+    })
+    filesRef.current = next
+    setFiles(next)
+  }
+
+  const runAudioImport = async (
     loader: (
       signal: AbortSignal,
       onProgress: (progress: { visitedDirs: number; matchedFiles: number }) => void
     ) => Promise<FileImportResult>
-  ) {
+  ) => {
     importAbortRef.current?.abort()
     const controller = new AbortController()
     importAbortRef.current = controller
@@ -103,25 +153,26 @@ export function BatchAudioCommand() {
     setImportProgress(null)
     try {
       const result = await loader(controller.signal, (p) => {
-        if (batch === importBatchRef.current) setImportProgress(p)
+        if (mountedRef.current && batch === importBatchRef.current) setImportProgress(p)
       })
-      if (batch !== importBatchRef.current) return
+      if (!mountedRef.current || batch !== importBatchRef.current) return
       const incoming = result.files.map(toAudioItem)
-      const { merged, added, duplicates } = mergeByPath(filesRef.current, incoming, f => f.path)
+      const { merged, added, duplicates } = mergeByPath(filesRef.current, incoming, (f) => f.path)
       if (added.length > 0) {
         filesRef.current = merged
         setFiles(merged)
-        setCheckedIds(prev => Array.from(new Set([...prev, ...added.map(f => f.id)])))
+        setCheckedIds((prev) => Array.from(new Set([...prev, ...added.map((f) => f.id)])))
+        void probeAddedItems(added)
       }
       const tip = summarizeImport(result, { added: added.length, duplicates }, AUDIO_IMPORT_SUPPORTED_TEXT)
       if (tip) {
         void showToast({ style: tip.ok ? Toast.Style.Success : Toast.Style.Failure, title: tip.title, message: tip.message })
       }
     } catch (err) {
-      if (batch !== importBatchRef.current) return
+      if (!mountedRef.current || batch !== importBatchRef.current) return
       void showToast({ style: Toast.Style.Failure, title: t('importFailedTitle'), message: friendlyFileError(err) })
     } finally {
-      if (batch === importBatchRef.current) {
+      if (mountedRef.current && batch === importBatchRef.current) {
         importAbortRef.current = null
         setIsImporting(false)
         setImportProgress(null)
@@ -129,17 +180,17 @@ export function BatchAudioCommand() {
     }
   }
 
-  function handlePickAudioFiles() {
+  const handlePickAudioFiles = () => {
     void runAudioImport(() =>
       pickFiles(transport, AUDIO_IMPORT_RULES, { title: t('pickFilesTitle'), filterName: t('pickFilesFilterName') })
     )
   }
 
-  function handlePickAudioFolder() {
+  const handlePickAudioFolder = () => {
     void runAudioImport((signal, onProgress) =>
       pickAudioFolderWithConfirm(
         transport,
-        folderPath =>
+        (folderPath) =>
           confirmAlert({
             title: t('confirmRootTitle', { path: folderPath }),
             message: t('confirmRootMsg'),
@@ -150,7 +201,7 @@ export function BatchAudioCommand() {
     )
   }
 
-  function handleAudioFileInput(input: NormalizedFileInput) {
+  const handleAudioFileInput = (input: NormalizedFileInput) => {
     void runAudioImport((signal, onProgress) =>
       expandInputPaths(transport, input.paths, AUDIO_IMPORT_RULES, {
         knownDirectories: input.directories,
@@ -160,130 +211,170 @@ export function BatchAudioCommand() {
     )
   }
 
+  const updateActiveItemProgress = (percent: number) => {
+    const itemId = activeItemIdRef.current
+    if (!itemId) return
+    const clamped = Math.max(0, Math.min(100, Math.round(percent)))
+    const next = filesRef.current.map((entry) =>
+      entry.id === itemId ? { ...entry, progressPercent: clamped } : entry
+    )
+    filesRef.current = next
+    setFiles(next)
+  }
+
   useEffect(() => {
-    let disposeDrop: (() => void) | undefined
-    if (!isDeclarativeFileInputSupported()) {
-      const w = typeof window !== 'undefined' ? (window as { ztools?: { events?: { on?: (event: string, cb: (env: unknown) => void) => (() => void) | void; off?: (event: string, cb: (env: unknown) => void) => void } } }) : null
-      const eventsApi = w?.ztools?.events
-      if (eventsApi && typeof eventsApi.on === 'function') {
-        const onDrop = (envelope: unknown) => {
+    mountedRef.current = true
+    void refreshCapabilities()
+    const unsubProgress = subscribeRuntimeProgress((event) => {
+      if (!mountedRef.current || event.taskId !== activeTaskIdRef.current) return
+      if (typeof event.percent === 'number' && Number.isFinite(event.percent)) {
+        updateActiveItemProgress(event.percent)
+      }
+    })
+    const disposeDrop = isDeclarativeFileInputSupported()
+      ? undefined
+      : subscribeLegacyFileDrop((envelope) => {
           const input = normalizeFileInput(envelope)
           if (input.paths.length > 0) handleAudioFileInput(input)
-        }
-        const off = eventsApi.on('plugin_files_dropped', onDrop)
-        disposeDrop = () => {
-          if (typeof off === 'function') off()
-          else if (typeof eventsApi.off === 'function') eventsApi.off('plugin_files_dropped', onDrop)
-        }
-      }
-    }
+        })
     return () => {
+      mountedRef.current = false
       importBatchRef.current += 1
       importAbortRef.current?.abort()
+      unsubProgress()
       disposeDrop?.()
     }
   }, [])
 
-  const fileInputProps = createImportInputProps(handleAudioFileInput, {
-    dropTitle: t('dropTitle'),
-    dropSubtitle: t('dropSubtitle')
-  })
-
-  const activePreset = workshopModes.find(p => p.id === activeModeId) || workshopModes[0]
-  const ratio = FORMAT_RATIO_MAP[outputFormat] ?? 0.24
-  const outExt = outputFormat.split('_')[0] || 'mp3'
-
-  function selectPreset(id: string) {
-    setActiveModeId(id)
-    const selected = workshopModes.find(mode => mode.id === id)
-    if (selected?.params.format === 'flac') setOutputFormat('flac_lossless')
-    if (selected?.params.format === 'mp3') setOutputFormat('mp3_320k')
+  const handleDownloadEngine = async () => {
+    if (!inClient || isProvisioning) return
+    setIsProvisioning(true)
+    try {
+      const res = await ensureAudioEngine()
+      if (!mountedRef.current) return
+      await showToast({ style: res.ok ? Toast.Style.Success : Toast.Style.Failure, title: res.message })
+      await refreshCapabilities()
+      if (res.ok && filesRef.current.length > 0) {
+        const unprobed = filesRef.current.filter((item) => !item.probe)
+        if (unprobed.length > 0) void probeAddedItems(unprobed)
+      }
+    } finally {
+      if (mountedRef.current) setIsProvisioning(false)
+    }
   }
 
-  async function runFiles(preset: CapabilityActionItem, selected: RealAudioFileItem[]) {
-    if (processing.current) return
-    if (!selected.length) {
-      await showToast({ style: Toast.Style.Failure, title: t('selectAudioFirst') })
+  const buildCurrentSettings = (): AudioTranscodeSettings => {
+    const isLossless = container === 'flac' || container === 'wav'
+    return {
+      container,
+      ...(!isLossless ? { audioBitrateKbps: Number(bitrateKbps) } : {}),
+      ...(sampleRateHz !== 'keep' ? { audioSampleRateHz: Number(sampleRateHz) } : {}),
+      ...(channels !== 'keep' ? { audioChannels: Number(channels) } : {}),
+      ...(capability.extensions.audioFilters && Number(gainDb) !== 0 ? { audioGainDb: Number(gainDb) } : {}),
+      ...(capability.extensions.audioFilters && Number(fadeSec) > 0 ? { fadeSec: Number(fadeSec) } : {}),
+      ...(capability.extensions.speed && Number(speedFactor) !== 1 ? { speedFactor: Number(speedFactor) } : {})
+    }
+  }
+
+  const handleCancelCurrentTask = async () => {
+    stopRequestedRef.current = true
+    const taskId = activeTaskIdRef.current
+    if (!taskId) return
+    const res = await cancelAudioTask(taskId)
+    if (!mountedRef.current) return
+    await showToast({
+      style: res.ok ? Toast.Style.Success : Toast.Style.Failure,
+      title: res.ok ? t('msgCancelled') : resolveErrorMessage(res, t('errTaskCancelled'))
+    })
+  }
+
+  const runConversion = async (targets: RealAudioFileItem[]) => {
+    if (processingRef.current) return
+    if (!inClient) {
+      await showToast({ style: Toast.Style.Failure, title: t('errHostDisconnected') })
       return
     }
-    if (preset.method === 'BatchMergeAudio') {
-      if (selected.length < 2) {
-        await showToast({ style: Toast.Style.Failure, title: t('mergeNeedTwo') })
-        return
-      }
-      const limitErr = checkMergeAudioLimits(selected)
-      if (limitErr) {
-        await showToast({ style: Toast.Style.Failure, title: limitErr })
-        return
-      }
+    if (capabilityRef.current.overallStatus === 'needs_provisioning') {
+      await handleDownloadEngine()
+      return
     }
-    processing.current = true
+    if (capabilityRef.current.overallStatus !== 'ready') {
+      await showToast({ style: Toast.Style.Failure, title: t('errEngineNotReady') })
+      return
+    }
+    if (targets.length === 0) {
+      await showToast({ style: Toast.Style.Failure, title: t('errSelectAudioFirst') })
+      return
+    }
+
+    processingRef.current = true
+    stopRequestedRef.current = false
     setIsProcessing(true)
     try {
-      const accepted = await confirmAlert({
-        title: t('confirmRunTitle', { count: selected.length, tag: preset.tag }),
-        message: t('confirmRunMsg', { ext: outExt.toUpperCase() }),
-        primaryAction: { title: t('confirmRunAction'), style: 'default' }
-      })
-      if (!accepted) return
-      const result = await processAudioSelection(
-        preset.method,
-        {
-          ...preset.params,
-          format: outExt,
-          bitrate: outExt === 'mp3' ? '320k' : '256k',
-          loudnessTarget,
-          sampleRateMode,
-          stripSilence,
-          afftdnDenoise
+      const settings = buildCurrentSettings()
+      const result = await processAudioBatch(targets, settings, capabilityRef.current.extensions, {
+        shouldSkip: (id) => !filesRef.current.some((item) => item.id === id),
+        shouldStop: () => stopRequestedRef.current,
+        onStart: (id, taskId) => {
+          activeItemIdRef.current = id
+          activeTaskIdRef.current = taskId
+          setRunningItemId(id)
+          const next = filesRef.current.map((item) =>
+            item.id === id ? { ...item, progressPercent: 0 } : item
+          )
+          filesRef.current = next
+          setFiles(next)
         },
-        selected,
-        undefined,
-        {
-          shouldSkip: id => !filesRef.current.some(item => item.id === id),
-          onStart: ids => setRunningIds(ids),
-          onDone: ids => setRunningIds(prev => prev.filter(id => !ids.includes(id)))
+        onDone: (id, outcome) => {
+          if (activeItemIdRef.current === id) {
+            activeItemIdRef.current = null
+            activeTaskIdRef.current = null
+          }
+          setRunningItemId((curr) => (curr === id ? null : curr))
+          const next = filesRef.current.map((item) =>
+            item.id === id ? { ...item, outcome, progressPercent: undefined } : item
+          )
+          filesRef.current = next
+          setFiles(next)
         }
-      )
+      })
+      if (!mountedRef.current) return
       const summary = t('runSummary', {
         completed: result.completed,
         failed: result.failed,
-        outputs: result.outputs.length
+        cancelled: result.cancelled > 0 ? t('runCancelledPart', { count: result.cancelled }) : ''
       })
       setLastResult(summary)
       await showToast({
-        style: result.failed ? Toast.Style.Failure : Toast.Style.Success,
-        title: result.failed ? t('runPartialTitle') : t('runSuccessTitle'),
-        message: result.errors.length ? `${summary}; ${result.errors[0]}` : summary
+        style: result.failed === 0 && result.cancelled === 0 ? Toast.Style.Success : Toast.Style.Failure,
+        title: result.failed === 0 && result.cancelled === 0 ? t('runSuccessTitle') : t('runPartialTitle'),
+        message: result.errors[0] ? `${summary}; ${result.errors[0]}` : summary
       })
     } finally {
-      setRunningIds([])
-      processing.current = false
-      setIsProcessing(false)
+      activeTaskIdRef.current = null
+      activeItemIdRef.current = null
+      processingRef.current = false
+      stopRequestedRef.current = false
+      if (mountedRef.current) {
+        setRunningItemId(null)
+        setIsProcessing(false)
+      }
     }
   }
 
-  async function handleRunBatchChecked() {
-    await runFiles(activePreset, files.filter(file => checkedIds.includes(file.id)))
-  }
-
-  async function handleRunPreset(preset: CapabilityActionItem, targetFile: RealAudioFileItem) {
-    await runFiles(preset, [targetFile])
-  }
-
-  function handleRemoveItem(file: RealAudioFileItem) {
-    if (runningIds.includes(file.id)) {
+  const handleRemoveItem = (file: RealAudioFileItem) => {
+    if (runningItemId === file.id) {
       void showToast({ style: Toast.Style.Failure, title: t('removeBusy') })
       return
     }
-    const next = filesRef.current.filter(item => item.id !== file.id)
+    const next = filesRef.current.filter((item) => item.id !== file.id)
     filesRef.current = next
     setFiles(next)
-    setCheckedIds(prev => prev.filter(id => id !== file.id))
+    setCheckedIds((prev) => prev.filter((id) => id !== file.id))
   }
 
-  function handleClearList() {
-    if (processing.current) {
+  const handleClearList = () => {
+    if (processingRef.current) {
       void showToast({ style: Toast.Style.Failure, title: t('clearBusy') })
       return
     }
@@ -298,33 +389,46 @@ export function BatchAudioCommand() {
     setLastResult('')
   }
 
-  const selectedFiles = files.filter(f => checkedIds.includes(f.id))
+  const fileInputProps = createImportInputProps(handleAudioFileInput, {
+    dropTitle: t('dropTitle'),
+    dropSubtitle: t('dropSubtitle')
+  })
+
+  const q = searchText.trim().toLowerCase()
+  const filteredFiles = files.filter(
+    (f) => !q || f.name.toLowerCase().includes(q) || f.path.toLowerCase().includes(q)
+  )
+  const selectedFiles = files.filter((f) => checkedIds.includes(f.id))
   const totalKnownBytes = selectedFiles.reduce((s, f) => s + (f.sizeBytes ?? 0), 0)
-  const selectedUnknownCount = selectedFiles.filter(f => f.sizeBytes === null).length
-  const estimatedOutBytes = Math.round(totalKnownBytes * ratio)
+  const selectedUnknownCount = selectedFiles.filter((f) => f.sizeBytes === null).length
   const selectedBytesText =
     selectedFiles.length > 0 && selectedUnknownCount === selectedFiles.length
       ? t('sizeUnknown')
       : `${formatBytes(totalKnownBytes)}${selectedUnknownCount > 0 ? t('unknownSizeCount', { count: selectedUnknownCount }) : ''}`
+  const doneCount = files.filter((f) => f.outcome?.status === 'done').length
+  const allFilteredChecked = filteredFiles.length > 0 && filteredFiles.every((f) => checkedIds.includes(f.id))
 
-  const q = searchText.trim().toLowerCase()
-  const filteredFiles = files.filter(
-    f => !q || f.name.toLowerCase().includes(q) || f.path.toLowerCase().includes(q)
-  )
-  const filteredPresets = workshopModes.filter(
-    p => !q || p.title.toLowerCase().includes(q) || p.subtitle.toLowerCase().includes(q) || p.tag.toLowerCase().includes(q)
-  )
-
-  const allFilteredChecked = filteredFiles.length > 0 && filteredFiles.every(f => checkedIds.includes(f.id))
-
-  function toggleAllFiltered() {
-    const visibleIds = new Set(filteredFiles.map(f => f.id))
-    setCheckedIds(prev =>
-      allFilteredChecked
-        ? prev.filter(id => !visibleIds.has(id))
-        : Array.from(new Set([...prev, ...visibleIds]))
+  const toggleAllFiltered = () => {
+    const visibleIds = new Set(filteredFiles.map((f) => f.id))
+    setCheckedIds((prev) =>
+      allFilteredChecked ? prev.filter((id) => !visibleIds.has(id)) : Array.from(new Set([...prev, ...visibleIds]))
     )
   }
+
+  const engineStatusText = !capChecked
+    ? t('engineChecking')
+    : capability.overallStatus === 'ready'
+      ? t('engineReady')
+      : capability.overallStatus === 'needs_provisioning'
+        ? t('engineNeedsProvision')
+        : t('engineUnsupported')
+
+  const enabledExtensionsText = (() => {
+    const parts: string[] = []
+    if (capability.extensions.audioFilters) parts.push(t('extAudioFilters'))
+    if (capability.extensions.speed) parts.push(t('extSpeed'))
+    return parts.length > 0 ? parts.join(' · ') : t('extNone')
+  })()
 
   const pickFilesAction = () =>
     Action({
@@ -333,6 +437,7 @@ export function BatchAudioCommand() {
       shortcut: { modifiers: ['ctrl'], key: 'o' },
       onAction: handlePickAudioFiles
     })
+
   const pickFolderAction = () =>
     Action({
       title: t('actionPickFolderEllipsis'),
@@ -341,230 +446,409 @@ export function BatchAudioCommand() {
       onAction: handlePickAudioFolder
     })
 
-  const maxAudioBytes = Math.max(1, ...filteredFiles.map(f => f.sizeBytes ?? 0))
-  const rightQueueItems = filteredFiles.map(f => {
+  const rightQueueItems = filteredFiles.map((f) => {
     const isChecked = checkedIds.includes(f.id)
-    const isItemRunning = runningIds.includes(f.id)
-    const hasSize = f.sizeBytes !== null
-    const estOut = hasSize ? Math.round(f.sizeBytes! * ratio) : null
+    const isItemRunning = runningItemId === f.id
     const accessories: Array<Record<string, unknown>> = []
-    if (hasSize) {
-      const volRatio = Math.max(10, Math.min(100, Math.round((f.sizeBytes! / maxAudioBytes) * 100)))
-      accessories.push({ progress: { value: volRatio } })
-      accessories.push({ tag: { value: `→ .${outExt.toUpperCase()} ~${formatBytes(estOut!)}` } })
-      accessories.push({ text: formatBytes(f.sizeBytes!) })
+
+    if (isItemRunning) {
+      const pct = typeof f.progressPercent === 'number' ? f.progressPercent : 0
+      accessories.push({ progress: pct / 100 })
+      accessories.push({ tag: { value: pct > 0 ? t('tagRunning', { percent: pct }) : t('tagProcessing') } })
+    } else if (f.outcome?.status === 'done') {
+      accessories.push({ tag: { value: t('tagDone', { size: formatBytes(f.outcome.outputBytes) }) } })
+    } else if (f.outcome?.status === 'failed') {
+      accessories.push({ tag: { value: t('tagFailed'), color: Color.Red } })
+    } else if (f.outcome?.status === 'cancelled') {
+      accessories.push({ tag: { value: t('tagCancelled') } })
     } else {
-      accessories.push({ tag: { value: `→ .${outExt.toUpperCase()}` } })
-      accessories.push({ text: t('sizeUnknown') })
+      accessories.push({ tag: { value: t('tagPending') } })
+    }
+    accessories.push({ text: f.sizeBytes === null ? t('sizeUnknown') : formatBytes(f.sizeBytes) })
+
+    let subtitle = f.parentDir
+    if (f.outcome?.status === 'done') {
+      subtitle = t('subDone', { name: fileNameOf(f.outcome.outputPath) })
+    } else if (f.outcome?.status === 'failed') {
+      subtitle = t('subFailed', { error: f.outcome.error })
+    } else if (f.probe) {
+      const metaParts = [
+        f.probe.codec?.toUpperCase(),
+        f.probe.sampleRateHz ? `${(f.probe.sampleRateHz / 1000).toFixed(1)}kHz` : '',
+        f.probe.channels ? `${f.probe.channels}ch` : ''
+      ].filter(Boolean)
+      subtitle = t('subProbed', {
+        duration: formatDuration(f.probe.durationSec),
+        meta: metaParts.join(' · ') || f.parentDir
+      })
     }
 
-    const actionChildren: Array<ReturnType<typeof Action> | ReturnType<typeof ActionPanel.Section>> = [
-      Action({
-        title: t('actionRunBatch', { count: selectedFiles.length }),
-        icon: Icon.Bolt,
-        onAction: handleRunBatchChecked
-      }),
-      Action({
-        title: t('actionRevealInFolder'),
-        icon: Icon.Folder,
-        shortcut: { modifiers: ['ctrl'], key: 'enter' },
-        onAction: () => {
-          void openAudioFileLocation(f.path)
-        }
-      }),
-      Action({
-        title: t('actionRunSingle', { tag: activePreset.tag }),
-        icon: Icon.Play,
-        onAction: () => handleRunPreset(activePreset, f)
-      }),
-      ActionPanel.Section({
-        title: t('sectionList'),
-        children: [
-          ...(isItemRunning
-            ? []
-            : [
-                Action({
-                  title: t('actionRemove'),
-                  icon: Icon.Minus,
-                  shortcut: { modifiers: ['ctrl'], key: 'backspace' },
-                  onAction: () => handleRemoveItem(f)
-                })
-              ]),
-          pickFilesAction(),
-          pickFolderAction(),
-          Action({
-            title: allFilteredChecked ? t('actionDeselectAll') : t('actionSelectAll'),
-            icon: Icon.CheckCircle,
-            shortcut: { modifiers: ['ctrl'], key: 'a' },
-            onAction: toggleAllFiltered
-          }),
-          Action({
-            title: t('actionClearList'),
-            icon: Icon.Trash,
-            style: Action.Style.Destructive,
-            shortcut: { modifiers: ['ctrl', 'shift'], key: 'backspace' },
-            onAction: handleClearList
+    const revealTarget = f.outcome?.status === 'done' ? f.outcome.outputPath : f.path
+    const primaryAction = isProcessing
+      ? Action({
+          title: t('actionCancelCurrent'),
+          icon: Icon.Stop,
+          style: Action.Style.Destructive,
+          onAction: handleCancelCurrentTask
+        })
+      : capability.overallStatus === 'needs_provisioning'
+        ? Action({
+            title: t('actionDownloadEngine'),
+            icon: Icon.Download,
+            onAction: handleDownloadEngine
           })
-        ]
-      })
-    ]
+        : Action({
+            title: t('actionRunBatch', { count: selectedFiles.length }),
+            icon: Icon.Bolt,
+            onAction: () => runConversion(selectedFiles)
+          })
 
     return List.Item({
       id: f.id,
       title: f.name,
-      subtitle: estOut !== null
-        ? `${f.parentDir} · ${f.extension.toUpperCase()} → .${outExt.toUpperCase()} (~${formatBytes(estOut)})`
-        : `${f.parentDir} · ${f.extension.toUpperCase()} → .${outExt.toUpperCase()}`,
+      subtitle,
       checkable: true,
       checked: isChecked,
-      onCheckChange: c => {
-        setCheckedIds(prev => (c ? Array.from(new Set([...prev, f.id])) : prev.filter(id => id !== f.id)))
+      onCheckChange: (c) => {
+        setCheckedIds((prev) => (c ? Array.from(new Set([...prev, f.id])) : prev.filter((id) => id !== f.id)))
       },
-      icon: {
-        source: Icon.Music
-      },
+      icon: { source: Icon.Music },
       accessories,
       actions: ActionPanel({
         title: f.name,
-        children: actionChildren
+        children: [
+          primaryAction,
+          Action({
+            title: t('actionRevealInFolder'),
+            icon: Icon.Folder,
+            shortcut: { modifiers: ['ctrl'], key: 'enter' },
+            onAction: () => {
+              void openAudioFileLocation(revealTarget)
+            }
+          }),
+          ...(!isProcessing
+            ? [
+                Action({
+                  title: t('actionRunSingle'),
+                  icon: Icon.Play,
+                  onAction: () => runConversion([f])
+                }),
+                Action({
+                  title: t('actionProbeSingle'),
+                  icon: Icon.Info,
+                  onAction: () => probeAddedItems([f])
+                })
+              ]
+            : []),
+          ActionPanel.Section({
+            title: t('sectionList'),
+            children: [
+              ...(isItemRunning
+                ? []
+                : [
+                    Action({
+                      title: t('actionRemove'),
+                      icon: Icon.Minus,
+                      shortcut: { modifiers: ['ctrl'], key: 'backspace' },
+                      onAction: () => handleRemoveItem(f)
+                    })
+                  ]),
+              pickFilesAction(),
+              pickFolderAction(),
+              Action({
+                title: allFilteredChecked ? t('actionDeselectAll') : t('actionSelectAll'),
+                icon: Icon.CheckCircle,
+                shortcut: { modifiers: ['ctrl'], key: 'a' },
+                onAction: toggleAllFiltered
+              }),
+              Action({
+                title: t('actionClearList'),
+                icon: Icon.Trash,
+                style: Action.Style.Destructive,
+                shortcut: { modifiers: ['ctrl', 'shift'], key: 'backspace' },
+                onAction: handleClearList
+              })
+            ]
+          })
+        ]
       })
     })
   })
 
-  const inClient = isRealElectronHost()
+  const isLossless = container === 'flac' || container === 'wav'
+
+  // 构建左侧参数面板字段（严格按 optionalExtensions 探测动态展示高级滤镜与变速参数）
+  const workbenchFields: Array<Record<string, unknown>> = [
+    {
+      id: 'wb-output-format',
+      label: t('wbFormatLabel'),
+      type: 'select',
+      value: container,
+      onChange: (val: unknown) => setContainer(String(val) as AudioContainer),
+      options: [
+        { label: t('optMp3'), value: 'mp3' },
+        { label: t('optFlac'), value: 'flac' },
+        { label: t('optWav'), value: 'wav' },
+        { label: t('optAac'), value: 'aac' },
+        { label: t('optOgg'), value: 'ogg' }
+      ]
+    },
+    isLossless
+      ? {
+          id: 'wb-bitrate',
+          label: t('wbBitrateLabel'),
+          type: 'info',
+          value: t('bitrateLossless')
+        }
+      : {
+          id: 'wb-bitrate',
+          label: t('wbBitrateLabel'),
+          type: 'select',
+          value: bitrateKbps,
+          onChange: (val: unknown) => setBitrateKbps(String(val)),
+          options: [
+            { label: t('bitrate320'), value: '320' },
+            { label: t('bitrate256'), value: '256' },
+            { label: t('bitrate192'), value: '192' },
+            { label: t('bitrate128'), value: '128' }
+          ]
+        },
+    {
+      id: 'wb-samplerate',
+      label: t('wbSampleRateLabel'),
+      type: 'select',
+      value: sampleRateHz,
+      onChange: (val: unknown) => setSampleRateHz(String(val)),
+      options: [
+        { label: t('sampleKeep'), value: 'keep' },
+        { label: t('sample48k'), value: '48000' },
+        { label: t('sample44k'), value: '44100' },
+        { label: t('sample32k'), value: '32000' }
+      ]
+    },
+    {
+      id: 'wb-channels',
+      label: t('wbChannelsLabel'),
+      type: 'select',
+      value: channels,
+      onChange: (val: unknown) => setChannels(String(val)),
+      options: [
+        { label: t('chKeep'), value: 'keep' },
+        { label: t('chStereo'), value: '2' },
+        { label: t('chMono'), value: '1' }
+      ]
+    }
+  ]
+
+  // 决策 7：仅宿主上报 'audio-filters' 时才在 UI 展示增益与淡入淡出控件
+  if (capability.extensions.audioFilters) {
+    workbenchFields.push(
+      {
+        id: 'wb-audio-gain',
+        label: t('wbGainLabel'),
+        type: 'select',
+        value: gainDb,
+        onChange: (val: unknown) => setGainDb(String(val)),
+        options: [
+          { label: t('gainNone'), value: '0' },
+          { label: t('gainPlus3'), value: '3' },
+          { label: t('gainPlus6'), value: '6' },
+          { label: t('gainMinus3'), value: '-3' },
+          { label: t('gainMinus6'), value: '-6' }
+        ]
+      },
+      {
+        id: 'wb-audio-fade',
+        label: t('wbFadeLabel'),
+        type: 'select',
+        value: fadeSec,
+        onChange: (val: unknown) => setFadeSec(String(val)),
+        options: [
+          { label: t('fadeNone'), value: '0' },
+          { label: t('fade1s'), value: '1' },
+          { label: t('fade2s'), value: '2' },
+          { label: t('fade3s'), value: '3' }
+        ]
+      }
+    )
+  }
+
+  // 决策 7：仅宿主上报 'speed' 时才在 UI 展示变速控件
+  if (capability.extensions.speed) {
+    workbenchFields.push({
+      id: 'wb-speed',
+      label: t('wbSpeedLabel'),
+      type: 'select',
+      value: speedFactor,
+      onChange: (val: unknown) => setSpeedFactor(String(val)),
+      options: [
+        { label: t('speed100'), value: '1' },
+        { label: t('speed075'), value: '0.75' },
+        { label: t('speed125'), value: '1.25' },
+        { label: t('speed150'), value: '1.5' },
+        { label: t('speed200'), value: '2' }
+      ]
+    })
+  }
+
+  workbenchFields.push(
+    {
+      id: 'wb-engine',
+      label: t('wbEngineLabel'),
+      type: 'info',
+      value: engineStatusText
+    },
+    {
+      id: 'wb-outdir',
+      label: t('wbOutdirLabel'),
+      type: 'info',
+      value: t('wbOutdirValue', { ext: container })
+    }
+  )
+
   const summaryText = isImporting
     ? t('summaryImporting', { dirs: importProgress?.visitedDirs ?? 0, files: importProgress?.matchedFiles ?? 0 })
-    : files.length === 0
-      ? inClient
-        ? t('summaryEmptyClient')
-        : t('hostRequired')
-      : t('summaryNormal', {
-          last: lastResult ? `${lastResult} · ` : '',
-          selected: selectedFiles.length,
-          total: files.length,
-          bytes: selectedBytesText
-        })
+    : !inClient
+      ? t('hostRequired')
+      : files.length === 0
+        ? t('summaryEmptyClient', { engine: engineStatusText })
+        : t('summaryNormal', {
+            engine: engineStatusText,
+            last: lastResult ? `${lastResult} · ` : '',
+            selected: selectedFiles.length,
+            total: files.length,
+            bytes: selectedBytesText
+          })
 
-  const emptyText = !inClient
-    ? t('hostRequired')
-    : q && files.length > 0
-      ? t('emptyNoMatch')
-      : t('emptyDefault')
+  const filterBarActions = isProcessing
+    ? [
+        {
+          id: 'run-batch',
+          label: t('btnProcessing'),
+          title: t('btnProcessing'),
+          style: 'primary' as const,
+          disabled: true,
+          onAction: () => {}
+        },
+        {
+          id: 'cancel-task',
+          label: t('btnCancelTask'),
+          title: t('btnCancelTask'),
+          style: 'secondary' as const,
+          onAction: () => {
+            void handleCancelCurrentTask()
+          }
+        }
+      ]
+    : capability.overallStatus === 'needs_provisioning'
+      ? [
+          {
+            id: 'download-engine',
+            label: t('btnDownloadEngine'),
+            title: t('btnDownloadEngine'),
+            style: 'primary' as const,
+            onAction: () => {
+              void handleDownloadEngine()
+            }
+          },
+          {
+            id: 'pick-files',
+            label: t('btnPickFiles'),
+            title: t('btnPickFiles'),
+            style: 'secondary' as const,
+            onAction: handlePickAudioFiles
+          }
+        ]
+      : selectedFiles.length > 0
+        ? [
+            {
+              id: 'pick-files',
+              label: t('btnPickFiles'),
+              title: t('btnPickFiles'),
+              style: 'secondary' as const,
+              onAction: handlePickAudioFiles
+            },
+            {
+              id: 'run-batch',
+              label: t('btnRunBatch', { count: selectedFiles.length }),
+              title: t('btnRunBatch', { count: selectedFiles.length }),
+              style: 'primary' as const,
+              disabled: isProcessing,
+              onAction: () => {
+                void runConversion(selectedFiles)
+              }
+            }
+          ]
+        : [
+            {
+              id: 'pick-files',
+              label: t('btnPickFiles'),
+              title: t('btnPickFiles'),
+              style: 'secondary' as const,
+              onAction: handlePickAudioFiles
+            },
+            {
+              id: 'pick-folder',
+              label: t('btnPickFolder'),
+              title: t('btnPickFolder'),
+              style: 'secondary' as const,
+              onAction: handlePickAudioFolder
+            }
+          ]
 
   return List({
     ...fileInputProps,
     searchBarPlaceholder: t('searchPlaceholder'),
     onSearchTextChange: setSearchText,
     isShowingDetail: false,
-    isLoading: isImporting || isProcessing,
+    isLoading: isImporting || isProcessing || isProvisioning,
     actions: ActionPanel({
-      title: t('queueActionsTitle'),
-      children: [pickFilesAction(), pickFolderAction()]
+      children: [
+        ...(capability.overallStatus === 'needs_provisioning'
+          ? [
+              Action({
+                title: t('actionDownloadEngine'),
+                icon: Icon.Download,
+                onAction: handleDownloadEngine
+              })
+            ]
+          : []),
+        pickFilesAction(),
+        pickFolderAction()
+      ]
     }),
     searchBarAccessory: List.Dropdown({
       tooltip: t('dropdownTooltip'),
-      value: activeModeId,
-      onChange: val => selectPreset(val),
-      children: workshopModes.map(m =>
-        List.Dropdown.Item({
-          title: t('dropdownItemTitle', { tag: m.tag }),
-          value: m.id
-        })
-      )
-    }),
-    filterBar: FilterBar({
-      summaryText,
-      actions: [
-        {
-          id: 'pick-files',
-          label: t('btnPickFiles'),
-          title: t('btnPickFiles'),
-          style: 'secondary',
-          onAction: handlePickAudioFiles
-        },
-        {
-          id: 'pick-folder',
-          label: t('btnPickFolder'),
-          title: t('btnPickFolder'),
-          style: 'secondary',
-          onAction: handlePickAudioFolder
-        }
+      value: container,
+      onChange: (val) => setContainer(val as AudioContainer),
+      children: [
+        List.Dropdown.Item({ title: t('optMp3'), value: 'mp3' }),
+        List.Dropdown.Item({ title: t('optFlac'), value: 'flac' }),
+        List.Dropdown.Item({ title: t('optWav'), value: 'wav' }),
+        List.Dropdown.Item({ title: t('optAac'), value: 'aac' }),
+        List.Dropdown.Item({ title: t('optOgg'), value: 'ogg' })
       ]
     }),
+    filterBar: {
+      summaryText,
+      actions: filterBarActions
+    },
     workbenchPanel: {
       title: t('wbTitle'),
-      subtitle: activePreset.tag,
-      fields: [
-        {
-          id: 'wb-output-format',
-          label: t('wbFormatLabel'),
-          type: 'select',
-          value: outputFormat,
-          onChange: val => setOutputFormat(val as typeof outputFormat),
-          options: [
-            { label: t('optMp3'), value: 'mp3_320k' },
-            { label: t('optFlac'), value: 'flac_lossless' },
-            { label: t('optWav'), value: 'wav_pcm' },
-            { label: t('optAac'), value: 'aac_256k' },
-            { label: t('optM4a'), value: 'm4a_aac' },
-            { label: t('optOgg'), value: 'ogg_vorbis' }
-          ]
-        },
-        {
-          id: 'wb-loudness',
-          label: t('wbLoudnessLabel'),
-          type: 'select',
-          value: loudnessTarget,
-          onChange: val => setLoudnessTarget(val as typeof loudnessTarget),
-          options: [
-            { label: t('optLufs16'), value: 'lufs_16' },
-            { label: t('optLufs14'), value: 'lufs_14' },
-            { label: t('optLufs23'), value: 'lufs_23' },
-            { label: t('optKeepRaw'), value: 'keep_raw' }
-          ]
-        },
-        {
-          id: 'wb-samplerate',
-          label: t('wbSampleRateLabel'),
-          type: 'select',
-          value: sampleRateMode,
-          onChange: val => setSampleRateMode(val as typeof sampleRateMode),
-          options: [
-            { label: t('opt48k'), value: '48000' },
-            { label: t('opt44k'), value: '44100' },
-            { label: t('optSourceRate'), value: 'source' }
-          ]
-        },
-        {
-          id: 'wb-strip-silence',
-          label: t('wbStripSilenceLabel'),
-          type: 'toggle',
-          value: stripSilence,
-          onChange: val => setStripSilence(Boolean(val))
-        },
-        {
-          id: 'wb-afftdn',
-          label: t('wbDenoiseLabel'),
-          type: 'toggle',
-          value: afftdnDenoise,
-          onChange: val => setAfftdnDenoise(Boolean(val))
-        },
-        {
-          id: 'wb-outdir',
-          label: t('wbOutdirLabel'),
-          type: 'info',
-          value: t('wbOutdirValue', { ext: outExt })
-        }
-      ],
+      subtitle: t('wbSubtitle'),
+      fields: workbenchFields as never,
       previewCard: {
         title: t('previewTitle'),
-        badge: loudnessLabels[loudnessTarget] || '-16 LUFS',
-        subtitle: t('previewSubtitle', { title: activePreset.title }),
+        badge:
+          capability.overallStatus === 'needs_provisioning'
+            ? t('previewBadgeNeedsProvision')
+            : t('previewBadgeReady', { count: selectedFiles.length }),
+        subtitle: t('previewSubtitle', { ext: container.toUpperCase() }),
         metrics: [
           { label: t('metricRawSize'), value: selectedBytesText },
-          { label: t('metricEstOut'), value: selectedUnknownCount === selectedFiles.length && selectedFiles.length > 0 ? '—' : `~${formatBytes(estimatedOutBytes)}` },
-          { label: t('metricTargetLoudness'), value: loudnessLabels[loudnessTarget] || '-16 LUFS' },
-          { label: t('metricSelectedCount'), value: t('metricSelectedCountVal', { selected: selectedFiles.length, total: files.length }) }
+          { label: t('metricEngine'), value: engineStatusText },
+          { label: t('metricExtensions'), value: enabledExtensionsText },
+          { label: t('metricSelectedCount'), value: t('metricSelectedCountVal', { done: doneCount, total: files.length }) }
         ]
       }
     },
@@ -574,51 +858,20 @@ export function BatchAudioCommand() {
       checkable: filteredFiles.length > 0,
       checked: allFilteredChecked
         ? true
-        : filteredFiles.some(f => checkedIds.includes(f.id))
+        : filteredFiles.some((f) => checkedIds.includes(f.id))
           ? 'indeterminate'
           : false,
       onCheckChange: () => toggleAllFiltered(),
-      emptyText,
+      emptyText: !inClient ? t('hostRequired') : q && files.length > 0 ? t('emptyNoMatch') : t('emptyDefault'),
       items: rightQueueItems
     },
     children: [
       List.Section({
         title: t('sectionQueueTitle', { count: filteredFiles.length }),
         children: rightQueueItems
-      }),
-      List.Section({
-        title: t('sectionModesTitle', { count: filteredPresets.length }),
-        children: filteredPresets.map(p =>
-          List.Item({
-            id: p.id,
-            title: p.title,
-            subtitle: p.subtitle,
-            icon: {
-              source: Icon.SpeakerHigh,
-              tintColor: Color.SecondaryText
-            },
-            accessories: [
-              { tag: { value: p.tag } },
-              { text: p.method }
-            ],
-            actions: ActionPanel({
-              title: p.title,
-              children: [
-                Action({
-                  title: t('actionSetActiveMode'),
-                  icon: Icon.CheckCircle,
-                  onAction: () => {
-                    selectPreset(p.id)
-                  }
-                })
-              ]
-            })
-          })
-        )
       })
     ]
   })
 }
 
 export default BatchAudioCommand
-

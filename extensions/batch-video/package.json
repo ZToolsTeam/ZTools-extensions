@@ -1,7 +1,7 @@
 {
   "name": "@ztools/plugin-batch-video",
-  "version": "1.0.0",
-  "description": "批量视频格式转换、转 GIF 与提取音频（调用本机 ffmpeg，按默认参数处理）",
+  "version": "2.1.0",
+  "description": "基于宿主 media.probe / media.transcode 薄原语的批量视频处理插件",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "scripts": {

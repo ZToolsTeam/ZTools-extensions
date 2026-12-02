@@ -230,23 +230,16 @@ test('pm-7 describeProcessProfile 对空值、null 与和进程名相同的描�
 
 // ---------- macOS 关键进程保护 ----------
 
-test('pm-8 结束 launchd / WindowServer / loginwindow 直接拦截：不弹确认、不调用 process_kill', async () => {
+test('pm-8 系统关键进程 launchd / WindowServer / loginwindow 隐藏所有结束动作，主动作改为安全查看', async () => {
   const { killed } = installMacHost()
   const view = await mount(ProcessMonitorCommand, host)
   await tick(10)
-  for (const [name, action] of [
-    ['launchd', '结束进程'],
-    ['WindowServer', '强制结束进程树'],
-    ['loginwindow', '平缓关闭进程 (Graceful)'],
-    ['logd', '结束进程']
-  ]) {
-    await view.run(itemByName(view, name), action)
-    await tick(5)
-    const t = host.lastToast()
-    assert.equal(t.style, 'FAILURE', name)
-    assert.match(t.title, new RegExp(`已拦截：${name}`))
-    assert.equal(t.message, getForbiddenReason())
-    assert.equal(tagOf(itemByName(view, name)), '系统关键')
+  for (const name of ['launchd', 'WindowServer', 'loginwindow', 'logd']) {
+    const item = itemByName(view, name)
+    const titles = view.actions(item).map((a) => a.props.title)
+    assert.equal(titles.some((title) => /结束|平缓关闭/.test(title)), false, `${name} 不应提供结束动作`)
+    assert.equal(titles[0], '查看数字签名与托管服务', `${name} 主动作应为安全查看`)
+    assert.equal(tagOf(item), '系统关键')
   }
   assert.equal(host.confirms.length, 0)
   assert.deepEqual(killed, [])

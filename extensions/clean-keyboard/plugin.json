@@ -1,8 +1,9 @@
 {
   "id": "clean-keyboard",
   "name": "键盘清洁锁",
-  "version": "1.0.5",
-  "description": "Mac 系统键盘清洁锁，可同时拦截鼠标，支持 5～300 秒倒计时、紧急解锁与失联自动解除",
+  "version": "1.0.6",
+  "minAppVersion": "1.1.8.0",
+  "description": "系统键盘清洁锁，可同时拦截鼠标，支持 5～300 秒倒计时、紧急解锁与失联自动解除",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -35,19 +36,30 @@
       "platform": "macos",
       "runtime": "electron",
       "arch": "any"
+    },
+    {
+      "id": "windows-electron-any",
+      "platform": "windows",
+      "runtime": "electron",
+      "arch": "any"
     }
   ],
   "defaultLocale": "zh-CN",
   "i18n": {
     "en-US": {
       "name": "Keyboard Cleaning Lock",
-      "description": "Lock your Mac keyboard (and optionally mouse) for safe cleaning with a 5 to 300 second countdown, emergency unlock, and automatic failsafe release.",
+      "description": "Lock your keyboard (and optionally mouse) for safe cleaning with a 5 to 300 second countdown, emergency unlock, and automatic failsafe release.",
       "keywords": [
         "keyboard lock",
         "clean keyboard",
         "disable keyboard",
         "macos",
-        "lock input"
+        "windows",
+        "lock input",
+        "lock keyboard",
+        "wipe keyboard",
+        "cat lock",
+        "cleaning mode"
       ],
       "features": {
         "clean-keyboard": {
@@ -71,5 +83,16 @@
     {
       "path": "screenshots/01.png"
     }
+  ],
+  "keywords": [
+    "键盘清洁",
+    "锁键盘",
+    "擦键盘",
+    "防误触",
+    "清洁键盘",
+    "锁定键盘",
+    "猫踩键盘",
+    "键盘锁",
+    "clean keyboard"
   ]
 }

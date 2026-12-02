@@ -1,22 +1,107 @@
 {
   "id": "browser-history",
   "name": "浏览器历史记录",
-  "description": "Chrome / Edge 浏览器历史记录搜索",
-  "version": "1.0.0",
-  "revoked": true,
-  "revokedReason": "功能未完成（只有示例数据）",
+  "description": "只读聚合搜索本机 Chrome、Edge、Brave、Arc、Firefox 与 Safari 浏览器历史记录，支持按关键词、域名、浏览器与时间范围快速检索并安全打开或复制链接",
+  "version": "1.1.0",
+  "minAppVersion": "1.3.0.2",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
-  "category": "browser",
-  "permissions": [],
+  "category": [
+    "网络工具"
+  ],
+  "categoryId": "network",
+  "keywords": [
+    "历史记录",
+    "浏览历史",
+    "浏览器历史",
+    "history",
+    "chrome",
+    "edge",
+    "firefox",
+    "safari",
+    "brave",
+    "arc"
+  ],
+  "permissions": [
+    "fs",
+    "shell",
+    "clipboard"
+  ],
+  "requireAdmin": false,
+  "nativeComponents": [],
+  "features": [
+    {
+      "code": "history-all",
+      "explain": "聚合搜索全部本机浏览器的历史访问记录",
+      "cmds": [
+        "浏览器历史",
+        "历史记录",
+        "浏览记录",
+        "browser history",
+        "history"
+      ]
+    },
+    {
+      "code": "history-today",
+      "explain": "快速查看最近 24 小时内的浏览历史记录",
+      "cmds": [
+        "今日浏览记录",
+        "最近浏览",
+        "today history",
+        "recent history"
+      ]
+    }
+  ],
   "targets": [
     {
       "id": "windows-electron-any",
       "platform": "windows",
       "runtime": "electron",
       "arch": "any"
+    },
+    {
+      "id": "macos-electron-any",
+      "platform": "macos",
+      "runtime": "electron",
+      "arch": "any"
     }
   ],
-  "nativeComponents": []
+  "defaultLocale": "zh-CN",
+  "i18n": {
+    "en-US": {
+      "name": "Browser History",
+      "description": "Read-only search across local Chrome, Edge, Brave, Arc, Firefox, and Safari browsing history by keyword, domain, browser, and time range to safely open or copy links.",
+      "keywords": [
+        "history",
+        "browser history",
+        "browsing history",
+        "chrome",
+        "edge",
+        "brave",
+        "arc",
+        "firefox",
+        "safari"
+      ],
+      "features": {
+        "history-all": {
+          "explain": "Search browsing history across all detected local browsers",
+          "cmds": [
+            "browser history",
+            "browsing history",
+            "search history",
+            "history"
+          ]
+        },
+        "history-today": {
+          "explain": "Browse history visited in the last 24 hours",
+          "cmds": [
+            "today history",
+            "recent history",
+            "last 24h history"
+          ]
+        }
+      }
+    }
+  }
 }

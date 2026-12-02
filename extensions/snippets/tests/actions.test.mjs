@@ -45,7 +45,9 @@ test('读取失败和损坏数据阻止新建；保存失败保留表单、输�
         try {
           await form.fill('title', '不应写入'); await form.fill('content', '不丢失')
           host.faults.storageWrite = new Error('磁盘写入失败')
-          await assert.rejects(form.run(null, '保存短语'), /磁盘写入失败/)
+          await form.run(null, '保存短语')
+          assert.equal(host.lastToast().style, 'FAILURE')
+          assert.match(host.lastToast().message, /磁盘写入失败/)
           assert.equal(form.field('content').props.value, '不丢失')
           assert.equal(host.pushed.length, 1)
         } finally { form.unmount() }
@@ -108,7 +110,7 @@ test('粘贴被宿主拒绝时不累计次数、不提示成功，仍保留可�
   } finally { view.unmount() }
 })
 
-test('分类快捷入口筛选正确，分类切换清掉旧查询，取消新建不写数据', async () => {
+test('分类快捷入口筛选正确，分类切换保留旧查询，取消新建不写数据', async () => {
   for (const category of ['invoice', 'address']) {
     const host = createHost()
     seed(host, [fixture('发票', 'invoice'), fixture('地址', 'address')])
@@ -117,7 +119,8 @@ test('分类快捷入口筛选正确，分类切换清掉旧查询，取消新�
       assert.equal(view.tree().props.searchBarAccessory.props.value, category)
       assert.equal(view.items().length, 1)
       await view.search('无结果'); await view.dropdown('all')
-      assert.equal(view.tree().props.searchText, '')
+      assert.equal(view.tree().props.searchText, '无结果')
+      await view.search('')
       assert.equal(view.items().length, 2)
     } finally { view.unmount() }
   }
@@ -182,7 +185,9 @@ test('另一窗口修改或删除条目后，旧编辑表单和删除动作拒�
         const next = change === 'edit' ? [{ ...original, content: '另一窗口修改', updatedAt: 100 }] : []
         seed(host, next)
         if (form) {
-          await assert.rejects(form.run(null, '保存短语'), /其他窗口修改或删除/)
+          await form.run(null, '保存短语')
+          assert.equal(host.lastToast().style, 'FAILURE')
+          assert.match(host.lastToast().message, /其他窗口修改或删除/)
           assert.equal(form.field('content').props.value, '旧表单未保存的文字')
           assert.equal(host.pushed.length, 1)
         } else await assert.rejects(view.run(view.item('待操作'), '删除短语'), /其他窗口修改或删除/)

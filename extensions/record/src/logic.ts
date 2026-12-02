@@ -1,23 +1,46 @@
 /**
- * 屏幕录制业务逻辑
+ * 屏幕录制业务逻辑层（Wave 3 薄原语域：media.capture / media.probe / media.transcode）
  *
- * 录制由客户端调用本机 ffmpeg 完成，能力边界以客户端实现为准：
- * - 只能录制整个桌面（所有显示器）的画面，不能只录某个区域或某个窗口；
- * - 不录制声音（系统声音、麦克风都不支持）；
- * - 输出 MP4 或 GIF，可选帧率；本机没有 ffmpeg 时开始录制会如实失败。
- *
- * 录制文件保存在系统视频文件夹下的 ZTools_Recordings 目录，列表只展示这个目录里的录制文件。
+ * - 全部经由宿主标准薄原语 IPC 执行，零原生扩展依赖
+ * - 支持全屏、指定窗口、自定义区域三模式，精准透传真实 sourceId 与 DPI 换算后的 region
+ * - 支持系统音频回采与麦克风开关、MP4 / WebM / GIF 输出
+ * - 支持录制后媒体探测（tool_media_probe）、二次转码/裁切（tool_media_transcode_run）、任务取消（tool_task_cancel）与引擎按需准备（tool_runtime_ensure）
  */
+
 import { getLocale } from '@ztools/declarative-ui'
-
 import { t } from './i18n.js'
-import { callHostTransport, formatBytes, getRealSystemPath, openRealPath, showRealItemInFolder } from './native-ipc.js'
 import { resolveErrorMessage } from './error-i18n.js'
+import {
+  asRecord,
+  callHostTransport,
+  cancelRuntimeTask,
+  ensureRuntimeCapability,
+  findCapability,
+  formatBytes,
+  getRealSystemPath,
+  hasCapabilityExtension,
+  nextMessageId,
+  openRealPath,
+  pickOutputDirectoryDialog,
+  queryRuntimeCapabilities,
+  showRealItemInFolder,
+  type ToolCapabilityStatus,
+  type ToolRuntimeCapabilitiesSnapshot
+} from './tool-runtime.js'
 
-export { formatBytes }
+export {
+  formatBytes,
+  pickOutputDirectoryDialog,
+  queryRuntimeCapabilities,
+  findCapability,
+  hasCapabilityExtension,
+  type ToolCapabilityStatus,
+  type ToolRuntimeCapabilitiesSnapshot
+}
 
-export type RecordFps = '30' | '15' | '60'
-export type RecordFormat = 'mp4' | 'gif'
+export type RecordMode = 'fullscreen' | 'window' | 'region'
+export type RecordFps = '15' | '30' | '60'
+export type RecordFormat = 'mp4' | 'webm' | 'gif'
 
 export const RECORD_FPS_OPTIONS: ReadonlyArray<{ value: RecordFps; label: string }> = [
   { value: '30', label: '30 FPS' },
@@ -25,66 +48,102 @@ export const RECORD_FPS_OPTIONS: ReadonlyArray<{ value: RecordFps; label: string
   { value: '60', label: '60 FPS' }
 ]
 
-export const RECORD_FORMAT_OPTIONS: ReadonlyArray<{ value: RecordFormat; readonly label: string }> = [
-  { value: 'mp4', get label() { return t('formatMp4') } },
-  { value: 'gif', get label() { return t('formatGif') } }
-]
+export const RECORD_MODE_VALUES: readonly RecordMode[] = ['fullscreen', 'window', 'region']
+export const RECORD_FORMAT_VALUES: readonly RecordFormat[] = ['mp4', 'webm', 'gif']
+
+export function getRecordModeOptions(): ReadonlyArray<{ value: RecordMode; label: string }> {
+  return [
+    { value: 'fullscreen', label: t('modeFullscreen') },
+    { value: 'window', label: t('modeWindow') },
+    { value: 'region', label: t('modeRegion') }
+  ]
+}
 
 export function getRecordFormatOptions(): ReadonlyArray<{ value: RecordFormat; label: string }> {
   return [
     { value: 'mp4', label: t('formatMp4') },
+    { value: 'webm', label: t('formatWebm') },
     { value: 'gif', label: t('formatGif') }
   ]
 }
 
-/** 录制能力的固定限制（由客户端录制实现决定），界面上如实展示 */
+export function getRecordModeLabel(mode: RecordMode): string {
+  if (mode === 'window') return t('modeWindow')
+  if (mode === 'region') return t('modeRegion')
+  return t('modeFullscreen')
+}
+
+export function getRecordAudioSummary(includeSystemAudio: boolean, includeMicrophone: boolean): string {
+  if (includeSystemAudio && includeMicrophone) return t('audioBoth')
+  if (includeSystemAudio) return t('audioSystemOnly')
+  if (includeMicrophone) return t('audioMicOnly')
+  return t('audioMuted')
+}
+
 export function getRecordLimitationNote(): string {
   return t('limitationNote')
 }
 
-/** 录制文件保存目录名（位于系统视频文件夹下） */
 export const RECORDINGS_FOLDER_NAME = 'ZTools_Recordings'
-
-/** 客户端录制接口名 */
-const RECORD_HOST_PLUGIN = 'RecordPlugin'
-/** 列表只展示本插件能产出的格式 */
-const RECORDING_FILE_REGEX = /\.(?:mp4|gif)$/i
-/** 一次目录扫描最多取回的条目数 */
+const RECORDING_FILE_REGEX = /\.(?:mp4|webm|gif)$/i
 const RECORDING_SCAN_LIMIT = 200
+
+export interface CaptureRegion {
+  x: number
+  y: number
+  width: number
+  height: number
+  scaleFactor: number
+}
+
+export interface CaptureSourceItem {
+  id: string
+  name: string
+  kind: 'screen' | 'window'
+  displayId?: string
+  width: number | null
+  height: number | null
+  scaleFactor: number
+}
 
 export interface RecordedVideoItem {
   id: string
   name: string
   path: string
-  /** 小写扩展名，带点，如 ".mp4" */
   extension: string
-  /** 宿主没有返回大小时为 null */
   sizeBytes: number | null
-  /** 文件修改时间（毫秒）；宿主没有返回时为 null，不用当前时间代替 */
   modifiedMs: number | null
 }
 
 export interface RecordSessionInfo {
   id: string
+  taskId: string
+  mode?: RecordMode
+  sourceId?: string
   outputPath: string
-  /** 开始时间（毫秒）；宿主没有返回时为 null */
   startedAtMs: number | null
 }
 
 export interface RecordSessionConfig {
+  mode: RecordMode
+  sourceId: string
+  region?: CaptureRegion
   fps: RecordFps
   format: RecordFormat
-  /** 保存目录；为空时由客户端使用默认目录 */
+  includeSystemAudio: boolean
+  includeMicrophone: boolean
   saveDir?: string
 }
 
 export interface RecordActionResult {
   ok: boolean
   sessionId: string
+  taskId: string
   message: string
   saveDir: string
   outputPath?: string
   error?: string
+  errorCode?: string
 }
 
 export interface RecordStopResult {
@@ -103,32 +162,76 @@ export interface RecordStatusResult {
   error?: string
 }
 
+export interface RecordProbeSummary {
+  ok: boolean
+  filePath: string
+  container: string | null
+  durationSec: number | null
+  sizeBytes: number | null
+  width: number | null
+  height: number | null
+  frameRate: number | null
+  videoCodec: string | null
+  audioCodec: string | null
+  error?: string
+}
+
+export interface RecordTranscodeOptions {
+  inputPath: string
+  container: RecordFormat
+  trimStartSec?: number
+  trimDurationSec?: number
+  crop?: { x: number; y: number; width: number; height: number }
+  speedFactor?: number
+  capabilities?: ToolRuntimeCapabilitiesSnapshot | null
+}
+
+export interface RecordTranscodeResult {
+  ok: boolean
+  taskId: string
+  outputPath?: string
+  outputBytes?: number
+  durationMs?: number
+  error?: string
+}
+
 export interface RecordingListResult {
   files: RecordedVideoItem[]
-  /** 目录里的文件没有全部取回 */
   partial: boolean
-  /** 保存目录还没有创建（还没录制过） */
   missing: boolean
   error?: string
 }
 
 export interface RecordWorkspaceSnapshot {
-  /** 录制文件保存目录；获取不到系统视频文件夹时为空 */
   saveDir: string
   recordings: RecordedVideoItem[]
   partial: boolean
   missing: boolean
   listError?: string
-  /** 宿主确认的录制状态；查询失败时为 null（状态未知） */
   isRecording: boolean | null
   sessions: RecordSessionInfo[]
   statusError?: string
+  sources: CaptureSourceItem[]
+  sourcesError?: string
+  capabilities: ToolRuntimeCapabilitiesSnapshot | null
+  captureStatus: ToolCapabilityStatus | 'unknown'
+  transcodeStatus: ToolCapabilityStatus | 'unknown'
+  capabilitiesError?: string
 }
 
-/** 本次运行中插件发起的录制会话 id（停止时按 id 停止，不误停别的会话） */
 let activeSessionId = ''
-/** 开始 / 停止录制不能并发：连按两次会启动两个录制进程 */
+let activeTaskId = ''
 let recordOpInFlight = false
+
+export function resetRecordRuntimeState(): void {
+  activeSessionId = ''
+  activeTaskId = ''
+  recordOpInFlight = false
+}
+
+export function getActiveTaskId(): string {
+  return activeTaskId
+}
 
 function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
@@ -163,7 +266,6 @@ function baseNameOf(p: string): string {
   return String(p || '').split(/[\\/]/).pop() || ''
 }
 
-/** 宿主时间戳可能是秒或毫秒；缺失或非法时返回 null */
 function toEpochMs(raw: unknown): number | null {
   let n: number
   if (typeof raw === 'number') {
@@ -178,46 +280,166 @@ function toEpochMs(raw: unknown): number | null {
   return n > 1e11 ? Math.round(n) : Math.round(n * 1000)
 }
 
+/** 安全解析非空有限数值，避免 null / undefined / 空字符串被 Number() 误转为 0 */
+function parseFiniteNumber(raw: unknown): number | null {
+  if (typeof raw === 'number') return Number.isFinite(raw) ? raw : null
+  if (typeof raw === 'string' && raw.trim() !== '') {
+    const parsed = Number(raw)
+    return Number.isFinite(parsed) ? parsed : null
+  }
+  return null
+}
+
 function pad2(n: number): string {
   return String(n).padStart(2, '0')
 }
 
-/** 本地时间 "YYYY-MM-DD HH:mm"；时间未知时返回 "时间未知" */
 export function formatRecordTime(ms: number | null): string {
   if (ms === null || !Number.isFinite(ms)) return t('timeUnknown')
   const d = new Date(ms)
   return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())} ${pad2(d.getHours())}:${pad2(d.getMinutes())}`
 }
 
-/** 录制文件保存目录：系统视频文件夹下的 ZTools_Recordings */
+export function formatDurationSec(sec: number | null): string {
+  if (sec === null || !Number.isFinite(sec) || sec < 0) return t('unknownValue')
+  const total = Math.round(sec)
+  const mins = Math.floor(total / 60)
+  const secs = total % 60
+  return mins > 0 ? `${mins}m ${pad2(secs)}s` : `${secs}s`
+}
+
 export function resolveRecordingsDir(videosDir: string): string {
   const dir = String(videosDir || '').trim()
   return dir ? joinPath(dir, RECORDINGS_FOLDER_NAME) : ''
 }
 
-type HostRecord = Record<string, unknown>
-type HostCallResult = { ok: true; data: HostRecord } | { ok: false; error: string }
-
-function asRecord(value: unknown): HostRecord | null {
-  return value && typeof value === 'object' && !Array.isArray(value) ? (value as HostRecord) : null
+/** 解析选区文本 "x,y,width,height" 并绑定 DPI scaleFactor；允许 x=0 / y=0，要求宽高与缩放倍率为正数 */
+export function parseRegionInput(regionText: string, scaleFactor = 1): CaptureRegion | null {
+  const parts = String(regionText || '')
+    .split(/[,，\s]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0)
+  if (parts.length !== 4) return null
+  const nums = parts.map((p) => Number(p))
+  if (nums.some((n) => !Number.isFinite(n))) return null
+  const [x, y, width, height] = nums as [number, number, number, number]
+  if (x < 0 || y < 0 || width <= 0 || height <= 0) return null
+  if (!Number.isFinite(scaleFactor) || scaleFactor <= 0 || scaleFactor > 8) return null
+  return {
+    x: Math.round(x),
+    y: Math.round(y),
+    width: Math.round(width),
+    height: Math.round(height),
+    scaleFactor
+  }
 }
 
-/**
- * 调用客户端录制接口。直接走 dllplugin_call 一次：失败时不再换通道重试，
- * 否则第二次调用会把第一次的真实失败原因（例如 ffmpeg 异常退出）覆盖成“当前没有正在进行的录制”。
- */
-async function callRecordHost(func: string, params: Record<string, unknown>, hostOverride?: unknown): Promise<HostCallResult> {
-  const res = await callHostTransport<unknown>('dllplugin_call', { plugin: RECORD_HOST_PLUGIN, func, params }, hostOverride)
-  if (!res.ok) return { ok: false, error: resolveErrorMessage(res, t('hostCallFailed', { func })) }
-  const data = asRecord(res.data)
-  if (!data) {
-    return { ok: false, error: t('hostInvalidResult', { func }) }
+export function validateCaptureRegion(region: CaptureRegion | undefined): region is CaptureRegion {
+  if (!region || typeof region !== 'object') return false
+  return (
+    Number.isFinite(region.x) &&
+    region.x >= 0 &&
+    Number.isFinite(region.y) &&
+    region.y >= 0 &&
+    Number.isFinite(region.width) &&
+    region.width > 0 &&
+    Number.isFinite(region.height) &&
+    region.height > 0 &&
+    Number.isFinite(region.scaleFactor) &&
+    region.scaleFactor > 0
+  )
+}
+
+export function buildRecordingOutputPath(saveDir: string, format: RecordFormat, now: Date = new Date()): string {
+  const stamp =
+    `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}_` +
+    `${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`
+  const fileName = `recording_${stamp}.${format}`
+  return saveDir ? joinPath(saveDir, fileName) : fileName
+}
+
+export function buildTranscodeOutputPath(inputPath: string, container: RecordFormat, suffix = 'export', now: Date = new Date()): string {
+  const dir = parentDirOf(inputPath)
+  const name = baseNameOf(inputPath)
+  const dot = name.lastIndexOf('.')
+  const stem = dot > 0 ? name.slice(0, dot) : name
+  const stamp = `${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`
+  const outName = `${stem}_${suffix}_${stamp}.${container}`
+  return dir ? joinPath(dir, outName) : outName
+}
+
+/** 枚举宿主采集源（屏幕与窗口） */
+export async function fetchCaptureSources(
+  hostOverride?: unknown
+): Promise<{ ok: boolean; sources: CaptureSourceItem[]; error?: string }> {
+  const res = await callHostTransport<unknown>(
+    'tool_media_capture_sources',
+    { includeScreens: true, includeWindows: true },
+    hostOverride
+  )
+  if (!res.ok) {
+    return { ok: false, sources: [], error: resolveErrorMessage(res, t('hostCallFailed', { method: 'tool_media_capture_sources' })) }
   }
-  const hasError = typeof data.error === 'string' && data.error.length > 0
-  if (data.ok === false || data.success === false || (hasError && data.ok !== true && data.success !== true)) {
-    return { ok: false, error: resolveErrorMessage(data, t('hostReturnedFailure', { func })) }
+  const rec = asRecord(res.data)
+  const rawList = Array.isArray(res.data)
+    ? res.data
+    : Array.isArray(rec?.sources)
+      ? rec.sources
+      : null
+  if (!rawList) {
+    return { ok: false, sources: [], error: t('hostInvalidResult', { method: 'tool_media_capture_sources' }) }
   }
-  return { ok: true, data }
+  const sources: CaptureSourceItem[] = []
+  for (const raw of rawList) {
+    const s = asRecord(raw)
+    if (!s) continue
+    const id = typeof s.id === 'string' ? s.id.trim() : typeof s.sourceId === 'string' ? s.sourceId.trim() : ''
+    if (!id) continue
+    const rawKind = String(s.kind ?? s.type ?? '').toLowerCase()
+    const kind: 'screen' | 'window' = rawKind === 'window' || id.startsWith('window:') ? 'window' : 'screen'
+    const name = typeof s.name === 'string' && s.name.trim() ? s.name.trim() : id
+    const bounds = asRecord(s.bounds)
+    const widthVal = parseFiniteNumber(s.width ?? bounds?.width)
+    const heightVal = parseFiniteNumber(s.height ?? bounds?.height)
+    const scaleVal = parseFiniteNumber(s.scaleFactor)
+    sources.push({
+      id,
+      name,
+      kind,
+      ...(typeof s.displayId === 'string' && s.displayId.trim() ? { displayId: s.displayId.trim() } : {}),
+      width: widthVal !== null && widthVal > 0 ? Math.round(widthVal) : null,
+      height: heightVal !== null && heightVal > 0 ? Math.round(heightVal) : null,
+      scaleFactor: scaleVal !== null && scaleVal > 0 ? scaleVal : 1
+    })
+  }
+  return { ok: true, sources }
+}
+
+/** 按需下载并准备录屏与转码所需的薄原语运行组件 */
+export async function ensureRecordEngines(
+  hostOverride?: unknown
+): Promise<{ ok: boolean; provisioned: string[]; error?: string }> {
+  const required = ['media.capture', 'media.probe', 'media.transcode'] as const
+  const provisioned: string[] = []
+  for (const primitiveId of required) {
+    const res = await ensureRuntimeCapability(primitiveId, hostOverride)
+    if (!res.ok) {
+      return {
+        ok: false,
+        provisioned,
+        error: resolveErrorMessage(res, t('ensureFailedTitle'))
+      }
+    }
+    if (res.data?.status === 'unsupported') {
+      return {
+        ok: false,
+        provisioned,
+        error: t('statusUnsupported')
+      }
+    }
+    if (res.data?.provisioned) provisioned.push(primitiveId)
+  }
+  return { ok: true, provisioned }
 }
 
 function parseSessions(raw: unknown): RecordSessionInfo[] {
@@ -226,37 +448,52 @@ function parseSessions(raw: unknown): RecordSessionInfo[] {
   for (const item of raw) {
     const s = asRecord(item)
     if (!s) continue
-    const id = String(s.id ?? s.sessionId ?? '').trim()
-    if (!id) continue
+    const taskId = String(s.taskId ?? s.sessionId ?? s.id ?? '').trim()
+    if (!taskId) continue
+    const state = String(s.state ?? 'recording')
+    if (state !== 'recording' && state !== 'finalizing') continue
+    const rawMode = String(s.mode ?? '')
+    const mode: RecordMode | undefined =
+      rawMode === 'fullscreen' || rawMode === 'window' || rawMode === 'region' ? rawMode : undefined
     out.push({
-      id,
+      id: taskId,
+      taskId,
+      ...(mode ? { mode } : {}),
+      ...(typeof s.sourceId === 'string' && s.sourceId ? { sourceId: s.sourceId } : {}),
       outputPath: typeof s.outputPath === 'string' ? s.outputPath : '',
-      startedAtMs: toEpochMs(s.startedAt)
+      startedAtMs: toEpochMs(s.startedAt ?? s.startedAtMs)
     })
   }
   return out
 }
 
-/** 向客户端查询当前是否有录制在进行（插件重新打开后以此为准，不靠插件内存里的状态） */
+/** 向宿主查询当前录制状态（tool_media_capture_status） */
 export async function getRecordingStatus(hostOverride?: unknown): Promise<RecordStatusResult> {
-  const res = await callRecordHost('status', {}, hostOverride)
-  if (!res.ok) return { ok: false, recording: false, sessions: [], error: res.error }
-  if (typeof res.data.recording !== 'boolean') {
+  const res = await callHostTransport<unknown>('tool_media_capture_status', {}, hostOverride)
+  if (!res.ok) {
+    return {
+      ok: false,
+      recording: false,
+      sessions: [],
+      error: resolveErrorMessage(res, t('hostCallFailed', { method: 'tool_media_capture_status' }))
+    }
+  }
+  const data = asRecord(res.data)
+  if (!data || !Array.isArray(data.sessions)) {
     return { ok: false, recording: false, sessions: [], error: t('hostNoRecordingStatus') }
   }
-  const sessions = parseSessions(res.data.sessions)
-  if (!res.data.recording) {
+  const sessions = parseSessions(data.sessions)
+  const recording = typeof data.recording === 'boolean' ? data.recording : sessions.length > 0
+  if (!recording) {
     activeSessionId = ''
-  } else if (!sessions.some(s => s.id === activeSessionId)) {
+    if (!activeTaskId.startsWith('rec_transcode_')) activeTaskId = ''
+  } else if (!sessions.some((s) => s.taskId === activeTaskId)) {
     activeSessionId = sessions[0]?.id || ''
+    activeTaskId = sessions[0]?.taskId || activeSessionId
   }
-  return { ok: true, recording: res.data.recording, sessions }
+  return { ok: true, recording, sessions }
 }
 
-/**
- * 保存目录是否存在：只在系统视频文件夹能列出时判断，列不出返回 null（未知）。
- * 用来区分“还没录制过、目录尚未创建”和“读取目录失败”。
- */
 async function recordingsDirExists(videosDir: string, hostOverride?: unknown): Promise<boolean | null> {
   if (!videosDir) return null
   const res = await callHostTransport<unknown>('filesystem_get_directory_contents', { path: videosDir }, hostOverride)
@@ -265,7 +502,7 @@ async function recordingsDirExists(videosDir: string, hostOverride?: unknown): P
   const list: unknown[] | null = Array.isArray(res.data) ? res.data : Array.isArray(filesField) ? filesField : null
   if (!list) return null
   const target = RECORDINGS_FOLDER_NAME.toLowerCase()
-  return list.some(entry => {
+  return list.some((entry) => {
     if (!entry || typeof entry !== 'object') return false
     const e = entry as Record<string, unknown>
     const isDir = Boolean(e.isDirectory ?? e.isDir ?? e.is_dir)
@@ -273,10 +510,6 @@ async function recordingsDirExists(videosDir: string, hostOverride?: unknown): P
   })
 }
 
-/**
- * 列出保存目录里的录制文件（只取直接位于目录下的 MP4 / GIF）。
- * 读取失败如实返回错误；取回的条目不全时标记 partial。
- */
 export async function listRecordingFiles(
   saveDir: string,
   videosDir = '',
@@ -285,10 +518,16 @@ export async function listRecordingFiles(
   const dir = String(saveDir || '').trim()
   if (!dir) return { files: [], partial: false, missing: false, error: t('noVideosFolder') }
 
-  const exists = await recordingsDirExists(String(videosDir || '').trim(), hostOverride)
-  if (exists === false) return { files: [], partial: false, missing: true }
+  if (videosDir && comparablePath(dir) === comparablePath(resolveRecordingsDir(videosDir))) {
+    const exists = await recordingsDirExists(String(videosDir || '').trim(), hostOverride)
+    if (exists === false) return { files: [], partial: false, missing: true }
+  }
 
-  const res = await callHostTransport<unknown>('system_search_files', { query: `dir:${dir}`, limit: RECORDING_SCAN_LIMIT }, hostOverride)
+  const res = await callHostTransport<unknown>(
+    'system_search_files',
+    { query: `dir:${dir}`, limit: RECORDING_SCAN_LIMIT, sortBy: 'mtime-desc' },
+    hostOverride
+  )
   if (!res.ok) return { files: [], partial: false, missing: false, error: resolveErrorMessage(res, t('readSaveDirFailed')) }
   const data = asRecord(res.data)
   const rawFiles = data?.files
@@ -311,19 +550,18 @@ export async function listRecordingFiles(
     const key = comparablePath(filePath)
     if (seen.has(key)) continue
     seen.add(key)
-    const size = Number(f.size ?? f.sizeBytes)
+    const size = parseFiniteNumber(f.size ?? f.sizeBytes)
     const dot = name.lastIndexOf('.')
     files.push({
       id: filePath,
       name,
       path: filePath,
       extension: dot > 0 ? name.slice(dot).toLowerCase() : '',
-      sizeBytes: Number.isFinite(size) && size >= 0 ? size : null,
+      sizeBytes: size !== null && size >= 0 ? size : null,
       modifiedMs: toEpochMs(f.mtime ?? f.mtimeMs)
     })
   }
 
-  // 新录制的排在前面；没有时间的排在最后，再按文件名倒序（客户端默认文件名带时间戳）
   files.sort((a, b) => {
     if (a.modifiedMs !== null && b.modifiedMs !== null && a.modifiedMs !== b.modifiedMs) return b.modifiedMs - a.modifiedMs
     if (a.modifiedMs === null && b.modifiedMs !== null) return 1
@@ -331,29 +569,43 @@ export async function listRecordingFiles(
     return b.name.localeCompare(a.name, getLocale())
   })
 
-  const totalMatches = Number(data.total_matches)
-  const partial = data.truncated === true || (Number.isFinite(totalMatches) && totalMatches > rawFiles.length)
+  const totalMatches = parseFiniteNumber(data.total_matches)
+  const partial = data.truncated === true || (totalMatches !== null && totalMatches > rawFiles.length)
   return { files, partial, missing: false }
 }
 
-/** 读取保存目录、录制文件列表与客户端录制状态；各部分失败分别如实返回，不会抛错 */
-export async function fetchRecordWorkspace(hostOverride?: unknown): Promise<RecordWorkspaceSnapshot> {
+/** 读取保存目录、录制文件、采集源、录制状态与宿主薄原语能力快照 */
+export async function fetchRecordWorkspace(
+  customSaveDir = '',
+  hostOverride?: unknown
+): Promise<RecordWorkspaceSnapshot> {
   let videosDir = ''
   try {
     videosDir = await getRealSystemPath('videos', hostOverride)
-  } catch {
+  } catch (err) {
+    void err
     videosDir = ''
   }
-  const saveDir = resolveRecordingsDir(videosDir)
+  const saveDir = customSaveDir.trim() || resolveRecordingsDir(videosDir)
 
-  const [listing, status] = await Promise.all([
+  const [listing, status, sourcesRes, capsRes] = await Promise.all([
     listRecordingFiles(saveDir, videosDir, hostOverride).catch(
       (err): RecordingListResult => ({ files: [], partial: false, missing: false, error: errorText(err) })
     ),
     getRecordingStatus(hostOverride).catch(
       (err): RecordStatusResult => ({ ok: false, recording: false, sessions: [], error: errorText(err) })
+    ),
+    fetchCaptureSources(hostOverride).catch(
+      (err): { ok: boolean; sources: CaptureSourceItem[]; error?: string } => ({ ok: false, sources: [], error: errorText(err) })
+    ),
+    queryRuntimeCapabilities(hostOverride).catch(
+      (err) => ({ ok: false as const, error: errorText(err) })
     )
   ])
+
+  const capabilities = capsRes.ok && capsRes.data ? capsRes.data : null
+  const captureCap = findCapability(capabilities, 'media.capture')
+  const transcodeCap = findCapability(capabilities, 'media.transcode')
 
   return {
     saveDir,
@@ -363,25 +615,55 @@ export async function fetchRecordWorkspace(hostOverride?: unknown): Promise<Reco
     ...(listing.error ? { listError: listing.error } : {}),
     isRecording: status.ok ? status.recording : null,
     sessions: status.sessions,
-    ...(status.ok ? {} : { statusError: resolveErrorMessage(status, t('queryStatusFailed')) })
+    ...(status.ok ? {} : { statusError: resolveErrorMessage(status, t('queryStatusFailed')) }),
+    sources: sourcesRes.sources,
+    ...(sourcesRes.ok ? {} : { sourcesError: sourcesRes.error }),
+    capabilities,
+    captureStatus: captureCap ? captureCap.status : 'unknown',
+    transcodeStatus: transcodeCap ? transcodeCap.status : 'unknown',
+    ...(capsRes.ok ? {} : { capabilitiesError: capsRes.error })
   }
 }
 
-function failStart(message: string, error: string, saveDir = '', sessionId = ''): RecordActionResult {
-  return { ok: false, sessionId, message, saveDir, error }
+function failStart(message: string, error: string, saveDir = '', sessionId = '', errorCode?: string): RecordActionResult {
+  return {
+    ok: false,
+    sessionId,
+    taskId: '',
+    message,
+    saveDir,
+    error,
+    ...(errorCode ? { errorCode } : {})
+  }
 }
 
-export async function startScreenRecording(config: RecordSessionConfig, hostOverride?: unknown): Promise<RecordActionResult> {
-  const fps = config?.fps
-  const format = config?.format
-  if (!RECORD_FPS_OPTIONS.some(o => o.value === fps) || !RECORD_FORMAT_OPTIONS.some(o => o.value === format)) {
+/** 发起屏幕录制（tool_media_capture_start）：三模式透传真实 sourceId 与 DPI region */
+export async function startScreenRecording(
+  config: RecordSessionConfig,
+  hostOverride?: unknown
+): Promise<RecordActionResult> {
+  if (
+    !config ||
+    !RECORD_MODE_VALUES.includes(config.mode) ||
+    !RECORD_FPS_OPTIONS.some((o) => o.value === config.fps) ||
+    !RECORD_FORMAT_VALUES.includes(config.format)
+  ) {
     return failStart(t('invalidRecordConfig'), 'INVALID_RECORD_CONFIG')
+  }
+  const sourceId = String(config.sourceId || '').trim()
+  if (!sourceId) {
+    return failStart(t('missingCaptureSource'), 'MISSING_CAPTURE_SOURCE')
+  }
+  if (config.mode === 'region' && !validateCaptureRegion(config.region)) {
+    return failStart(t('invalidRegionConfig'), 'INVALID_REGION_CONFIG')
+  }
+  const saveDir = String(config.saveDir || '').trim()
+  if (!saveDir) {
+    return failStart(t('missingSaveDir'), 'MISSING_SAVE_DIR')
   }
   if (recordOpInFlight) return failStart(t('recordBusy'), 'RECORD_BUSY')
   recordOpInFlight = true
-  const saveDir = String(config.saveDir || '').trim()
   try {
-    // 已有录制在进行时不再启动第二个（客户端允许多个会话并存，停止时只会停掉其中一个）
     const status = await getRecordingStatus(hostOverride)
     if (!status.ok) {
       return failStart(t('cannotConfirmStatus', { error: status.error || '' }), status.error || 'RECORD_STATUS_UNKNOWN', saveDir)
@@ -390,24 +672,51 @@ export async function startScreenRecording(config: RecordSessionConfig, hostOver
       return failStart(t('alreadyRecording'), 'RECORD_ALREADY_RUNNING', saveDir, status.sessions[0]?.id || '')
     }
 
+    const taskId = nextMessageId('rec_capture')
+    const targetPath = buildRecordingOutputPath(saveDir, config.format)
     const params: Record<string, unknown> = {
-      type: format === 'gif' ? 'gif' : 'video',
-      format,
-      fps: Number(fps)
+      taskId,
+      mode: config.mode,
+      sourceId,
+      frameRate: Number(config.fps),
+      container: config.format,
+      includeSystemAudio: Boolean(config.includeSystemAudio),
+      includeMicrophone: Boolean(config.includeMicrophone),
+      overwrite: false,
+      output: { path: targetPath }
     }
-    if (saveDir) params.saveDir = saveDir
-    const res = await callRecordHost('startRecording', params, hostOverride)
-    if (!res.ok) return failStart(res.error, res.error, saveDir)
+    if (config.mode === 'region' && config.region) {
+      params.region = {
+        x: config.region.x,
+        y: config.region.y,
+        width: config.region.width,
+        height: config.region.height,
+        scaleFactor: config.region.scaleFactor
+      }
+    }
 
-    const sessionId = typeof res.data.sessionId === 'string' ? res.data.sessionId : ''
-    activeSessionId = sessionId
-    const outputPath = typeof res.data.outputPath === 'string' && res.data.outputPath ? res.data.outputPath : undefined
+    const res = await callHostTransport<unknown>('tool_media_capture_start', params, hostOverride)
+    if (!res.ok) {
+      const msg = resolveErrorMessage(res, t('hostCallFailed', { method: 'tool_media_capture_start' }))
+      return failStart(msg, msg, saveDir, '', res.errorCode)
+    }
+    const data = asRecord(res.data)
+    const returnedTaskId = typeof data?.taskId === 'string' && data.taskId ? data.taskId : taskId
+    const outputPath = typeof data?.outputPath === 'string' && data.outputPath ? data.outputPath : targetPath
+    activeSessionId = returnedTaskId
+    activeTaskId = returnedTaskId
+
     return {
       ok: true,
-      sessionId,
-      message: t('recordingStarted', { fps, format: format.toUpperCase() }),
-      saveDir: (outputPath && parentDirOf(outputPath)) || saveDir,
-      ...(outputPath ? { outputPath } : {})
+      sessionId: returnedTaskId,
+      taskId: returnedTaskId,
+      message: t('recordingStarted', {
+        mode: getRecordModeLabel(config.mode),
+        fps: config.fps,
+        format: config.format.toUpperCase()
+      }),
+      saveDir: parentDirOf(outputPath) || saveDir,
+      outputPath
     }
   } catch (err) {
     const msg = errorText(err)
@@ -417,30 +726,230 @@ export async function startScreenRecording(config: RecordSessionConfig, hostOver
   }
 }
 
+/** 停止录制并优雅封装保存（tool_media_capture_stop） */
 export async function stopScreenRecording(hostOverride?: unknown): Promise<RecordStopResult> {
   if (recordOpInFlight) return { ok: false, message: t('recordBusy'), error: 'RECORD_BUSY' }
   recordOpInFlight = true
   try {
-    const params: Record<string, unknown> = activeSessionId ? { sessionId: activeSessionId } : {}
-    const res = await callRecordHost('stopRecording', params, hostOverride)
-    // 客户端收尾时无论成败都会结束这个会话，插件不再记着它
+    let targetTaskId = activeTaskId || activeSessionId
+    if (!targetTaskId) {
+      const status = await getRecordingStatus(hostOverride)
+      if (status.ok && status.sessions.length > 0) {
+        targetTaskId = status.sessions[0]!.taskId
+      }
+    }
+    if (!targetTaskId) {
+      return { ok: false, message: t('noActiveTaskToCancel'), error: 'NO_ACTIVE_SESSION' }
+    }
+    const res = await callHostTransport<unknown>('tool_media_capture_stop', { taskId: targetTaskId }, hostOverride)
+    if (!res.ok) {
+      const msg = resolveErrorMessage(res, t('hostCallFailed', { method: 'tool_media_capture_stop' }))
+      return { ok: false, message: msg, error: msg }
+    }
     activeSessionId = ''
-    if (!res.ok) return { ok: false, message: res.error, error: res.error }
-    const outputPath = typeof res.data.outputPath === 'string' && res.data.outputPath ? res.data.outputPath : undefined
-    const size = Number(res.data.sizeBytes)
-    const duration = Number(res.data.durationMs)
+    activeTaskId = ''
+    const data = asRecord(res.data)
+    const outputPath = typeof data?.outputPath === 'string' && data.outputPath ? data.outputPath : undefined
+    const size = parseFiniteNumber(data?.outputBytes ?? data?.sizeBytes)
+    const duration = parseFiniteNumber(data?.durationMs)
     return {
       ok: true,
       message: t('recordingSaved'),
       ...(outputPath ? { outputPath } : {}),
-      ...(Number.isFinite(size) && size >= 0 ? { sizeBytes: size } : {}),
-      ...(Number.isFinite(duration) && duration >= 0 ? { durationMs: duration } : {})
+      ...(size !== null && size >= 0 ? { sizeBytes: size } : {}),
+      ...(duration !== null && duration >= 0 ? { durationMs: duration } : {})
     }
   } catch (err) {
     const msg = errorText(err)
     return { ok: false, message: msg, error: msg }
   } finally {
     recordOpInFlight = false
+  }
+}
+
+/** 取消正在进行的录制或后期转码任务（tool_task_cancel） */
+export async function cancelActiveRecordTask(
+  explicitTaskId?: string,
+  hostOverride?: unknown
+): Promise<{ ok: boolean; taskId: string; cancelled: boolean; error?: string }> {
+  const targetTaskId = String(explicitTaskId || activeTaskId || activeSessionId || '').trim()
+  if (!targetTaskId) {
+    return { ok: false, taskId: '', cancelled: false, error: t('noActiveTaskToCancel') }
+  }
+  const res = await cancelRuntimeTask(targetTaskId, hostOverride)
+  if (!res.ok) {
+    return {
+      ok: false,
+      taskId: targetTaskId,
+      cancelled: false,
+      error: resolveErrorMessage(res, t('cancelFailedTitle'))
+    }
+  }
+  if (targetTaskId === activeTaskId || targetTaskId === activeSessionId) {
+    activeTaskId = ''
+    activeSessionId = ''
+  }
+  return {
+    ok: true,
+    taskId: targetTaskId,
+    cancelled: Boolean(res.data?.cancelled ?? true)
+  }
+}
+
+/** 探测录制文件的真实媒体元信息（tool_media_probe） */
+export async function probeRecordedMedia(
+  filePath: string,
+  hostOverride?: unknown
+): Promise<RecordProbeSummary> {
+  const clean = String(filePath || '').trim()
+  if (!clean) {
+    return {
+      ok: false,
+      filePath: '',
+      container: null,
+      durationSec: null,
+      sizeBytes: null,
+      width: null,
+      height: null,
+      frameRate: null,
+      videoCodec: null,
+      audioCodec: null,
+      error: t('invalidRecordConfig')
+    }
+  }
+  const res = await callHostTransport<unknown>('tool_media_probe', { inputs: [{ path: clean }] }, hostOverride)
+  if (!res.ok) {
+    return {
+      ok: false,
+      filePath: clean,
+      container: null,
+      durationSec: null,
+      sizeBytes: null,
+      width: null,
+      height: null,
+      frameRate: null,
+      videoCodec: null,
+      audioCodec: null,
+      error: resolveErrorMessage(res, t('probeFailedTitle'))
+    }
+  }
+  const rec = asRecord(res.data)
+  const items = Array.isArray(rec?.items) ? rec.items : []
+  const first = asRecord(items[0])
+  if (!first) {
+    return {
+      ok: false,
+      filePath: clean,
+      container: null,
+      durationSec: null,
+      sizeBytes: null,
+      width: null,
+      height: null,
+      frameRate: null,
+      videoCodec: null,
+      audioCodec: null,
+      error: t('hostInvalidResult', { method: 'tool_media_probe' })
+    }
+  }
+  const streams = Array.isArray(first.streams) ? first.streams.map(asRecord).filter((s): s is Record<string, unknown> => Boolean(s)) : []
+  const videoStream = streams.find((s) => s.kind === 'video')
+  const audioStream = streams.find((s) => s.kind === 'audio')
+  const durationVal = parseFiniteNumber(first.durationSec)
+  const sizeVal = parseFiniteNumber(first.sizeBytes)
+  const widthVal = parseFiniteNumber(videoStream?.width)
+  const heightVal = parseFiniteNumber(videoStream?.height)
+  const fpsVal = parseFiniteNumber(videoStream?.frameRate)
+  return {
+    ok: true,
+    filePath: clean,
+    container: typeof first.container === 'string' && first.container ? first.container : null,
+    durationSec: durationVal !== null && durationVal >= 0 ? durationVal : null,
+    sizeBytes: sizeVal !== null && sizeVal >= 0 ? sizeVal : null,
+    width: widthVal !== null && widthVal > 0 ? Math.round(widthVal) : null,
+    height: heightVal !== null && heightVal > 0 ? Math.round(heightVal) : null,
+    frameRate: fpsVal !== null && fpsVal > 0 ? Number(fpsVal.toFixed(2)) : null,
+    videoCodec: typeof videoStream?.codec === 'string' && videoStream.codec ? videoStream.codec : null,
+    audioCodec: typeof audioStream?.codec === 'string' && audioStream.codec ? audioStream.codec : null
+  }
+}
+
+/** 后期二次转码 / 时间裁切 / 空间裁剪导出（tool_media_transcode_run，严禁覆盖原文件） */
+export async function transcodeRecording(
+  options: RecordTranscodeOptions,
+  hostOverride?: unknown
+): Promise<RecordTranscodeResult> {
+  const inputPath = String(options?.inputPath || '').trim()
+  if (!inputPath || !RECORD_FORMAT_VALUES.includes(options.container)) {
+    return { ok: false, taskId: '', error: t('invalidRecordConfig') }
+  }
+  const hasTrim = options.trimStartSec !== undefined || options.trimDurationSec !== undefined
+  if (hasTrim) {
+    const start = options.trimStartSec ?? 0
+    const dur = options.trimDurationSec
+    if (!Number.isFinite(start) || start < 0 || (dur !== undefined && (!Number.isFinite(dur) || dur <= 0))) {
+      return { ok: false, taskId: '', error: t('invalidTrimRange') }
+    }
+  }
+
+  const taskId = nextMessageId('rec_transcode')
+  const suffix = hasTrim ? 'trimmed' : 'export'
+  const outputPath = buildTranscodeOutputPath(inputPath, options.container, suffix)
+  const params: Record<string, unknown> = {
+    taskId,
+    input: { path: inputPath },
+    output: { path: outputPath },
+    overwrite: false,
+    container: options.container
+  }
+  if (hasTrim) {
+    params.trim = {
+      ...(options.trimStartSec !== undefined ? { startSec: options.trimStartSec } : {}),
+      ...(options.trimDurationSec !== undefined ? { durationSec: options.trimDurationSec } : {})
+    }
+  }
+  if (
+    options.crop &&
+    hasCapabilityExtension(options.capabilities, 'media.transcode', 'geometry') &&
+    Number.isFinite(options.crop.x) &&
+    options.crop.x >= 0 &&
+    Number.isFinite(options.crop.y) &&
+    options.crop.y >= 0 &&
+    options.crop.width > 0 &&
+    options.crop.height > 0
+  ) {
+    params.crop = { ...options.crop }
+  }
+  if (
+    typeof options.speedFactor === 'number' &&
+    Number.isFinite(options.speedFactor) &&
+    options.speedFactor > 0 &&
+    hasCapabilityExtension(options.capabilities, 'media.transcode', 'speed')
+  ) {
+    params.speedFactor = options.speedFactor
+  }
+
+  activeTaskId = taskId
+  try {
+    const res = await callHostTransport<unknown>('tool_media_transcode_run', params, hostOverride)
+    if (!res.ok) {
+      return {
+        ok: false,
+        taskId,
+        error: resolveErrorMessage(res, t('transcodeFailedTitle'))
+      }
+    }
+    const data = asRecord(res.data)
+    const outBytes = parseFiniteNumber(data?.outputBytes)
+    const durMs = parseFiniteNumber(data?.durationMs)
+    return {
+      ok: true,
+      taskId: typeof data?.taskId === 'string' && data.taskId ? data.taskId : taskId,
+      outputPath,
+      ...(outBytes !== null && outBytes >= 0 ? { outputBytes: outBytes } : {}),
+      ...(durMs !== null && durMs >= 0 ? { durationMs: durMs } : {})
+    }
+  } finally {
+    if (activeTaskId === taskId) activeTaskId = ''
   }
 }
 

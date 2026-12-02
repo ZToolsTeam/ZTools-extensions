@@ -1,8 +1,9 @@
 {
   "id": "archive-manager",
   "name": "解压与压缩",
-  "description": "选择或拖入 ZIP 压缩包直接查看包内文件，可整包解压或只提取勾选的文件；只支持 ZIP，不提供压缩打包",
-  "version": "1.1.11",
+  "description": "通过宿主归档薄原语浏览、解压与压缩打包归档文件：支持整包或勾选条目解压、密码输入、自定义压缩级别打包 ZIP，并在宿主支持 7z-family 扩展时开放 7z/RAR/加密归档与引擎按需准备",
+  "version": "2.0.0",
+  "minAppVersion": "1.3.0.4",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -17,24 +18,43 @@
   ],
   "keywords": [
     "zip",
+    "7z",
+    "rar",
     "archive",
     "unzip",
     "extract",
+    "compress",
     "解压",
+    "压缩",
+    "打包",
     "压缩包",
-    "查看压缩包"
+    "解包",
+    "tar",
+    "归档",
+    "文件压缩",
+    "看压缩包"
   ],
   "features": [
     {
       "code": "archive-inspect",
-      "explain": "查看 ZIP 压缩包内容并解压或提取",
+      "explain": "查看压缩包内容并解压或提取",
       "mode": "view",
       "cmds": [
         "解压",
         "压缩包",
         "查看压缩包",
         "zip",
-        "校验压缩包"
+        "7z"
+      ]
+    },
+    {
+      "code": "archive-create",
+      "explain": "选择文件或文件夹压缩打包为 ZIP / 7z",
+      "mode": "view",
+      "cmds": [
+        "压缩打包",
+        "创建压缩包",
+        "打包zip"
       ]
     },
     {
@@ -46,6 +66,11 @@
         "压缩包文档"
       ]
     }
+  ],
+  "requiredCapabilities": [
+    "archive.list",
+    "archive.extract",
+    "archive.create"
   ],
   "permissions": [
     "fs",
@@ -63,33 +88,45 @@
       "arch": "any"
     }
   ],
-  "minAppVersion": "1.1.8.9",
   "defaultLocale": "zh-CN",
   "i18n": {
     "en-US": {
-      "name": "ZIP Archive Manager",
-      "description": "Select or drop ZIP archives to browse contents and extract all or selected files. Supports ZIP inspection and extraction only (no archive creation).",
+      "name": "Archive Manager",
+      "description": "Browse, extract, and create archives via host archive primitives: extract all or selected entries with password support, pack files/folders to ZIP with configurable compression level, and unlock 7z/RAR/encrypted archives when 7z-family extension is available.",
       "keywords": [
         "zip",
+        "7z",
+        "rar",
         "archive",
         "unzip",
         "extract",
-        "decompress",
-        "files"
+        "compress",
+        "pack",
+        "tar",
+        "package",
+        "unarchive"
       ],
       "features": {
         "archive-inspect": {
-          "explain": "Browse ZIP archive contents and extract all or selected files",
+          "explain": "Browse archive contents and extract all or selected files",
           "cmds": [
             "unzip",
             "zip",
             "archive",
-            "extract zip",
-            "inspect zip"
+            "extract archive",
+            "inspect archive"
+          ]
+        },
+        "archive-create": {
+          "explain": "Pack selected files or folders into a ZIP / 7z archive",
+          "cmds": [
+            "create archive",
+            "compress files",
+            "pack zip"
           ]
         },
         "archive-docs": {
-          "explain": "Extract office documents from a ZIP archive",
+          "explain": "Extract office documents from an archive",
           "cmds": [
             "extract docs",
             "archive docs",

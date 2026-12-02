@@ -15,7 +15,7 @@ test('五个命令分别筛选，全宽列表和主次动作保持契约', async
     const view = await open(code)
     assert.equal(view.items().length, expected); assert.equal(view.tree().props.isShowingDetail, false)
     const actions = view.actions(view.items()[0]); assert.equal(actions[0].type, 'Action.OpenInBrowser'); assert.equal(actions[1].props.title, '复制链接')
-    assert.deepEqual(actions[1].props.shortcut, { modifiers: ['cmd'], key: 'enter' })
+    assert.deepEqual(actions[1].props.shortcut, { modifiers: ['ctrl'], key: 'enter' })
     await view.run(view.items()[0], '复制链接'); assert.equal(host.clipboard.text, items[0].url)
   }
   assert.ok(host.ipcCalls.every(([method]) => method !== 'dllplugin_call'))

@@ -2,7 +2,7 @@ import test, { beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { Toast, setRuntimeLocale } from '@ztools/declarative-ui'
 import { createHost, mount, tick } from '../../shared/test-harness.mjs'
-import { DockerManagerCommand, commands, containerWebUrl, listContainers, removeContainers, getContainerTailLogs, logMarkdown } from '../dist/index.js'
+import { DockerManagerCommand, commands, containerWebUrl, detectDockerPlatform, dockerDownloadUrl, formatDockerFailure, listContainers, removeContainers, getContainerTailLogs, logMarkdown } from '../dist/index.js'
 const a = 'a'.repeat(64), b = 'b'.repeat(64), sessionId = '12345678-1234-1234-1234-123456789012'
 const container = (id, state = 'exited') => ({ id, name: id === a ? 'alpha' : 'beta', image: 'fixture:latest', state, status: state, ports: '', createdAt: '2026-01-01', cpu: null, memory: null })
 let host, views, rows
@@ -132,7 +132,7 @@ test('未找到 Docker 命令行：错误只在条目出现一次，主动作打
   const titles = v.actions(row).map(a => a.props.title)
   assert.deepEqual(titles, ['打开 Docker 官网下载页', '刷新'])
   assert.equal(v.tree().props.filterBar.actions.some(a => a.id === 'refresh'), false)
-  assert.equal(v.actions(row)[0].props.url, 'https://www.docker.com/products/docker-desktop/')
+  assert.equal(v.actions(row)[0].props.url, dockerDownloadUrl())
   fail = false; await v.run(row, '刷新'); await tick()
   assert.equal(v.items().length, 2); assert.equal(v.tree().props.filterBar.summaryText.includes('未就绪'), false)
   // 连上后列表有容器，刷新回到顶部状态条
@@ -143,4 +143,187 @@ test('清单只声明实际用到的 shell 权限，不声明未使用的网络�
   const { readFile } = await import('node:fs/promises')
   const manifest = JSON.parse(await readFile(new URL('../plugin.json', import.meta.url), 'utf8'))
   assert.deepEqual(manifest.permissions, ['shell'])
+})
+
+test('未安装 Docker（含旧宿主 NATIVE_HOST_ERROR 英文原文与新宿主 hostCode）：展示专属中文/英文提示而非“原生宿主执行失败”或兜底 Toast', async () => {
+  // 1. 复现旧宿主返回 NATIVE_HOST_ERROR + 英文 "Docker CLI not found..." 的场景
+  globalThis.__ztoolsElectron.transport.methods = {
+    docker_manager: async () => ({
+      messageId: 'legacy_cli_missing',
+      success: false,
+      error: {
+        code: 'NATIVE_HOST_ERROR',
+        message: 'Docker CLI not found. Please install and start Docker Desktop, or configure an existing Colima / OrbStack Docker environment and retry'
+      }
+    })
+  }
+  const vLegacy = await open()
+  const rowLegacy = vLegacy.items()[0]
+  assert.equal(rowLegacy.props.title, '当前设备未安装 Docker')
+  assert.match(rowLegacy.props.subtitle, /Docker Desktop/)
+  assert.doesNotMatch(vLegacy.text(), /原生宿主执行失败/)
+  assert.equal(host.lastToast().title, '未安装 Docker')
+  assert.notEqual(host.lastToast().title, 'Docker 操作未完成')
+  assert.deepEqual(vLegacy.actions(rowLegacy).map(a => a.props.title), ['打开 Docker 官网下载页', '刷新'])
+
+  // 2. 新宿主返回结构化 details.hostCode，并验证运行期语言热切换（zh-CN -> en-US -> zh-CN）
+  globalThis.__ztoolsElectron.transport.methods = {
+    docker_manager: async () => ({
+      messageId: 'structured_cli_missing',
+      success: false,
+      error: {
+        code: 'NATIVE_HOST_UNAVAILABLE',
+        message: '当前设备未安装 Docker。请先安装并启动 Docker Desktop',
+        details: { hostCode: 'DOCKER_CLI_NOT_FOUND' }
+      }
+    })
+  }
+  const vStructured = await open()
+  assert.equal(vStructured.items()[0].props.title, '当前设备未安装 Docker')
+  assert.equal(host.lastToast().title, '未安装 Docker')
+  try {
+    setRuntimeLocale('en-US')
+    await tick()
+    assert.equal(vStructured.items()[0].props.title, 'Docker is not installed on this device')
+    assert.deepEqual(vStructured.actions(vStructured.items()[0]).map(a => a.props.title), ['Open Docker Download Page', 'Refresh'])
+    const vEn = await open()
+    assert.equal(host.lastToast().title, 'Docker Not Installed')
+    assert.notEqual(host.lastToast().title, 'Docker operation failed')
+  } finally {
+    setRuntimeLocale('zh-CN')
+  }
+})
+
+test('各已知 Docker 异常展示专属场景化 Toast 与详细提示，仅未知错误回退到“Docker 操作未完成”兜底', async () => {
+  const cases = [
+    {
+      error: { code: 'NATIVE_HOST_ERROR', message: 'error during connect: open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified.', details: { hostCode: 'DOCKER_DAEMON_OFFLINE' } },
+      zhToast: 'Docker 服务未启动',
+      enToast: 'Docker Engine Not Running',
+      zhTitle: 'Docker 服务未启动',
+      enTitle: 'Docker engine is not running',
+      hasDownload: false
+    },
+    {
+      error: { code: 'PERMISSION_DENIED', message: 'Permission denied', details: { hostCode: 'DOCKER_PERMISSION_DENIED' } },
+      zhToast: '无权访问 Docker',
+      enToast: 'Docker Access Denied',
+      zhTitle: '权限不足，无法访问本机 Docker 引擎',
+      enTitle: 'Permission denied when accessing the local Docker engine',
+      hasDownload: false
+    },
+    {
+      error: { code: 'NOT_SUPPORTED', message: 'Current Docker context prod-ssh is not a local connection', details: { hostCode: 'DOCKER_REMOTE_CONTEXT', context: 'prod-ssh' } },
+      zhToast: '不支持远程 Docker 上下文',
+      enToast: 'Remote Context Unsupported',
+      zhTitle: '当前 Docker 上下文（prod-ssh）不是本机连接',
+      enTitle: 'Current Docker context (prod-ssh) is not a local connection',
+      hasDownload: false
+    },
+    {
+      error: { code: 'REQUEST_TIMEOUT', message: 'Docker request timed out', details: { hostCode: 'DOCKER_REQUEST_TIMEOUT' } },
+      zhToast: 'Docker 响应超时',
+      enToast: 'Docker Timed Out',
+      zhTitle: '连接或操作 Docker 超时',
+      enTitle: 'Docker request timed out',
+      hasDownload: false
+    },
+    {
+      error: { code: 'PLUGIN_BUSY', message: 'A Docker operation is already in progress', details: { hostCode: 'DOCKER_OPERATION_IN_PROGRESS' } },
+      zhToast: 'Docker 正忙',
+      enToast: 'Docker Is Busy',
+      zhTitle: '另一项 Docker 操作正在执行中',
+      enTitle: 'Another Docker operation is already in progress',
+      hasDownload: false
+    }
+  ]
+
+  for (const item of cases) {
+    globalThis.__ztoolsElectron.transport.methods = {
+      docker_manager: async () => ({ messageId: 'case', success: false, error: item.error })
+    }
+    setRuntimeLocale('zh-CN')
+    const vZh = await open()
+    assert.equal(host.lastToast().title, item.zhToast)
+    assert.equal(vZh.items()[0].props.title, item.zhTitle)
+    assert.equal(vZh.actions(vZh.items()[0]).some(a => /下载页/.test(a.props.title)), item.hasDownload)
+
+    try {
+      setRuntimeLocale('en-US')
+      const vEn = await open()
+      assert.equal(host.lastToast().title, item.enToast)
+      assert.equal(vEn.items()[0].props.title, item.enTitle)
+    } finally {
+      setRuntimeLocale('zh-CN')
+    }
+  }
+
+  // 未知错误才使用兜底 Toast 标题“Docker 操作未完成” / “Docker operation failed”
+  globalThis.__ztoolsElectron.transport.methods = {
+    docker_manager: async () => ({
+      messageId: 'unknown',
+      success: false,
+      error: { code: 'UNKNOWN_DOCKER_ERROR', message: '容器存储卷驱动返回未知异常' }
+    })
+  }
+  const vUnknownZh = await open()
+  assert.equal(host.lastToast().title, 'Docker 操作未完成')
+  assert.match(vUnknownZh.items()[0].props.title, /容器存储卷驱动返回未知异常/)
+
+  try {
+    setRuntimeLocale('en-US')
+    globalThis.__ztoolsElectron.transport.methods = {
+      docker_manager: async () => ({
+        messageId: 'unknown_en',
+        success: false,
+        error: { code: 'UNKNOWN_DOCKER_ERROR', message: 'unexpected storage driver failure' }
+      })
+    }
+    const vUnknownEn = await open()
+    assert.equal(host.lastToast().title, 'Docker operation failed')
+    assert.match(vUnknownEn.items()[0].props.title, /unexpected storage driver failure/)
+  } finally {
+    setRuntimeLocale('zh-CN')
+  }
+})
+
+test('下载页快捷入口与引导文案按 Windows / macOS 精准分流且兼容双语', () => {
+  // 1. 平台识别与下载页 URL 映射
+  assert.equal(detectDockerPlatform('Win32'), 'win32')
+  assert.equal(detectDockerPlatform('MacIntel'), 'darwin')
+  assert.equal(detectDockerPlatform('Linux x86_64'), 'other')
+  assert.equal(dockerDownloadUrl('win32'), 'https://docs.docker.com/desktop/setup/install/windows-install/')
+  assert.equal(dockerDownloadUrl('darwin'), 'https://docs.docker.com/desktop/setup/install/mac-install/')
+  assert.equal(dockerDownloadUrl('other'), 'https://www.docker.com/products/docker-desktop/')
+
+  // 2. Windows 文案贴合 WSL 2 / Rancher Desktop / docker-users，不出现 macOS 专属工具 Colima / OrbStack
+  setRuntimeLocale('zh-CN')
+  const winCliZh = formatDockerFailure({ code: 'DOCKER_CLI_NOT_FOUND' }, 'win32')
+  const winDaemonZh = formatDockerFailure({ code: 'DOCKER_DAEMON_OFFLINE' }, 'win32')
+  const winPermZh = formatDockerFailure({ code: 'DOCKER_PERMISSION_DENIED' }, 'win32')
+  assert.match(winCliZh, /WSL 2/)
+  assert.doesNotMatch(winCliZh, /Colima|OrbStack/)
+  assert.match(winDaemonZh, /WSL 2/)
+  assert.doesNotMatch(winDaemonZh, /Colima|OrbStack/)
+  assert.match(winPermZh, /docker-users/)
+
+  // 3. macOS 文案包含 Docker Desktop / Colima / OrbStack
+  const macCliZh = formatDockerFailure({ code: 'DOCKER_CLI_NOT_FOUND' }, 'darwin')
+  const macDaemonZh = formatDockerFailure({ code: 'DOCKER_DAEMON_OFFLINE' }, 'darwin')
+  const macPermZh = formatDockerFailure({ code: 'DOCKER_PERMISSION_DENIED' }, 'darwin')
+  assert.match(macCliZh, /Colima.*OrbStack/)
+  assert.match(macDaemonZh, /Colima.*OrbStack/)
+  assert.match(macPermZh, /Docker Socket/)
+
+  // 4. 英文模式同样精准区分平台
+  try {
+    setRuntimeLocale('en-US')
+    const winCliEn = formatDockerFailure({ code: 'DOCKER_CLI_NOT_FOUND' }, 'win32')
+    const macCliEn = formatDockerFailure({ code: 'DOCKER_CLI_NOT_FOUND' }, 'darwin')
+    assert.match(winCliEn, /WSL 2/)
+    assert.doesNotMatch(winCliEn, /Colima|OrbStack/)
+    assert.match(macCliEn, /Colima, OrbStack/)
+  } finally {
+    setRuntimeLocale('zh-CN')
+  }
 })

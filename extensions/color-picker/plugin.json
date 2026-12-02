@@ -1,7 +1,7 @@
 {
   "id": "color-picker",
   "name": "取色与配色",
-  "version": "2.1.7",
+  "version": "2.1.8",
   "description": "支持 HEX / RGB / HSL / CMYK 色值实时互转、WCAG 无障碍对比度检测与常用色板收藏",
   "author": "ZTools Team",
   "entry": "dist/index.js",
@@ -32,7 +32,14 @@
     "rgb",
     "hsl",
     "oklch",
-    "调色板"
+    "调色板",
+    "取色",
+    "配色",
+    "颜色转换",
+    "色值",
+    "颜色代码",
+    "对比度",
+    "十六进制颜色"
   ],
   "features": [
     {
@@ -79,7 +86,11 @@
         "cmyk",
         "wcag",
         "contrast",
-        "palette"
+        "palette",
+        "color picker",
+        "color converter",
+        "swatch",
+        "colour"
       ],
       "features": {
         "convert-color": {

@@ -325,7 +325,11 @@ test('从列表移除与清空列表不删除磁盘文件；导入进行中清�
   })
   host2.ipc.filesystem_get_directory_contents = async () => secondGate
   const toastCountBefore = host2.toasts.length
-  const p2 = topActions(view2).find((a) => a.id === 'pick-folder').onAction()
+  // 已有待改名文件时，顶栏第 2 按钮切换为主操作「执行重命名」，此时通过动作面板触发「选择文件夹…」
+  assert.equal(topActions(view2).some((a) => a.id === 'run-rename'), true)
+  const pickFolderAct = view2.actions(null).find((a) => a.props.title === '选择文件夹…')
+  assert.ok(pickFolderAct, '动作面板应始终保留「选择文件夹…」入口')
+  const p2 = pickFolderAct.props.onAction()
   await tick(5)
   await view2.run(subItems(view2)[0], '清空列表')
   assert.deepEqual(subItems(view2), [])

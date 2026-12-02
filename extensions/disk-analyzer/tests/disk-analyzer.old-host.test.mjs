@@ -3,7 +3,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setRuntimeLocale } from '@ztools/declarative-ui'
 import { createHost } from '../../shared/test-harness.mjs'
-import { probeRealDiskDrives } from '../dist/volume-ipc.js'
+import { probeRealDiskDrives, probeRealDiskDrivesWithStatus } from '../dist/volume-ipc.js'
 
 test('旧客户端读卷列表时提示升级', async () => {
   const host = createHost()
@@ -12,6 +12,35 @@ test('旧客户端读卷列表时提示升级', async () => {
   await assert.rejects(probeRealDiskDrives(), /需要新版 ZTools/)
   host.ipc.system_list_volumes = async () => { throw new Error('磁盘忙') }
   await assert.rejects(probeRealDiskDrives(), /磁盘忙/)
+})
+
+test('partial: true 且存在有效卷时不抛错，透传 warnings；无有效卷时才抛错', async () => {
+  const host = createHost()
+  host.reset()
+  setRuntimeLocale('zh-CN')
+  host.ipc.system_list_volumes = async () => ({
+    volumes: [
+      { path: 'C:\\', label: '系统', fileSystem: 'NTFS', totalBytes: 500_000, usedBytes: 200_000, availableBytes: 300_000 }
+    ],
+    partial: true,
+    errors: ['D:\\: BitLocker 锁定分区无法读取']
+  })
+  const status = await probeRealDiskDrivesWithStatus()
+  assert.equal(status.partial, true)
+  assert.deepEqual(status.drives.map(d => d.drive), ['C:'])
+  assert.deepEqual(status.warnings, ['D:\\: BitLocker 锁定分区无法读取'])
+  // 兼容旧签名 probeRealDiskDrives：存在有效卷时不抛错
+  const drives = await probeRealDiskDrives()
+  assert.deepEqual(drives.map(d => d.drive), ['C:'])
+
+  // 全部卷均失败（无有效卷）时仍抛错
+  host.ipc.system_list_volumes = async () => ({
+    volumes: [],
+    partial: true,
+    errors: ['D:\\: BitLocker 锁定分区无法读取']
+  })
+  await assert.rejects(probeRealDiskDrivesWithStatus(), /挂载卷列表不完整：D:\\: BitLocker 锁定分区无法读取/)
+  await assert.rejects(probeRealDiskDrives(), /挂载卷列表不完整：D:\\: BitLocker 锁定分区无法读取/)
 })
 
 test('i18n en-US: volume-ipc 全部错误提示与未知文件系统实时切换为英文且无中文残留', async () => {

@@ -1,12 +1,12 @@
 {
   "name": "@ztools/plugin-batch-audio",
-  "version": "1.0.0",
-  "description": "支持 MP3/FLAC/WAV/AAC/OGG 批量格式转换、EBU R128 响度均衡、静音裁剪、淡入淡出与多轨合并",
+  "version": "2.1.0",
+  "description": "基于宿主 media.probe / media.transcode 薄原语的批量音频转换插件",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "scripts": {
     "build": "tsc",
-    "test": "node --test tests/batch-audio.test.mjs"
+    "test": "node --test tests/*.test.mjs"
   },
   "dependencies": {
     "@ztools/declarative-ui": "workspace:*"

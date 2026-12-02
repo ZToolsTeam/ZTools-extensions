@@ -2,13 +2,25 @@
 // 覆盖：灰阶标签；需要确认的操作取消时不调用客户端、确认后才执行；执行失败提示原因；没有跳过确认的入口
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { Toast } from '@ztools/declarative-ui'
+import { getDeclarativeBridge, Toast } from '@ztools/declarative-ui'
 import { createHost, mount, tick } from '../../shared/test-harness.mjs'
-import SystemCommand from '../dist/index.js'
+import SystemCommand, { commands, CANCEL_SHUTDOWN_COMMAND, getShutdownCliCommand } from '../dist/index.js'
 
 const host = createHost()
 const rejections = []
 process.on('unhandledRejection', (reason) => rejections.push(reason))
+
+/** 注入剪贴板写入故障，返回恢复函数 */
+function failClipboard(error) {
+  const bridge = getDeclarativeBridge()
+  const original = bridge.copyToClipboard
+  bridge.copyToClipboard = async () => {
+    throw error
+  }
+  return () => {
+    bridge.copyToClipboard = original
+  }
+}
 
 test.beforeEach(() => {
   host.reset()
@@ -90,5 +102,122 @@ test('按分类筛选与搜索', async () => {
   await view.dropdown('all')
   await view.search('锁屏')
   assert.deepEqual(view.items().map((i) => i.props.id), ['lock-screen'])
+  view.unmount()
+})
+
+test('sys-shutdown-timer 入口默认定位到定时关机分类，动作面板与纯灰阶标签符合契约', async () => {
+  const view = await mount(commands['sys-shutdown-timer'])
+  assert.equal(/"color"/.test(view.text()), false, '列表里不应设置颜色')
+  assert.deepEqual(
+    view.items().map((i) => i.props.id),
+    ['shutdown-10m', 'shutdown-30m', 'shutdown-60m', 'shutdown-120m', 'cancel-shutdown']
+  )
+  assert.equal(/重启/.test(view.text()), false, '定时关机分类不含定时重启')
+
+  const preset10 = view.item('shutdown-10m')
+  assert.deepEqual(preset10.props.accessories, [{ tag: { value: '执行前确认' } }])
+  const presetActions = view.actions(preset10)
+  assert.deepEqual(presetActions.map((a) => a.props.title), ['10 分钟后关机（需确认）', '复制等价命令'])
+  assert.deepEqual(presetActions[1].props.shortcut, { modifiers: ['ctrl'], key: 'return' })
+
+  const cancelItem = view.item('cancel-shutdown')
+  assert.deepEqual(cancelItem.props.accessories, [{ tag: { value: '复制命令' } }])
+  assert.deepEqual(view.actions(cancelItem).map((a) => a.props.title), ['复制取消命令'])
+  view.unmount()
+})
+
+test('自定义分钟数搜索：确认后执行定时关机，取消时不调用客户端', async () => {
+  const shutdownCalls = []
+  host.ipc.system_shutdown = async (params) => {
+    shutdownCalls.push(params)
+    return { success: true, action: 'shutdown' }
+  }
+  const view = await mount(commands['sys-shutdown-timer'])
+  await view.search('定时关机 45')
+  const custom = view.item('shutdown-custom-45m')
+  assert.equal(custom.props.title, '45 分钟后关机')
+
+  host.setConfirm(false)
+  await view.run(custom, '45 分钟后关机（需确认）')
+  await tick(10)
+  assert.equal(shutdownCalls.length, 0)
+  assert.equal(host.lastToast().title, '已取消')
+
+  host.setConfirm(true)
+  await view.run(custom, '45 分钟后关机（需确认）')
+  await tick(10)
+  assert.deepEqual(shutdownCalls, [{ force: false, timeout: 2700 }])
+  assert.equal(host.lastToast().style, Toast.Style.Success)
+  assert.equal(host.lastToast().title, '已设定 45 分钟后关机')
+  assert.match(host.lastToast().message, /shutdown\.exe \/a/)
+  assert.deepEqual(rejections, [])
+  view.unmount()
+})
+
+test('[故障] 定时关机执行失败时提示错误原因与取消已有计划指引', async () => {
+  host.setConfirm(true)
+  host.ipc.system_shutdown = async () => {
+    throw Object.assign(new Error('已有正在进行的关机计划'), { code: 'PROCESS_ERROR' })
+  }
+  const view = await mount(commands['sys-shutdown-timer'])
+  await view.run(view.item('shutdown-10m'), '10 分钟后关机（需确认）')
+  await tick(10)
+  assert.equal(host.lastToast().style, Toast.Style.Failure)
+  assert.equal(host.lastToast().title, '10 分钟后关机失败')
+  assert.match(host.lastToast().message, /已有正在进行的关机计划/)
+  assert.match(host.lastToast().message, /shutdown\.exe \/a/)
+  assert.deepEqual(rejections, [])
+  view.unmount()
+})
+
+test('复制等价命令与复制取消命令：成功写入剪贴板后才提示成功', async () => {
+  const view = await mount(commands['sys-shutdown-timer'])
+
+  await view.run(view.item('shutdown-30m'), '复制等价命令')
+  await tick(10)
+  assert.equal(host.clipboard.text, getShutdownCliCommand(1800))
+  assert.equal(host.lastToast().style, Toast.Style.Success)
+  assert.equal(host.lastToast().title, '已复制命令')
+  assert.equal(host.ipcCalls.length, 0)
+
+  await view.run(view.item('cancel-shutdown'), '复制取消命令')
+  await tick(10)
+  assert.equal(host.clipboard.text, CANCEL_SHUTDOWN_COMMAND)
+  assert.equal(host.lastToast().style, Toast.Style.Success)
+  assert.equal(host.lastToast().title, '已复制取消命令')
+  assert.equal(host.ipcCalls.length, 0)
+  assert.deepEqual(rejections, [])
+  view.unmount()
+})
+
+test('[故障] 剪贴板写入失败时提示复制失败与真实原因，绝不伪造成功', async () => {
+  const view = await mount(commands['sys-shutdown-timer'])
+  host.clipboard.text = 'KEEP_OLD'
+  host.toasts.length = 0
+
+  const restoreError = failClipboard(Object.assign(new Error('剪贴板被其他程序占用'), { code: 'CLIPBOARD_BUSY' }))
+  try {
+    await view.run(view.item('shutdown-10m'), '复制等价命令')
+    await tick(10)
+  } finally {
+    restoreError()
+  }
+  assert.equal(host.clipboard.text, 'KEEP_OLD')
+  assert.equal(host.toasts.length, 1)
+  assert.equal(host.lastToast().style, Toast.Style.Failure)
+  assert.equal(host.lastToast().title, '复制失败')
+  assert.equal(host.lastToast().message, '剪贴板被其他程序占用')
+
+  const restoreString = failClipboard('IPC 管道已断开')
+  try {
+    await view.run(view.item('cancel-shutdown'), '复制取消命令')
+    await tick(10)
+  } finally {
+    restoreString()
+  }
+  assert.equal(host.lastToast().style, Toast.Style.Failure)
+  assert.equal(host.lastToast().title, '复制失败')
+  assert.equal(host.lastToast().message, 'IPC 管道已断开')
+  assert.deepEqual(rejections, [])
   view.unmount()
 })

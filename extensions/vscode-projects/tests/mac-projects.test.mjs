@@ -15,7 +15,7 @@ test('真实 SDK 首屏扫描、宽列表和主次动作；不走 DLL、不伪�
   const v = await open(); assert.equal(calls('scan').length, 1); assert.equal(v.tree().props.isShowingDetail, false); assert.match(v.text(), /跳过 1 条远程/); assert.doesNotMatch(v.text(), /刚刚打开|分钟前/)
   assert.ok(!host.ipcCalls.some(([m]) => m === 'dllplugin_call'))
   const item = v.item('a'.repeat(64)), actions = v.actions(item)
-  assert.match(actions[0].props.title, /Cursor/); assert.equal(actions[1].props.title, '在终端打开'); assert.deepEqual(actions[1].props.shortcut, { modifiers: ['cmd'], key: 'enter' })
+  assert.match(actions[0].props.title, /Cursor/); assert.equal(actions[1].props.title, '在终端打开'); assert.deepEqual(actions[1].props.shortcut, { modifiers: ['ctrl'], key: 'return' })
   await v.run(item, '用 Cursor 打开项目'); assert.equal(calls('open').length, 1); await v.run(item, '在终端打开'); assert.equal(calls('terminal').length, 1)
   await v.run(item, '复制项目路径'); assert.equal(host.clipboard.text, project().path)
 })

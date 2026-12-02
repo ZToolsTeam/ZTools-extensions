@@ -139,6 +139,39 @@ test('hardware-info: 新版宿主有电池但电量未知（255）显示「电�
   assert.match(systemRowMarkdown(unknown), /电池状态未知/)
 })
 
+test('hardware-info: 宿主显式返回 hasBattery: true 且 percent 为 255 时保留 hasBattery 且展示「电量未知」而非「无电池」', async () => {
+  const { callHostTransport } = await import('../dist/native-ipc.js')
+  const normalized = await callHostTransport('system_get_battery_status', {}, {
+    system_get_battery_status: async () => ({ percent: 255, hasBattery: true, isCharging: false })
+  })
+  assert.equal(normalized.ok, true)
+  assert.equal(normalized.data.hasBattery, true)
+  assert.equal(normalized.data.percent, null)
+
+  // 宿主显式返回 hasBattery: false 且缺失 batteryState 时同样原样保留 hasBattery: false
+  const explicitFalse = await callHostTransport('system_get_battery_status', {}, {
+    system_get_battery_status: async () => ({ percent: 255, hasBattery: false, isCharging: true })
+  })
+  assert.equal(explicitFalse.ok, true)
+  assert.equal(explicitFalse.data.hasBattery, false)
+  assert.equal(explicitFalse.data.percent, null)
+
+  // 宿主缺失 hasBattery 时按合法百分比推算
+  const inferred = await callHostTransport('system_get_battery_status', {}, {
+    system_get_battery_status: async () => ({ percent: 65, isCharging: true })
+  })
+  assert.equal(inferred.ok, true)
+  assert.equal(inferred.data.hasBattery, true)
+  assert.equal(inferred.data.percent, 65)
+
+  // 通过逻辑快照渲染：hasBattery: true + percent: 255 展示为「电量未知」而非「无电池」
+  const snap = await fetchHardwareTelemetrySnapshot(makeHardwareHost(async () => ({ percent: 255, hasBattery: true, isCharging: false })))
+  assert.equal(snap.batteryState, 'present')
+  assert.equal(snap.batteryPercent, null)
+  assert.match(systemRowMarkdown(snap), /电量未知 \(电池放电中\)/)
+  assert.doesNotMatch(systemRowMarkdown(snap), /无电池/)
+})
+
 test('hardware-info: 宿主报告电源读取失败（readError）时标「电源状态读取失败」并给出原因', async () => {
   const snap = await fetchHardwareTelemetrySnapshot(makeHardwareHost(async () => ({
     success: true, percent: 255, isCharging: false, timeRemaining: -1, batteryState: 'unknown', powerSource: 'unknown', readError: '电源状态读取超时'

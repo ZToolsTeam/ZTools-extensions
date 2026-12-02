@@ -1,7 +1,7 @@
 {
   "id": "monitor-control",
   "name": "屏幕亮度与控制",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "description": "读取显示器真实硬件状态，调节受支持的亮度与对比度；支持多屏统一亮度与系统熄屏命令",
   "author": "ZTools Team",
   "entry": "dist/index.js",
@@ -68,7 +68,10 @@
         "contrast",
         "ddc",
         "display",
-        "screen sleep"
+        "screen sleep",
+        "screen brightness",
+        "dim screen",
+        "external monitor"
       ],
       "features": {
         "monitor-brightness": {
@@ -104,5 +107,16 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "屏幕亮度",
+    "调亮度",
+    "显示器亮度",
+    "外接显示器",
+    "护眼",
+    "暗一点",
+    "亮一点",
+    "亮度调节",
+    "brightness"
   ]
 }

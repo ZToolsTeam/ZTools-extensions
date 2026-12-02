@@ -111,16 +111,37 @@ test('Wi-Fi 表单生成正确内容；界面无彩色 Emoji', async () => {
   assert.equal(JSON.parse(host.storage.get('ztools_qr_history'))[0].content, 'WIFI:T:WPA;S:家里;P:12345678;;')
 })
 
-test('粘贴二维码图片：支持 Ctrl+V 粘贴图片文件调用 qr_scan 解码并填入内容', async () => {
-  host.ipc.qr_scan = async (params) => {
-    assert.equal(params.path, '/Users/me/qrcode-sample.png')
-    return { text: 'https://ztools.cn/docs/paste' }
+test('粘贴文本与另存为 PNG：文本粘贴直接生成二维码，保存走真实对话框与写文件链路且不调用 qr_scan', async () => {
+  let savedDialogParams = null
+  let writtenFile = null
+  host.ipc.window_show_save_dialog = async (params) => {
+    savedDialogParams = params
+    return { canceled: false, filePath: 'D:\\Exports\\qrcode.png' }
   }
+  host.ipc.filesystem_write_file = async (params) => {
+    writtenFile = params
+    return { success: true }
+  }
+
   const view = await mount(QrCodeCommand)
-  await view.pasteFiles(['/Users/me/qrcode-sample.png'])
+  await view.pasteText('  https://ztools.cn/docs/paste  ')
   await tick()
   assert.equal(view.tree().props.searchText, 'https://ztools.cn/docs/paste')
-  assert.equal(host.lastToast().title, '已识别二维码内容')
-  assert.ok(view.item('live'))
+  const live = view.item('live')
+  assert.ok(JSON.stringify(live.props.detail).includes('data:image/svg+xml'))
+
+  await view.run(live, '另存为 PNG…')
+  assert.equal(savedDialogParams.defaultName, 'qrcode.png')
+  assert.equal(writtenFile.path, 'D:\\Exports\\qrcode.png')
+  assert.equal(writtenFile.encoding, 'base64')
+  assert.ok(writtenFile.content.startsWith('iVBOR'))
+  assert.equal(host.lastToast().title, '已保存')
+  assert.equal(host.ipcCalls.some(([method]) => method === 'qr_scan'), false)
+
+  // 用户取消保存对话框时不得写入文件
+  writtenFile = null
+  host.ipc.window_show_save_dialog = async () => ({ canceled: true })
+  await view.run(view.item('live'), '另存为 PNG…')
+  assert.equal(writtenFile, null)
   view.unmount()
 })

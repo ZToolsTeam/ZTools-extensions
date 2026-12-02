@@ -1,7 +1,7 @@
 {
   "id": "password-vault",
   "name": "密码保险箱",
-  "version": "1.1.8",
+  "version": "1.1.9",
   "minAppVersion": "1.1.8.5",
   "description": "在本机用主密码加密保存账号密码、API Key、服务器密码与软件激活码（AES-256-GCM），复制密码 30 秒后自动清除剪贴板",
   "author": "ZTools Team",
@@ -67,7 +67,13 @@
         "secret",
         "api key",
         "generator",
-        "security"
+        "security",
+        "password manager",
+        "password generator",
+        "secrets",
+        "credentials",
+        "login",
+        "strong password"
       ],
       "features": {
         "vault-list": {
@@ -103,5 +109,17 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "密码保险箱",
+    "密码管理",
+    "存密码",
+    "记密码",
+    "生成密码",
+    "随机密码",
+    "强密码",
+    "密码本",
+    "账号密码",
+    "password"
   ]
 }

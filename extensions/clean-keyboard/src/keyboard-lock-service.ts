@@ -5,6 +5,18 @@ interface BridgeReply { success?: boolean; data?: unknown; error?: { message?: s
 interface Bridge { transport?: { methods?: { keyboard_lock?: (request: unknown) => Promise<BridgeReply> } } }
 let sequence = 0
 export const CLEAN_DURATION_PRESETS = [15, 30, 60, 120, 300] as const
+export type LockClientPlatform = 'windows' | 'macos'
+/** 同步识别当前客户端操作系统，不触发额外 IPC 调用 */
+export function detectLockPlatform(override?: LockClientPlatform): LockClientPlatform {
+  if (override === 'windows' || override === 'macos') return override
+  const nav = (globalThis as { navigator?: { userAgent?: string; platform?: string } }).navigator
+  const hint = `${nav?.platform ?? ''} ${nav?.userAgent ?? ''}`
+  if (/win/i.test(hint)) return 'windows'
+  if (/mac/i.test(hint)) return 'macos'
+  const proc = (globalThis as { process?: { platform?: string } }).process
+  if (proc?.platform === 'win32') return 'windows'
+  return 'macos'
+}
 export function createLockOperationId() { return `keyboard_${Date.now()}_${++sequence}` }
 export function validateLockState(value: unknown, id: string): KeyboardLockState {
   const state = value as KeyboardLockState | null

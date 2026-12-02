@@ -179,6 +179,38 @@ export function CurlHttpCommand() {
           <List.Dropdown.Item title="Go net/http" value="go" />
         </List.Dropdown>
       }
+      filterBar={{
+        summaryText: parsedState.ok
+          ? `${parsedState.parsed.method} · ${t('overview.subtitle', { count: Object.keys(parsedState.parsed.headers).length, lang: targetLang.toUpperCase() })}`
+          : rawCurl.trim()
+            ? t('error.parseTitle')
+            : isMacPlatform()
+              ? t('empty.subtitleMac')
+              : t('empty.subtitle'),
+        actions: parsedState.ok
+          ? [
+              {
+                id: 'send-request',
+                title: t('action.sendRequest'),
+                style: 'primary',
+                onAction: () => void handleSendRequest(),
+              },
+              {
+                id: 'load-clipboard',
+                title: t('action.loadClipboard'),
+                style: 'secondary',
+                onAction: () => void handleLoadClipboard(),
+              },
+            ]
+          : [
+              {
+                id: 'load-clipboard',
+                title: t('action.pasteFromClipboard'),
+                style: 'primary',
+                onAction: () => void handleLoadClipboard(),
+              },
+            ],
+      }}
     >
       {!parsedState.ok && !rawCurl.trim() && (
         <List.Item

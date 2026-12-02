@@ -865,6 +865,7 @@ export function CreateCalendarEventForm({
         placeholder={t("fieldTitlePlaceholder")}
         value={title}
         error={errors.title}
+        autoFocus={true}
         onChange={(v: string) => {
           setTitle(v);
           clearErrors("title");
@@ -977,6 +978,7 @@ export function groupEventsByDay(events: readonly CalendarEventItem[], now = Dat
 
 export function CalendarCommand() {
   const locale = useLocale();
+  const { push } = useNavigation();
   const realHost = isRealElectronHost();
   const [events, setEvents] = useState<CalendarEventItem[]>([]);
   const [total, setTotal] = useState<number>(0);
@@ -1207,6 +1209,7 @@ export function CalendarCommand() {
         key="edit"
         title={t("actionEditOne")}
         icon={Icon.Pencil}
+        shortcut={{ modifiers: ["ctrl", "shift"], key: "e" }}
         target={<CreateCalendarEventForm initialEvent={evt} onSaved={handleCreated} />}
       />,
       <Action
@@ -1290,9 +1293,18 @@ export function CalendarCommand() {
         summaryText,
         actions: [
           {
+            id: "new-event",
+            label: t("btnNewEvent"),
+            title: t("actionNewEvent"),
+            icon: Icon.Plus,
+            style: "primary",
+            onAction: () => push(createForm)
+          },
+          {
             id: "export-all-ics",
             label: t("btnExportIcs"),
             title: t("btnExportIcs"),
+            icon: Icon.Download,
             style: "secondary",
             onAction: () => handleExportFile(displayedEvents)
           },

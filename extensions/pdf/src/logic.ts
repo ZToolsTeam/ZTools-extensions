@@ -1,21 +1,26 @@
 /**
- * PDF 工具箱业务逻辑层
+ * PDF 工具箱业务逻辑层（Wave 3 薄原语域：document.pdf.inspect / document.pdf.transform / document.pdf.render）
  *
- * - 用户通过「选择文件」「选择文件夹」或拖入导入 PDF（不在启动时扫描任何本机目录）
- * - 调用客户端的 PDF 处理接口，把 PDF 中可读取的文字导出为 TXT / HTML
- * - 输出文件写在 PDF 所在目录，写之前先确认同名文件不存在，已存在时自动加序号，绝不覆盖
- *
- * 格式互转、合并、拆分、压缩、加解密在当前客户端没有可靠实现：工具定义保留（supported: false），
- * 界面不展示，调用时直接拒绝，不会请求客户端，避免输出内容错乱的文件却报成功。
+ * - 完整纯 PDF 工具箱：检查/提文本、合并、拆分、重排、旋转、压缩、加密、解密、文字水印、PDF 转图片、多图合成 PDF
+ * - 零 Word/Excel/PPT 互转假入口，零原生扩展依赖
+ * - 支持按 optionalExtensions 探测 qpdf 并在需要时经 tool_runtime_ensure 按需准备引擎，支持 tool_task_cancel 取消长任务
  */
 
 import {
+  asRecord,
   callHostTransport,
+  cancelRuntimeTask,
+  ensureRuntimeCapability,
+  findCapability,
   formatBytes,
-  invokeDllPluginCapability,
+  hasCapabilityExtension,
+  nextMessageId,
   openRealPath,
-  showRealItemInFolder
-} from './native-ipc.js'
+  queryRuntimeCapabilities,
+  showRealItemInFolder,
+  type ToolCapabilityStatus,
+  type ToolRuntimeCapabilitiesSnapshot
+} from './tool-runtime.js'
 import {
   friendlyFileError,
   type FileImportRules,
@@ -25,384 +30,260 @@ import {
 import { t } from './i18n.js'
 import { resolveErrorMessage } from './error-i18n.js'
 
-export { formatBytes } from './native-ipc.js'
-
-export type PdfToolCategory = 'pdf_to_other' | 'other_to_pdf' | 'pdf_ops'
-export type PdfInputType = 'pdf' | 'word' | 'excel' | 'ppt' | 'image'
-
-export interface CapabilityActionItem {
-  id: string
-  title: string
-  subtitle: string
-  tag: string
-  method: string
-  category?: PdfToolCategory
-  /** 工具接受的输入文件类型 */
-  inputType: PdfInputType
-  /** 输出文件扩展名（含点） */
-  outputExt: string
-  /** 当前客户端能否如实完成该工具 */
-  supported: boolean
-  /** 不可用的原因（supported 为 false 时必填） */
-  unsupportedReason?: string
-  /** 导出文字类工具：需要检查客户端返回的文字是否为乱码 */
-  extractsText?: boolean
-  params: Record<string, unknown>
+export {
+  formatBytes,
+  queryRuntimeCapabilities,
+  findCapability,
+  hasCapabilityExtension,
+  type ToolCapabilityStatus,
+  type ToolRuntimeCapabilitiesSnapshot
 }
 
-export interface NativeInvocationResult {
-  ok: boolean
-  pluginName: string
-  method: string
-  data?: unknown
-  error?: string
-  fromFallback?: boolean
+export type PdfOperationId =
+  | 'pdf-inspect'
+  | 'pdf-merge'
+  | 'pdf-split'
+  | 'pdf-reorder'
+  | 'pdf-rotate'
+  | 'pdf-compress'
+  | 'pdf-encrypt'
+  | 'pdf-decrypt'
+  | 'pdf-watermark'
+  | 'pdf-render'
+  | 'images-to-pdf'
+
+export type DocumentPdfTransformOperation =
+  | 'merge'
+  | 'split'
+  | 'reorder'
+  | 'rotate'
+  | 'compress'
+  | 'encrypt'
+  | 'decrypt'
+  | 'watermark'
+  | 'images-to-pdf'
+
+export type PdfInputKind = 'pdf' | 'image'
+export type PdfRotateDegrees = 90 | 180 | 270
+export type PdfRenderFormat = 'png' | 'jpeg'
+
+export interface PdfToolDefinition {
+  readonly id: PdfOperationId
+  readonly title: string
+  readonly subtitle: string
+  readonly tag: string
+  readonly inputKind: PdfInputKind
+  readonly requiresMultiPdf?: boolean
+  readonly requiresQpdf?: boolean
+  readonly transformOperation?: DocumentPdfTransformOperation
 }
 
 export interface RealPdfDocItem {
   id: string
   name: string
   path: string
-  /** 文件实际所在目录 */
   parentDir: string
   extension: string
-  docType: 'pdf' | 'word' | 'excel' | 'ppt' | 'image' | 'other'
-  /** 字节数；宿主没有返回时为 null（界面显示“大小未识别”） */
+  docType: 'pdf' | 'image'
   sizeBytes: number | null
 }
 
-/** 客户端内置 PDF 处理接口的插件名（客户端按插件 id 路由） */
-export const HOST_PLUGIN_NAME = 'pdf'
+export interface PdfInspectResult {
+  ok: boolean
+  filePath: string
+  pageCount: number
+  encrypted: boolean
+  sizeBytes: number
+  title?: string
+  author?: string
+  fullText: string
+  error?: string
+}
+
+export interface PdfRenderResult {
+  ok: boolean
+  taskId: string
+  outputDir: string
+  files: string[]
+  pageCount: number
+  error?: string
+}
+
+export interface PdfTransformResult {
+  ok: boolean
+  taskId: string
+  operation: DocumentPdfTransformOperation
+  outputPath: string
+  outputBytes: number
+  pageCount: number
+  outputFiles: string[]
+  error?: string
+}
+
+export interface PdfRunOptions {
+  pageRangesText?: string
+  pageOrderText?: string
+  rotateDegrees?: PdfRotateDegrees
+  password?: string
+  ownerPassword?: string
+  watermarkText?: string
+  watermarkOpacity?: number
+  renderFormat?: PdfRenderFormat
+  renderDpi?: number
+  renderPagesText?: string
+  capabilities?: ToolRuntimeCapabilitiesSnapshot | null
+}
+
+export interface PdfRunResult {
+  ok: boolean
+  toolId: PdfOperationId
+  taskId?: string
+  outputPath?: string
+  outputFiles?: string[]
+  outputBytes?: number
+  pageCount?: number
+  extractedText?: string
+  encrypted?: boolean
+  message: string
+  error?: string
+}
+
 export const FORBIDDEN_TARGET_PATTERN = new RegExp('\\\\Windows\\\\System32|\\.\\.\\\\|\\.\\./', 'i')
 
-export function getForbiddenReason(): string {
-  return t('forbiddenReason')
-}
+export const INPUT_PDF_EXTENSIONS = ['.pdf', '.png', '.jpg', '.jpeg', '.webp', '.bmp'] as const
+export const PDF_IMPORT_SUPPORTED_TEXT = 'PDF / PNG / JPG / WebP / BMP'
 
-/** 界面上统一说明的暂不可用功能 */
-export function getUnavailableFeaturesNote(): string {
-  return t('unavailableFeaturesNote')
-}
-
-/** 文字导出的能力边界 */
-export function getTextExtractionLimitNote(): string {
-  return t('textExtractionLimitNote')
-}
-
-export function getPdfToolboxModes(): CapabilityActionItem[] {
-  const reasonOffice = t('reasonOffice')
-  const reasonRender = t('reasonRender')
-  const reasonImage = t('reasonImage')
-  const reasonRebuild = t('reasonRebuild')
-  return [
-    {
-      id: 'pdf-to-txt',
-      title: t('toolPdfToTxtTitle'),
-      subtitle: t('toolPdfToTxtSub'),
-      tag: t('toolPdfToTxtTag'),
-      category: 'pdf_to_other',
-      method: 'PdfToTxt',
-      inputType: 'pdf',
-      outputExt: '.txt',
-      supported: true,
-      extractsText: true,
-      params: {}
-    },
-    {
-      id: 'pdf-to-html',
-      title: t('toolPdfToHtmlTitle'),
-      subtitle: t('toolPdfToHtmlSub'),
-      tag: t('toolPdfToHtmlTag'),
-      category: 'pdf_to_other',
-      method: 'PdfToHtml',
-      inputType: 'pdf',
-      outputExt: '.html',
-      supported: true,
-      extractsText: true,
-      params: {}
-    },
-    {
-      id: 'pdf-to-word',
-      title: t('toolPdfToWordTitle'),
-      subtitle: reasonOffice,
-      tag: t('toolPdfToWordTag'),
-      category: 'pdf_to_other',
-      method: 'PdfToWord',
-      inputType: 'pdf',
-      outputExt: '.docx',
-      supported: false,
-      unsupportedReason: reasonOffice,
-      params: {}
-    },
-    {
-      id: 'pdf-to-excel',
-      title: t('toolPdfToExcelTitle'),
-      subtitle: reasonOffice,
-      tag: t('toolPdfToExcelTag'),
-      category: 'pdf_to_other',
-      method: 'PdfToExcel',
-      inputType: 'pdf',
-      outputExt: '.xlsx',
-      supported: false,
-      unsupportedReason: reasonOffice,
-      params: {}
-    },
-    {
-      id: 'pdf-to-ppt',
-      title: t('toolPdfToPptTitle'),
-      subtitle: reasonOffice,
-      tag: t('toolPdfToPptTag'),
-      category: 'pdf_to_other',
-      method: 'PdfToPpt',
-      inputType: 'pdf',
-      outputExt: '.pptx',
-      supported: false,
-      unsupportedReason: reasonOffice,
-      params: {}
-    },
-    {
-      id: 'pdf-to-image',
-      title: t('toolPdfToImageTitle'),
-      subtitle: reasonRender,
-      tag: t('toolPdfToImageTag'),
-      category: 'pdf_to_other',
-      method: 'PdfToImage',
-      inputType: 'pdf',
-      outputExt: '.png',
-      supported: false,
-      unsupportedReason: reasonRender,
-      params: {}
-    },
-    {
-      id: 'word-to-pdf',
-      title: t('toolWordToPdfTitle'),
-      subtitle: reasonOffice,
-      tag: t('toolWordToPdfTag'),
-      category: 'other_to_pdf',
-      method: 'WordToPdf',
-      inputType: 'word',
-      outputExt: '.pdf',
-      supported: false,
-      unsupportedReason: reasonOffice,
-      params: {}
-    },
-    {
-      id: 'excel-to-pdf',
-      title: t('toolExcelToPdfTitle'),
-      subtitle: reasonOffice,
-      tag: t('toolExcelToPdfTag'),
-      category: 'other_to_pdf',
-      method: 'ExcelToPdf',
-      inputType: 'excel',
-      outputExt: '.pdf',
-      supported: false,
-      unsupportedReason: reasonOffice,
-      params: {}
-    },
-    {
-      id: 'image-to-pdf',
-      title: t('toolImageToPdfTitle'),
-      subtitle: reasonImage,
-      tag: t('toolImageToPdfTag'),
-      category: 'other_to_pdf',
-      method: 'ImageToPdf',
-      inputType: 'image',
-      outputExt: '.pdf',
-      supported: false,
-      unsupportedReason: reasonImage,
-      params: {}
-    },
-    {
-      id: 'pdf-merge',
-      title: t('toolPdfMergeTitle'),
-      subtitle: reasonRebuild,
-      tag: t('toolPdfMergeTag'),
-      category: 'pdf_ops',
-      method: 'MergePdf',
-      inputType: 'pdf',
-      outputExt: '.pdf',
-      supported: false,
-      unsupportedReason: reasonRebuild,
-      params: {}
-    },
-    {
-      id: 'pdf-split',
-      title: t('toolPdfSplitTitle'),
-      subtitle: reasonRebuild,
-      tag: t('toolPdfSplitTag'),
-      category: 'pdf_ops',
-      method: 'SplitPdf',
-      inputType: 'pdf',
-      outputExt: '.pdf',
-      supported: false,
-      unsupportedReason: reasonRebuild,
-      params: {}
-    },
-    {
-      id: 'pdf-compress',
-      title: t('toolPdfCompressTitle'),
-      subtitle: reasonRebuild,
-      tag: t('toolPdfCompressTag'),
-      category: 'pdf_ops',
-      method: 'CompressPdf',
-      inputType: 'pdf',
-      outputExt: '.pdf',
-      supported: false,
-      unsupportedReason: reasonRebuild,
-      params: {}
-    }
-  ]
-}
-
-export function getCapabilityItems(): CapabilityActionItem[] {
-  return getPdfToolboxModes().map(item => ({
-    ...item,
-    params: { ...item.params }
-  }))
-}
-
-/** 当前客户端能如实完成的工具（界面只展示这些） */
-export function getAvailableTools(): CapabilityActionItem[] {
-  return getCapabilityItems().filter(item => item.supported)
-}
-
-export function filterCapabilityItems(items: CapabilityActionItem[], query: string): CapabilityActionItem[] {
-  if (!Array.isArray(items)) return []
-  const q = typeof query === 'string' ? query.trim().toLowerCase() : ''
-  if (!q) return items
-  return items.filter(item => {
-    if (!item || typeof item.title !== 'string') return false
-    return (
-      item.title.toLowerCase().includes(q) ||
-      item.subtitle.toLowerCase().includes(q) ||
-      item.tag.toLowerCase().includes(q) ||
-      item.method.toLowerCase().includes(q)
-    )
-  })
-}
-
-export function validateInvocationPayload(method: string, params: unknown): { valid: boolean; error?: string } {
-  if (typeof method !== 'string' || method.trim().length === 0) {
-    return { valid: false, error: t('errInvalidMethod') }
-  }
-  if (method.length > 128 || !/^[A-Za-z0-9_]+$/.test(method.trim())) {
-    return { valid: false, error: t('errInvalidMethodFormat') }
-  }
-  if (params === null || params === undefined || typeof params !== 'object' || Array.isArray(params)) {
-    return { valid: false, error: t('errInvalidParams') }
-  }
-
-  const record = params as Record<string, unknown>
-  for (const [key, val] of Object.entries(record)) {
-    if (typeof val === 'string') {
-      if (val.length > 4096) {
-        return { valid: false, error: t('errParamTooLong', { key }) }
-      }
-      if (FORBIDDEN_TARGET_PATTERN.test(val)) {
-        return { valid: false, error: `SECURITY_INTERCEPTED: ${t('forbiddenReason')}` }
-      }
-    } else if (typeof val === 'number') {
-      if (!Number.isFinite(val) || val < -1000 || val > 100_000_000) {
-        return { valid: false, error: t('errParamOutOfRange', { key }) }
-      }
-    }
-  }
-
-  return { valid: true }
-}
-
-/**
- * 调用客户端 PDF 接口。只放行 supported 的工具：不可用的工具直接返回失败，不请求客户端。
- * 参数不合法时抛错。
- */
-export async function invokeNativeCapability(
-  method: string,
-  params: Record<string, unknown>,
-  hostBridge?: unknown
-): Promise<NativeInvocationResult> {
-  const check = validateInvocationPayload(method, params)
-  if (!check.valid) {
-    throw new Error(resolveErrorMessage(check, t('errParamValidationFailed')))
-  }
-
-  const trimmedMethod = method.trim()
-  const tool = getPdfToolboxModes().find(item => item.method === trimmedMethod)
-  if (!tool) {
-    return {
-      ok: false,
-      pluginName: HOST_PLUGIN_NAME,
-      method: trimmedMethod,
-      error: t('errUnsupportedMethod', { method: trimmedMethod }),
-      fromFallback: false
-    }
-  }
-  if (!tool.supported) {
-    return {
-      ok: false,
-      pluginName: HOST_PLUGIN_NAME,
-      method: trimmedMethod,
-      error: t('errUnsupportedTool', { tag: tool.tag, reason: tool.unsupportedReason || t('errMissingHostComponent') }),
-      fromFallback: false
-    }
-  }
-
-  const res = await invokeDllPluginCapability(HOST_PLUGIN_NAME, trimmedMethod, params, hostBridge)
-  return {
-    ok: res.ok,
-    pluginName: HOST_PLUGIN_NAME,
-    method: trimmedMethod,
-    data: res.data ?? undefined,
-    error: res.error,
-    fromFallback: res.fromFallback
-  }
-}
-
-function classifyDocType(ext: string): RealPdfDocItem['docType'] {
-  if (ext === '.pdf') return 'pdf'
-  if (ext === '.docx' || ext === '.doc') return 'word'
-  if (ext === '.xlsx' || ext === '.xls') return 'excel'
-  if (ext === '.pptx' || ext === '.ppt') return 'ppt'
-  if (ext === '.png' || ext === '.jpg' || ext === '.jpeg' || ext === '.webp') return 'image'
-  return 'other'
-}
-
-const INPUT_TYPE_EXTENSIONS: Record<PdfInputType, string[]> = {
-  pdf: ['.pdf'],
-  word: ['.docx', '.doc'],
-  excel: ['.xlsx', '.xls'],
-  ppt: ['.pptx', '.ppt'],
-  image: ['.png', '.jpg', '.jpeg']
-}
-
-const SUPPORTED_PDF_INPUT_TYPES: readonly PdfInputType[] = ['pdf']
-
-/** 只放行当前已开放的工具真正能处理的输入格式（目前只有文字导出，即 PDF） */
-function buildImportExtensions(): string[] {
-  const exts = new Set<string>()
-  for (const inputType of SUPPORTED_PDF_INPUT_TYPES) {
-    for (const ext of INPUT_TYPE_EXTENSIONS[inputType]) exts.add(ext)
-  }
-  return [...exts]
-}
-
-/** 导入允许的扩展名（小写带点） */
-export const INPUT_PDF_EXTENSIONS: readonly string[] = buildImportExtensions()
-
-/** 导入规则：递归 5 层、最多 500 个文件；系统核心目录与目录穿越路径一律跳过 */
 export const PDF_IMPORT_RULES: FileImportRules = {
   extensions: INPUT_PDF_EXTENSIONS,
   forbiddenPath: FORBIDDEN_TARGET_PATTERN
 }
 
-/** 界面上说明支持的格式 */
-export const PDF_IMPORT_SUPPORTED_TEXT = INPUT_PDF_EXTENSIONS.map(ext => ext.slice(1).toUpperCase()).join(' / ')
+let activePdfTaskId = ''
 
-/** 把宿主调用包装成 file-import 需要的形式 */
+export function getActivePdfTaskId(): string {
+  return activePdfTaskId
+}
+
+export function resetPdfRuntimeState(): void {
+  activePdfTaskId = ''
+}
+
+export function getForbiddenReason(): string {
+  return t('forbiddenReason')
+}
+
 export function createPdfImportTransport(hostOverride?: unknown): FileImportTransport {
   return (method, params) => callHostTransport<unknown>(method, params, hostOverride)
 }
 
-/** 把导入结果转成列表条目 */
+/** 全部可用的纯 PDF 工具箱动作（无任何 Word/Excel/PPT 互转假入口） */
+export function getPdfToolboxModes(): PdfToolDefinition[] {
+  return [
+    {
+      id: 'pdf-inspect',
+      title: t('toolInspectTitle'),
+      subtitle: t('toolInspectSub'),
+      tag: t('toolInspectTag'),
+      inputKind: 'pdf'
+    },
+    {
+      id: 'pdf-merge',
+      title: t('toolMergeTitle'),
+      subtitle: t('toolMergeSub'),
+      tag: t('toolMergeTag'),
+      inputKind: 'pdf',
+      requiresMultiPdf: true,
+      requiresQpdf: true,
+      transformOperation: 'merge'
+    },
+    {
+      id: 'pdf-split',
+      title: t('toolSplitTitle'),
+      subtitle: t('toolSplitSub'),
+      tag: t('toolSplitTag'),
+      inputKind: 'pdf',
+      requiresQpdf: true,
+      transformOperation: 'split'
+    },
+    {
+      id: 'pdf-reorder',
+      title: t('toolReorderTitle'),
+      subtitle: t('toolReorderSub'),
+      tag: t('toolReorderTag'),
+      inputKind: 'pdf',
+      requiresQpdf: true,
+      transformOperation: 'reorder'
+    },
+    {
+      id: 'pdf-rotate',
+      title: t('toolRotateTitle'),
+      subtitle: t('toolRotateSub'),
+      tag: t('toolRotateTag'),
+      inputKind: 'pdf',
+      requiresQpdf: true,
+      transformOperation: 'rotate'
+    },
+    {
+      id: 'pdf-compress',
+      title: t('toolCompressTitle'),
+      subtitle: t('toolCompressSub'),
+      tag: t('toolCompressTag'),
+      inputKind: 'pdf',
+      requiresQpdf: true,
+      transformOperation: 'compress'
+    },
+    {
+      id: 'pdf-encrypt',
+      title: t('toolEncryptTitle'),
+      subtitle: t('toolEncryptSub'),
+      tag: t('toolEncryptTag'),
+      inputKind: 'pdf',
+      requiresQpdf: true,
+      transformOperation: 'encrypt'
+    },
+    {
+      id: 'pdf-decrypt',
+      title: t('toolDecryptTitle'),
+      subtitle: t('toolDecryptSub'),
+      tag: t('toolDecryptTag'),
+      inputKind: 'pdf',
+      requiresQpdf: true,
+      transformOperation: 'decrypt'
+    },
+    {
+      id: 'pdf-watermark',
+      title: t('toolWatermarkTitle'),
+      subtitle: t('toolWatermarkSub'),
+      tag: t('toolWatermarkTag'),
+      inputKind: 'pdf',
+      transformOperation: 'watermark'
+    },
+    {
+      id: 'pdf-render',
+      title: t('toolRenderTitle'),
+      subtitle: t('toolRenderSub'),
+      tag: t('toolRenderTag'),
+      inputKind: 'pdf'
+    },
+    {
+      id: 'images-to-pdf',
+      title: t('toolImagesToPdfTitle'),
+      subtitle: t('toolImagesToPdfSub'),
+      tag: t('toolImagesToPdfTag'),
+      inputKind: 'image',
+      transformOperation: 'images-to-pdf'
+    }
+  ]
+}
+
+export function getAvailableTools(): PdfToolDefinition[] {
+  return getPdfToolboxModes()
+}
+
+export function hasQpdfExtension(snapshot: ToolRuntimeCapabilitiesSnapshot | null | undefined): boolean {
+  return hasCapabilityExtension(snapshot, 'document.pdf.transform', 'qpdf')
+}
+
 export function toPdfDocItem(file: ImportedFile): RealPdfDocItem {
   const ext = file.extension.toLowerCase()
   return {
@@ -411,20 +292,17 @@ export function toPdfDocItem(file: ImportedFile): RealPdfDocItem {
     path: file.path,
     parentDir: file.parentDir,
     extension: ext,
-    docType: classifyDocType(ext),
+    docType: ext === '.pdf' ? 'pdf' : 'image',
     sizeBytes: file.sizeBytes
   }
 }
 
-interface SplitPath {
-  /** 含末尾分隔符的目录部分 */
+export function splitFilePath(fullPath: string): {
   dirWithSep: string
   dir: string
   stem: string
   ext: string
-}
-
-export function splitFilePath(fullPath: string): SplitPath | null {
+} | null {
   if (typeof fullPath !== 'string') return null
   const trimmed = fullPath.trim()
   const lastSep = Math.max(trimmed.lastIndexOf('\\'), trimmed.lastIndexOf('/'))
@@ -434,244 +312,411 @@ export function splitFilePath(fullPath: string): SplitPath | null {
   const dirWithSep = trimmed.slice(0, lastSep + 1)
   return {
     dirWithSep,
-    // 根目录（/ 或 C:\）保留分隔符，其余去掉末尾分隔符
     dir: lastSep === 0 || /^[A-Za-z]:[\\/]$/.test(dirWithSep) ? dirWithSep : trimmed.slice(0, lastSep),
     stem: dot > 0 ? name.slice(0, dot) : name,
     ext: dot > 0 ? name.slice(dot) : ''
   }
 }
 
-/** 同名文件已存在时最多尝试的序号 */
-export const MAX_OUTPUT_NAME_ATTEMPTS = 50
-
-export function buildOutputCandidate(inputPath: string, outputExt: string, index: number): string | null {
-  const parts = splitFilePath(inputPath)
-  if (!parts) return null
-  const suffix = index > 0 ? ` (${index})` : ''
-  return `${parts.dirWithSep}${parts.stem}${suffix}${outputExt}`
+export function parsePageRanges(raw: string): string[] | null {
+  const parts = String(raw || '')
+    .split(/[,，;\s]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0)
+  if (parts.length === 0) return null
+  for (const part of parts) {
+    if (!/^\d+(?:-\d+)?$/.test(part)) return null
+    const [a, b] = part.split('-').map(Number)
+    if (!Number.isInteger(a) || a <= 0) return null
+    if (b !== undefined && (!Number.isInteger(b) || b < a)) return null
+  }
+  return parts
 }
 
-/** 查询文件是否已存在；查询失败时如实返回错误，调用方不能当作“不存在” */
-export async function checkFileExists(
-  fullPath: string,
+export function parsePageOrder(raw: string): number[] | null {
+  const parts = String(raw || '')
+    .split(/[,，;\s]+/)
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0)
+  if (parts.length === 0) return null
+  const nums: number[] = []
+  for (const part of parts) {
+    if (!/^\d+$/.test(part)) return null
+    const n = Number(part)
+    if (!Number.isInteger(n) || n <= 0) return null
+    nums.push(n)
+  }
+  return nums
+}
+
+function makeOutputPath(baseFilePath: string, suffix: string, ext = '.pdf', now: Date = new Date()): string {
+  const parts = splitFilePath(baseFilePath)
+  const pad2 = (n: number) => String(n).padStart(2, '0')
+  const stamp = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}_${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`
+  if (!parts) return `${suffix}_${stamp}${ext}`
+  return `${parts.dirWithSep}${parts.stem}_${suffix}_${stamp}${ext}`
+}
+
+function makeRenderOutputDir(baseFilePath: string, now: Date = new Date()): string {
+  const parts = splitFilePath(baseFilePath)
+  const pad2 = (n: number) => String(n).padStart(2, '0')
+  const stamp = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}_${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`
+  if (!parts) return `pdf_pages_${stamp}`
+  return `${parts.dirWithSep}${parts.stem}_pages_${stamp}`
+}
+
+function validateSafePaths(paths: readonly string[]): boolean {
+  return paths.length > 0 && paths.every((p) => typeof p === 'string' && p.trim().length > 0 && !FORBIDDEN_TARGET_PATTERN.test(p))
+}
+
+/** 按需准备 PDF 文档引擎（优先准备 document.pdf.transform 以拉取 qpdf） */
+export async function ensurePdfEngine(
   hostOverride?: unknown
-): Promise<{ ok: true; exists: boolean } | { ok: false; error: string }> {
-  const res = await callHostTransport<unknown>('filesystem_file_exists', { path: fullPath }, hostOverride)
+): Promise<{ ok: boolean; provisioned: string[]; error?: string }> {
+  const primitives = ['document.pdf.inspect', 'document.pdf.transform', 'document.pdf.render'] as const
+  const provisioned: string[] = []
+  for (const primitiveId of primitives) {
+    const res = await ensureRuntimeCapability(primitiveId, hostOverride)
+    if (!res.ok) {
+      return { ok: false, provisioned, error: resolveErrorMessage(res, t('errEnsureFailed')) }
+    }
+    if (res.data?.status === 'unsupported') {
+      return { ok: false, provisioned, error: t('errUnsupportedEngine') }
+    }
+    if (res.data?.provisioned) provisioned.push(primitiveId)
+  }
+  return { ok: true, provisioned }
+}
+
+/** 取消正在执行的 PDF 变换或渲染任务 */
+export async function cancelActivePdfTask(
+  explicitTaskId?: string,
+  hostOverride?: unknown
+): Promise<{ ok: boolean; taskId: string; cancelled: boolean; error?: string }> {
+  const targetTaskId = String(explicitTaskId || activePdfTaskId || '').trim()
+  if (!targetTaskId) {
+    return { ok: false, taskId: '', cancelled: false, error: t('errNoTaskToCancel') }
+  }
+  const res = await cancelRuntimeTask(targetTaskId, hostOverride)
   if (!res.ok) {
-    return { ok: false, error: friendlyFileError(resolveErrorMessage(res, t('errCheckExistsFailed'))) }
+    return { ok: false, taskId: targetTaskId, cancelled: false, error: resolveErrorMessage(res, t('toastCancelFail')) }
   }
-  const data = res.data
-  if (typeof data === 'boolean') return { ok: true, exists: data }
-  const exists = data && typeof data === 'object' ? (data as { exists?: unknown }).exists : undefined
-  if (typeof exists === 'boolean') {
-    return { ok: true, exists }
-  }
-  return { ok: false, error: t('errMalformedExists') }
+  if (targetTaskId === activePdfTaskId) activePdfTaskId = ''
+  return { ok: true, taskId: targetTaskId, cancelled: Boolean(res.data?.cancelled ?? true) }
 }
 
-/**
- * 找一个不会覆盖已有文件的输出路径：先用「原名.扩展名」，已存在则依次尝试「原名 (1).扩展名」……
- * 任何一次查询失败都停止，宁可不导出也不冒覆盖的风险。
- */
-export async function resolveAvailableOutputPath(
-  inputPath: string,
-  outputExt: string,
+/** 检查 PDF 元数据并提取全文文本（tool_document_pdf_inspect） */
+export async function inspectPdfDocument(
+  filePath: string,
+  options: { password?: string; extractText?: boolean; maxTextPages?: number } = {},
   hostOverride?: unknown
-): Promise<{ ok: true; path: string } | { ok: false; error: string }> {
-  for (let i = 0; i < MAX_OUTPUT_NAME_ATTEMPTS; i++) {
-    const candidate = buildOutputCandidate(inputPath, outputExt, i)
-    if (!candidate) {
-      return { ok: false, error: t('errInvalidInputPath', { path: inputPath }) }
-    }
-    const exists = await checkFileExists(candidate, hostOverride)
-    if (!exists.ok) {
-      return {
-        ok: false,
-        error: t('errOutputCheckFailed', { path: candidate, error: exists.error })
-      }
-    }
-    if (!exists.exists) return { ok: true, path: candidate }
+): Promise<PdfInspectResult> {
+  if (!validateSafePaths([filePath])) {
+    return { ok: false, filePath, pageCount: 0, encrypted: false, sizeBytes: 0, fullText: '', error: t('errInvalidPath') }
   }
-  const parts = splitFilePath(inputPath)
+  const params: Record<string, unknown> = {
+    input: { path: filePath.trim() },
+    extractText: options.extractText !== false
+  }
+  if (options.password) params.password = options.password
+  if (typeof options.maxTextPages === 'number' && Number.isInteger(options.maxTextPages) && options.maxTextPages > 0) {
+    params.maxTextPages = options.maxTextPages
+  }
+
+  const res = await callHostTransport<unknown>('tool_document_pdf_inspect', params, hostOverride)
+  if (!res.ok) {
+    return {
+      ok: false,
+      filePath,
+      pageCount: 0,
+      encrypted: false,
+      sizeBytes: 0,
+      fullText: '',
+      error: friendlyFileError(resolveErrorMessage(res, t('errInspectFailed')))
+    }
+  }
+  const data = asRecord(res.data)
+  if (!data) {
+    return { ok: false, filePath, pageCount: 0, encrypted: false, sizeBytes: 0, fullText: '', error: t('errInspectFailed') }
+  }
+  const pages = Array.isArray(data.pages) ? data.pages.map(asRecord).filter((p): p is Record<string, unknown> => Boolean(p)) : []
+  const pageCount = Number(data.pageCount ?? pages.length)
+  const sizeBytes = Number(data.sizeBytes ?? 0)
+  const joinedText =
+    typeof data.fullText === 'string'
+      ? data.fullText
+      : pages.map((p) => (typeof p.text === 'string' ? p.text : '')).filter(Boolean).join('\n\n')
   return {
-    ok: false,
-    error: t('errOutputNameExhausted', { dir: parts?.dir ?? '', max: MAX_OUTPUT_NAME_ATTEMPTS, ext: outputExt })
+    ok: true,
+    filePath,
+    pageCount: Number.isFinite(pageCount) && pageCount >= 0 ? pageCount : 0,
+    encrypted: Boolean(data.encrypted),
+    sizeBytes: Number.isFinite(sizeBytes) && sizeBytes >= 0 ? sizeBytes : 0,
+    ...(typeof data.title === 'string' && data.title ? { title: data.title } : {}),
+    ...(typeof data.author === 'string' && data.author ? { author: data.author } : {}),
+    fullText: joinedText
   }
 }
 
-/** 控制字符占比超过该值时认为客户端返回的文字是乱码（字体编码无法解析） */
-export const GARBLED_CONTROL_RATIO = 0.2
-/** 控制字符与 Unicode 替换字符（解码失败的标志） */
-const GARBLED_CHAR_PATTERN = new RegExp(`[\\u0000-\\u001f\\u007f-\\u009f${String.fromCharCode(0xfffd)}]`, 'g')
-
-export function assessExtractedText(text: unknown): { chars: number; garbled: boolean } {
-  const s = typeof text === 'string' ? text : ''
-  const visible = s.replace(/[ \t\r\n]/g, '')
-  if (visible.length === 0) return { chars: 0, garbled: false }
-  const control = (visible.match(GARBLED_CHAR_PATTERN) || []).length
-  return { chars: visible.length, garbled: control / visible.length > GARBLED_CONTROL_RATIO }
-}
-
-export interface PdfTaskOutcome {
-  file: RealPdfDocItem
-  ok: boolean
-  outputPath?: string
-  /** 导出的可见字符数（客户端返回了文字时才有） */
-  chars?: number
-  error?: string
-}
-
-export interface PdfBatchResult {
-  toolId: string
-  toolTag: string
-  /** 整批被拒绝的原因（工具不可用等），此时没有处理任何文件 */
-  error?: string
-  succeeded: PdfTaskOutcome[]
-  failed: PdfTaskOutcome[]
-  /** 类型不符、未处理的文件 */
-  skipped: RealPdfDocItem[]
-}
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
-}
-
-async function runOneFile(
-  tool: CapabilityActionItem,
-  file: RealPdfDocItem,
+/** 渲染 PDF 页面为 PNG / JPEG 图片（tool_document_pdf_render） */
+export async function renderPdfToImages(
+  filePath: string,
+  options: { outputDir?: string; format?: PdfRenderFormat; dpi?: number; pages?: number[]; password?: string } = {},
   hostOverride?: unknown
-): Promise<PdfTaskOutcome> {
-  const target = await resolveAvailableOutputPath(file.path, tool.outputExt, hostOverride)
-  if (!target.ok) return { file, ok: false, error: target.error }
+): Promise<PdfRenderResult> {
+  if (!validateSafePaths([filePath])) {
+    return { ok: false, taskId: '', outputDir: '', files: [], pageCount: 0, error: t('errInvalidPath') }
+  }
+  const outputDir = options.outputDir?.trim() || makeRenderOutputDir(filePath)
+  if (FORBIDDEN_TARGET_PATTERN.test(outputDir)) {
+    return { ok: false, taskId: '', outputDir, files: [], pageCount: 0, error: t('forbiddenReason') }
+  }
+  const taskId = nextMessageId('pdf_render')
+  const params: Record<string, unknown> = {
+    taskId,
+    input: { path: filePath.trim() },
+    outputDir: { path: outputDir },
+    format: options.format === 'jpeg' ? 'jpeg' : 'png',
+    dpi: typeof options.dpi === 'number' && options.dpi >= 72 && options.dpi <= 600 ? Math.round(options.dpi) : 150
+  }
+  if (options.pages && options.pages.length > 0) params.pages = options.pages
+  if (options.password) params.password = options.password
 
-  let res: NativeInvocationResult
+  activePdfTaskId = taskId
   try {
-    res = await invokeNativeCapability(
-      tool.method,
-      { ...tool.params, inputPath: file.path, outputPath: target.path },
-      hostOverride
-    )
-  } catch (err) {
-    return { file, ok: false, error: friendlyFileError(err) }
-  }
-  if (!res.ok) {
-    return { file, ok: false, error: friendlyFileError(resolveErrorMessage(res, t('errPdfProcessNoReason'))) }
-  }
-
-  const data = (res.data && typeof res.data === 'object' ? res.data : {}) as Record<string, unknown>
-  const outputPath = typeof data.outputPath === 'string' ? data.outputPath.trim() : ''
-  if (!outputPath) {
-    return {
-      file,
-      ok: false,
-      error: t('errHostNoOutput')
-    }
-  }
-
-  if (tool.extractsText && typeof data.text === 'string') {
-    const quality = assessExtractedText(data.text)
-    if (quality.chars === 0) {
-      return { file, ok: false, outputPath, error: t('errNoReadableText', { path: outputPath }) }
-    }
-    if (quality.garbled) {
+    const res = await callHostTransport<unknown>('tool_document_pdf_render', params, hostOverride)
+    if (!res.ok) {
       return {
-        file,
         ok: false,
-        outputPath,
-        error: t('errGarbledText', { path: outputPath })
+        taskId,
+        outputDir,
+        files: [],
+        pageCount: 0,
+        error: friendlyFileError(resolveErrorMessage(res, t('errRenderFailed')))
       }
     }
-    return { file, ok: true, outputPath, chars: quality.chars }
-  }
-  return { file, ok: true, outputPath }
-}
-
-/**
- * 对一组文件依次执行工具（串行，前一个写完再处理下一个，序号判重才准确）。
- * 不可用的工具整批拒绝；类型不符的文件跳过并如实列出。
- */
-export async function runPdfTool(
-  toolId: string,
-  files: RealPdfDocItem[],
-  hostOverride?: unknown
-): Promise<PdfBatchResult> {
-  const tool = getPdfToolboxModes().find(item => item.id === toolId)
-  const result: PdfBatchResult = {
-    toolId,
-    toolTag: tool?.tag ?? toolId,
-    succeeded: [],
-    failed: [],
-    skipped: []
-  }
-  if (!tool) {
-    result.error = t('errUnknownTool', { toolId })
-    return result
-  }
-  if (!tool.supported) {
-    result.error = t('errToolUnavailable', { tag: tool.tag, reason: tool.unsupportedReason || t('errMissingHostComponent') })
-    return result
-  }
-
-  for (const file of Array.isArray(files) ? files : []) {
-    if (!file || file.docType !== tool.inputType) {
-      if (file) result.skipped.push(file)
-      continue
-    }
-    const outcome = await runOneFile(tool, file, hostOverride)
-    if (outcome.ok) result.succeeded.push(outcome)
-    else result.failed.push(outcome)
-  }
-  return result
-}
-
-export interface BatchSummary {
-  ok: boolean
-  title: string
-  message: string
-}
-
-/** 把批处理结果整理成一条提示：只要有失败就按失败提示，并给出第一条失败原因 */
-export function describeBatchResult(result: PdfBatchResult): BatchSummary {
-  if (result.error) {
-    return { ok: false, title: t('batchNotExecuted', { tag: result.toolTag }), message: result.error }
-  }
-  const okCount = result.succeeded.length
-  const failCount = result.failed.length
-  const skipNote = result.skipped.length > 0 ? t('batchSkippedNote', { count: result.skipped.length }) : ''
-  const firstFail = result.failed[0]
-  const failText = firstFail ? t('batchFailItem', { name: firstFail.file.name, error: resolveErrorMessage(firstFail, t('wordFail')) }) : ''
-
-  if (okCount === 0 && failCount === 0) {
-    return {
-      ok: false,
-      title: t('batchNoFilesTitle'),
-      message: result.skipped.length > 0 ? t('batchAllSkippedMsg', { count: result.skipped.length }) : t('batchSelectPdfFirst')
-    }
-  }
-  if (failCount === 0) {
-    const only = result.succeeded[0]
+    const data = asRecord(res.data)
+    const files = Array.isArray(data?.files) ? data.files.filter((f): f is string => typeof f === 'string') : []
+    const pageCount = Number(data?.pageCount ?? files.length)
     return {
       ok: true,
-      title: t('batchExportedTitle', { count: okCount }),
-      message: `${okCount === 1 && only?.outputPath ? only.outputPath : t('batchExportedDirMsg')}${skipNote}`
+      taskId: typeof data?.taskId === 'string' && data.taskId ? data.taskId : taskId,
+      outputDir,
+      files,
+      pageCount: Number.isFinite(pageCount) && pageCount >= 0 ? pageCount : files.length
     }
-  }
-  if (okCount === 0) {
-    return { ok: false, title: t('batchFailedTitle', { count: failCount }), message: `${failText}${skipNote}` }
-  }
-  return {
-    ok: false,
-    title: t('batchPartialTitle', { ok: okCount, fail: failCount }),
-    message: `${failText}${skipNote}`
+  } finally {
+    if (activePdfTaskId === taskId) activePdfTaskId = ''
   }
 }
 
-export async function openPdfFileLocation(fullPath: string, hostOverride?: unknown): Promise<boolean> {
-  if (!fullPath) return false
-  return showRealItemInFolder(fullPath, hostOverride)
+/** 执行 PDF 结构化变换（tool_document_pdf_transform） */
+export async function transformPdfDocuments(
+  operation: DocumentPdfTransformOperation,
+  inputPaths: readonly string[],
+  options: {
+    outputPath?: string
+    pageRanges?: string[]
+    pageOrder?: number[]
+    rotateDegrees?: PdfRotateDegrees
+    userPassword?: string
+    ownerPassword?: string
+    password?: string
+    watermarkText?: string
+    watermarkOpacity?: number
+  } = {},
+  hostOverride?: unknown
+): Promise<PdfTransformResult> {
+  if (!validateSafePaths(inputPaths)) {
+    return { ok: false, taskId: '', operation, outputPath: '', outputBytes: 0, pageCount: 0, outputFiles: [], error: t('errInvalidPath') }
+  }
+  const outputPath = options.outputPath?.trim() || makeOutputPath(inputPaths[0]!, operation)
+  if (FORBIDDEN_TARGET_PATTERN.test(outputPath)) {
+    return { ok: false, taskId: '', operation, outputPath, outputBytes: 0, pageCount: 0, outputFiles: [], error: t('forbiddenReason') }
+  }
+  const taskId = nextMessageId(`pdf_${operation}`)
+  const params: Record<string, unknown> = {
+    taskId,
+    operation,
+    inputs: inputPaths.map((p) => ({ path: p.trim() })),
+    output: { path: outputPath },
+    overwrite: false
+  }
+  if (options.pageRanges && options.pageRanges.length > 0) params.pageRanges = options.pageRanges
+  if (options.pageOrder && options.pageOrder.length > 0) params.pageOrder = options.pageOrder
+  if (options.rotateDegrees) params.rotateDegrees = options.rotateDegrees
+  if (options.userPassword) params.userPassword = options.userPassword
+  if (options.ownerPassword) params.ownerPassword = options.ownerPassword
+  if (options.password) params.password = options.password
+  if (options.watermarkText) params.watermarkText = options.watermarkText
+  if (typeof options.watermarkOpacity === 'number' && Number.isFinite(options.watermarkOpacity)) {
+    params.watermarkOpacity = Math.max(0.05, Math.min(1, options.watermarkOpacity))
+  }
+
+  activePdfTaskId = taskId
+  try {
+    const res = await callHostTransport<unknown>('tool_document_pdf_transform', params, hostOverride)
+    if (!res.ok) {
+      return {
+        ok: false,
+        taskId,
+        operation,
+        outputPath,
+        outputBytes: 0,
+        pageCount: 0,
+        outputFiles: [],
+        error: friendlyFileError(resolveErrorMessage(res, t('errTransformFailed')))
+      }
+    }
+    const data = asRecord(res.data)
+    const outputBytes = Number(data?.outputBytes ?? 0)
+    const pageCount = Number(data?.pageCount ?? 0)
+    const outputFiles = Array.isArray(data?.outputFiles)
+      ? data.outputFiles.filter((f): f is string => typeof f === 'string')
+      : [outputPath]
+    return {
+      ok: true,
+      taskId: typeof data?.taskId === 'string' && data.taskId ? data.taskId : taskId,
+      operation,
+      outputPath,
+      outputBytes: Number.isFinite(outputBytes) && outputBytes >= 0 ? outputBytes : 0,
+      pageCount: Number.isFinite(pageCount) && pageCount >= 0 ? pageCount : 0,
+      outputFiles
+    }
+  } finally {
+    if (activePdfTaskId === taskId) activePdfTaskId = ''
+  }
+}
+
+/** 统一运行任意纯 PDF 工具箱动作，包含输入校验与 qpdf 按需检查 */
+export async function runPdfTool(
+  toolId: PdfOperationId,
+  files: readonly RealPdfDocItem[],
+  options: PdfRunOptions = {},
+  hostOverride?: unknown
+): Promise<PdfRunResult> {
+  const tool = getPdfToolboxModes().find((m) => m.id === toolId)
+  if (!tool) {
+    return { ok: false, toolId, message: t('toastNoToolAvailable'), error: 'UNKNOWN_PDF_TOOL' }
+  }
+
+  const matched = files.filter((f) => f.docType === tool.inputKind)
+  if (tool.inputKind === 'image' && matched.length === 0) {
+    return { ok: false, toolId, message: t('errNeedAtLeastOneImage'), error: 'NO_IMAGE_SELECTED' }
+  }
+  if (tool.inputKind === 'pdf' && matched.length === 0) {
+    return { ok: false, toolId, message: t('errNeedAtLeastOnePdf'), error: 'NO_PDF_SELECTED' }
+  }
+  if (tool.requiresMultiPdf && matched.length < 2) {
+    return { ok: false, toolId, message: t('errNeedAtLeastTwoPdf'), error: 'NEED_AT_LEAST_TWO_PDF' }
+  }
+
+  if (tool.requiresQpdf && options.capabilities) {
+    const transformCap = findCapability(options.capabilities, 'document.pdf.transform')
+    if (transformCap && transformCap.status === 'needs_provisioning' && !hasQpdfExtension(options.capabilities)) {
+      return { ok: false, toolId, message: t('errQpdfRequired'), error: 'QPDF_PROVISIONING_REQUIRED' }
+    }
+  }
+
+  if (toolId === 'pdf-inspect') {
+    const res = await inspectPdfDocument(matched[0]!.path, { password: options.password, extractText: true }, hostOverride)
+    if (!res.ok) return { ok: false, toolId, message: resolveErrorMessage(res, t('errInspectFailed')), error: res.error }
+    return {
+      ok: true,
+      toolId,
+      pageCount: res.pageCount,
+      outputBytes: res.sizeBytes,
+      extractedText: res.fullText,
+      encrypted: res.encrypted,
+      message: t('inspectResultMsg', {
+        pages: res.pageCount,
+        enc: res.encrypted ? t('encryptedYes') : t('encryptedNo'),
+        chars: res.fullText.length
+      })
+    }
+  }
+
+  if (toolId === 'pdf-render') {
+    const pages = options.renderPagesText?.trim() ? parsePageOrder(options.renderPagesText) : undefined
+    if (options.renderPagesText?.trim() && !pages) {
+      return { ok: false, toolId, message: t('errInvalidPageOrder'), error: 'INVALID_PAGE_ORDER' }
+    }
+    const res = await renderPdfToImages(
+      matched[0]!.path,
+      {
+        format: options.renderFormat ?? 'png',
+        dpi: options.renderDpi ?? 150,
+        ...(pages ? { pages } : {}),
+        ...(options.password ? { password: options.password } : {})
+      },
+      hostOverride
+    )
+    if (!res.ok) return { ok: false, toolId, taskId: res.taskId, message: resolveErrorMessage(res, t('errRenderFailed')), error: res.error }
+    return {
+      ok: true,
+      toolId,
+      taskId: res.taskId,
+      outputPath: res.outputDir,
+      outputFiles: res.files,
+      pageCount: res.pageCount,
+      message: t('renderResultMsg', { pages: res.pageCount, count: res.files.length })
+    }
+  }
+
+  const operation = tool.transformOperation!
+  const transformOpts: Parameters<typeof transformPdfDocuments>[2] = {}
+  const targetInputs = operation === 'merge' || operation === 'images-to-pdf'
+    ? matched.map((f) => f.path)
+    : [matched[0]!.path]
+
+  if (operation === 'split') {
+    const ranges = parsePageRanges(options.pageRangesText || '')
+    if (!ranges) return { ok: false, toolId, message: t('errInvalidPageRanges'), error: 'INVALID_PAGE_RANGES' }
+    transformOpts.pageRanges = ranges
+  } else if (operation === 'reorder') {
+    const order = parsePageOrder(options.pageOrderText || '')
+    if (!order) return { ok: false, toolId, message: t('errInvalidPageOrder'), error: 'INVALID_PAGE_ORDER' }
+    transformOpts.pageOrder = order
+  } else if (operation === 'rotate') {
+    transformOpts.rotateDegrees = options.rotateDegrees === 180 || options.rotateDegrees === 270 ? options.rotateDegrees : 90
+  } else if (operation === 'encrypt') {
+    const pwd = String(options.password || '').trim()
+    if (!pwd) return { ok: false, toolId, message: t('errPasswordRequired'), error: 'PASSWORD_REQUIRED' }
+    transformOpts.userPassword = pwd
+    if (options.ownerPassword?.trim()) transformOpts.ownerPassword = options.ownerPassword.trim()
+  } else if (operation === 'decrypt') {
+    const pwd = String(options.password || '').trim()
+    if (!pwd) return { ok: false, toolId, message: t('errPasswordRequired'), error: 'PASSWORD_REQUIRED' }
+    transformOpts.password = pwd
+  } else if (operation === 'watermark') {
+    const wm = String(options.watermarkText || '').trim()
+    if (!wm) return { ok: false, toolId, message: t('errWatermarkRequired'), error: 'WATERMARK_REQUIRED' }
+    transformOpts.watermarkText = wm
+    transformOpts.watermarkOpacity = options.watermarkOpacity ?? 0.3
+  }
+
+  const res = await transformPdfDocuments(operation, targetInputs, transformOpts, hostOverride)
+  if (!res.ok) return { ok: false, toolId, taskId: res.taskId, message: resolveErrorMessage(res, t('errTransformFailed')), error: res.error }
+  return {
+    ok: true,
+    toolId,
+    taskId: res.taskId,
+    outputPath: res.outputPath,
+    outputFiles: res.outputFiles,
+    outputBytes: res.outputBytes,
+    pageCount: res.pageCount,
+    message: t('transformResultMsg', {
+      pages: res.pageCount,
+      size: formatBytes(res.outputBytes),
+      path: res.outputPath
+    })
+  }
 }
 
 export async function openPdfDocument(fullPath: string, hostOverride?: unknown): Promise<boolean> {
-  if (!fullPath) return false
   return openRealPath(fullPath, hostOverride)
+}
+
+export async function openPdfFileLocation(fullPath: string, hostOverride?: unknown): Promise<boolean> {
+  return showRealItemInFolder(fullPath, hostOverride)
 }

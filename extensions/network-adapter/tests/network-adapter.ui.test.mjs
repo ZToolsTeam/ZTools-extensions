@@ -4,23 +4,24 @@ import { Toast } from '@ztools/declarative-ui'
 import { createHost, mount, tick } from '../../shared/test-harness.mjs'
 import NetworkAdapterCommand from '../dist/index.js'
 
-const wrap = (record) => ({ ...record, data: { ...record } })
-
-/** 模拟客户端内置网卡服务（dllplugin_call），可在测试中途切换返回结果 */
+/** 模拟客户端专用 network_adapter IPC，可在测试中途切换返回结果 */
 function installNetworkService(host, state) {
-  host.ipc.dllplugin_call = async ({ func, params }) => {
-    const fn = String(func).toLowerCase()
-    if (fn === 'flushdns') return wrap(state.flush ?? { ok: true, success: true, output: '' })
-    if (fn === 'setdns' || fn === 'applypreset') {
-      const res = state.setDns ? state.setDns(params) : { ok: true, success: true, output: '' }
-      return wrap(res)
+  host.ipc.network_adapter = async (params) => {
+    if (params.action === 'flushDns') return state.flush ?? { success: true, flushed: true }
+    if (params.action === 'setDns') {
+      return state.setDns
+        ? state.setDns(params)
+        : { success: true, adapterName: params.adapterName, isDhcp: !params.primaryDns, dnsServers: params.primaryDns ? [params.primaryDns] : [] }
     }
-    if (state.listError) return wrap({ ok: false, success: false, errorCode: 'ADAPTER_LIST_FAILED', error: state.listError })
-    return wrap({ ok: true, success: true, adapters: state.adapters })
+    if (params.action === 'listAdapters') {
+      if (state.listError) return { success: false, errorCode: 'ADAPTER_LIST_FAILED', error: state.listError }
+      return { success: true, adapters: state.adapters }
+    }
+    throw new Error(`未预期的 network_adapter action: ${params.action}`)
   }
 }
 
-const funcCalls = (host) => host.ipcCalls.filter(([m]) => m === 'dllplugin_call').map(([, p]) => p.func)
+const actionCalls = (host) => host.ipcCalls.filter(([m]) => m === 'network_adapter').map(([, p]) => p.action)
 
 const ETHERNET = {
   id: 'Ethernet 2',
@@ -114,32 +115,33 @@ test('network-adapter UI: 修改 DNS 成功后重新读取实际配置；失败�
   assert.equal(host.lastToast().title, '已复制 MAC 地址')
 
   // 失败：客户端拒绝（未以管理员身份运行）
-  state.setDns = () => ({ ok: false, success: false, output: '', error: '请求的操作需要提升（以管理员身份运行）。' })
+  state.setDns = () => ({ success: false, errorCode: 'ADMIN_PRIVILEGE_REQUIRED', error: 'ADMIN_PRIVILEGE_REQUIRED: 请求的操作需要提升（以管理员身份运行）。' })
   host.ipcCalls.length = 0
   await view.run(view.item('Ethernet 2'), presetTitle)
   assert.equal(host.lastToast().style, Toast.Style.Failure)
   assert.match(host.lastToast().message, /需要提升/)
-  assert.deepEqual(funcCalls(host), ['setDns'], '失败后不重新读取，也不在本地改写 DNS')
+  assert.deepEqual(actionCalls(host), ['setDns'], '失败后不重新读取，也不在本地改写 DNS')
+  assert.ok(!host.ipcCalls.some(([m]) => m === 'dllplugin_call'))
   assert.match(view.item('Ethernet 2').props.subtitle, /DNS: 192\.168\.50\.1/)
 
   // 成功：系统里的 DNS 变了，插件重新读取后显示实际值
   state.setDns = (params) => {
     state.adapters = [{ ...ETHERNET, dnsServers: [params.primaryDns] }]
-    return { ok: true, success: true, output: '' }
+    return { success: true, adapterName: params.adapterName, dnsServers: [params.primaryDns], isDhcp: false }
   }
   host.ipcCalls.length = 0
   await view.run(view.item('Ethernet 2'), presetTitle)
   await tick()
   assert.equal(host.toasts.find((t) => t.title === '网卡 DNS 已修改')?.style, Toast.Style.Success)
-  assert.deepEqual(funcCalls(host), ['setDns', 'getAdapters'])
+  assert.deepEqual(actionCalls(host), ['setDns', 'listAdapters'])
   assert.match(view.item('Ethernet 2').props.subtitle, /DNS: 223\.5\.5\.5/)
 
   // 恢复自动获取：传空首选 DNS
   host.ipcCalls.length = 0
-  state.setDns = () => ({ ok: true, success: true, output: '' })
+  state.setDns = () => ({ success: true, adapterName: 'Ethernet 2', dnsServers: [], isDhcp: true })
   await view.run(view.item('Ethernet 2'), '恢复自动获取 DNS（需管理员权限）')
-  const setDnsCall = host.ipcCalls.find(([m, p]) => m === 'dllplugin_call' && p.func === 'setDns')
-  assert.equal(setDnsCall[1].params.primaryDns, '')
+  const setDnsCall = host.ipcCalls.find(([m, p]) => m === 'network_adapter' && p.action === 'setDns')
+  assert.equal(setDnsCall[1].primaryDns, '')
   view.unmount()
 })
 
@@ -147,7 +149,7 @@ test('network-adapter UI: 刷新 DNS 缓存失败时提示失败', async () => {
   const host = createHost()
   installNetworkService(host, {
     adapters: [ETHERNET],
-    flush: { ok: false, success: false, output: '无法刷新 DNS 解析缓存: 执行期间，函数出了问题。' }
+    flush: { success: false, error: '无法刷新 DNS 解析缓存: 执行期间，函数出了问题。' }
   })
   const view = await mount(NetworkAdapterCommand, host)
   view.tree().props.filterBar.actions.find((a) => a.id === 'flush-dns').onAction()

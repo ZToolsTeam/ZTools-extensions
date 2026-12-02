@@ -1,7 +1,8 @@
 {
   "id": "everything-file-search",
   "name": "文件秒搜",
-  "version": "2.0.18",
+  "version": "2.0.19",
+  "minAppVersion": "1.1.8.0",
   "description": "按文件名或扩展名搜索本机文件和文件夹，可打开、定位、预览、复制路径或移入回收站",
   "author": "ZTools Team",
   "category": [
@@ -17,7 +18,12 @@
     "everything",
     "mft",
     "usn",
-    "全盘搜索"
+    "全盘搜索",
+    "搜文件",
+    "搜索文件",
+    "本地搜索",
+    "文件查找",
+    "快速找文件"
   ],
   "permissions": [
     "clipboard",
@@ -50,7 +56,13 @@
         "find files",
         "mft",
         "usn",
-        "search"
+        "search",
+        "find file",
+        "instant search",
+        "local search",
+        "locate file",
+        "spotlight",
+        "search files"
       ],
       "screenshots": [
         {

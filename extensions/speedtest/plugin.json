@@ -1,8 +1,8 @@
 {
   "id": "speedtest",
   "name": "网络测速",
-  "version": "1.1.9",
-  "description": "测量上下行吞吐量，检测默认网关与国内、国际节点连接；Mac 使用系统网络测速工具",
+  "version": "1.1.10",
+  "description": "测量上下行真实吞吐量，检测默认网关与国内、国际节点连接；macOS 使用系统 networkQuality，Windows 使用多流并发 HTTPS 真实测速",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -46,6 +46,12 @@
   ],
   "targets": [
     {
+      "id": "windows-electron-any",
+      "platform": "windows",
+      "runtime": "electron",
+      "arch": "any"
+    },
+    {
       "id": "macos-electron-any",
       "platform": "macos",
       "runtime": "electron",
@@ -57,14 +63,19 @@
   "i18n": {
     "en-US": {
       "name": "Network Speed Test",
-      "description": "Measure upload and download throughput and check connectivity to default gateway, domestic, and global hosts (uses Apple networkQuality on macOS).",
+      "description": "Measure real upload/download throughput and check connectivity to default gateway, domestic, and global hosts (Apple networkQuality on macOS, multi-stream HTTPS on Windows).",
       "keywords": [
         "speedtest",
         "bandwidth",
         "ping",
         "latency",
         "network",
-        "throughput"
+        "throughput",
+        "speed test",
+        "internet speed",
+        "bandwidth test",
+        "download speed",
+        "upload speed"
       ],
       "features": {
         "speedtest-full": {
@@ -100,5 +111,15 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "网速测试",
+    "网络测速",
+    "测网速",
+    "宽带测速",
+    "下载速度",
+    "延迟测试",
+    "ping测速",
+    "speedtest"
   ]
 }

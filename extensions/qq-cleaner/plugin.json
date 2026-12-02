@@ -2,7 +2,7 @@
   "id": "qq-cleaner",
   "name": "QQ 清理",
   "description": "扫描电脑端 QQ、TIM 的日志、缓存、聊天图片与视频、接收文件等，把勾选的文件移入回收站，聊天记录数据库不会被清理",
-  "version": "2.0.12",
+  "version": "2.0.13",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -37,7 +37,13 @@
         "cleaner",
         "cache",
         "cleanup",
-        "recycle bin"
+        "recycle bin",
+        "qq cleaner",
+        "clean qq",
+        "tim cleaner",
+        "qq cache",
+        "free qq space",
+        "qq storage"
       ],
       "screenshots": [
         {
@@ -53,5 +59,15 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "qq清理",
+    "清理qq",
+    "qq缓存",
+    "qq占空间",
+    "tim清理",
+    "清qq垃圾",
+    "qq图片清理",
+    "qq文件清理"
   ]
 }

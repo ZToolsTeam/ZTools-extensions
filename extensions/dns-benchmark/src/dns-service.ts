@@ -67,33 +67,45 @@ export function isSafeAdapterName(name: string): boolean {
   return !/[;&|`$<>\\"\r\n\0]/.test(trimmed)
 }
 
+let dnsOpSeq = 0
+function nextDnsOperationId(): string {
+  dnsOpSeq = (dnsOpSeq + 1) % 1_000_000
+  return `dns_${Date.now()}_${dnsOpSeq}`
+}
+
+/** 缓存最近一次 list 返回的网卡静态 DNS，用于乐观并发校验（expectedServers） */
+const cachedServiceServers = new Map<string, string[]>()
+
 export async function getActiveNetworkAdapters(
   hostOverride?: unknown
 ): Promise<ActiveNetworkAdapter[]> {
   const res = await callHostTransport<Record<string, unknown>>(
-    'dllplugin_call',
+    'dns_benchmark',
     {
-      plugin: 'DnsBenchmarkPlugin',
-      func: 'getActiveAdapters',
-      params: {}
+      action: 'list',
+      operationId: nextDnsOperationId()
     },
     hostOverride
   )
-  if (!res.ok || !res.data || res.data.ok === false || !Array.isArray(res.data.adapters)) {
+  if (!res.ok || !res.data || res.data.success === false || !Array.isArray(res.data.services)) {
     throw new Error(resolveErrorMessage(res.data?.error ? res.data : res, t('errAdapterQuery')))
   }
-  return (res.data.adapters as Array<Record<string, unknown>>)
-    .map((a) => {
-      const currentDns = Array.isArray(a.currentDns) ? a.currentDns.map(String) : []
+  cachedServiceServers.clear()
+  return (res.data.services as Array<Record<string, unknown>>)
+    .map((s) => {
+      const name = String(s.name ?? '').trim()
+      const servers = Array.isArray(s.servers) ? s.servers.map(String).filter(Boolean) : []
+      const addresses = Array.isArray(s.addresses) ? s.addresses.map(String).filter(Boolean) : []
+      if (name) cachedServiceServers.set(name, [...servers])
       return {
-        name: String(a.name ?? ''),
-        description: String(a.description ?? a.name ?? ''),
-        ipv4: String(a.ipv4 ?? ''),
-        isDhcp: Boolean(a.isDhcp ?? currentDns.length === 0),
-        currentDns
+        name,
+        description: String(s.device ?? name),
+        ipv4: addresses[0] ?? '',
+        isDhcp: servers.length === 0,
+        currentDns: servers
       }
     })
-    .filter((a) => a.name)
+    .filter((a) => Boolean(a.name))
 }
 
 export function sortAndMarkDnsItems(
@@ -121,7 +133,7 @@ export function sortAndMarkDnsItems(
     const noResult = matched === undefined
     const timeout = matched?.timeout === true
     const rawAvg = Number(matched?.avgMs)
-    const avgMs = Number.isFinite(rawAvg) && rawAvg > 0 ? Math.round(rawAvg) : 0
+    const avgMs = Number.isFinite(rawAvg) && rawAvg >= 0 ? Math.round(rawAvg) : 0
     const isCurrentActive =
       activeSet.has(preset.primary) || (Boolean(preset.secondary) && activeSet.has(preset.secondary))
 
@@ -151,36 +163,65 @@ export async function runDnsBenchmark(
   hostOverride?: unknown,
   presets: readonly DnsProviderPreset[] = getPublicDnsPresets()
 ): Promise<{ items: DnsBenchmarkItem[]; fastestDns: DnsBenchmarkItem | null; allTimeout: boolean }> {
-  const res = await callHostTransport<Record<string, unknown>>(
-    'dllplugin_call',
-    {
-      plugin: 'DnsBenchmarkPlugin',
-      func: 'benchmarkDns',
-      params: {
-        servers: presets.map((p) => ({
-          id: p.id,
-          primary: p.primary,
-          secondary: p.secondary
-        }))
+  const uniqueServers: string[] = []
+  const seen = new Set<string>()
+  for (const p of presets) {
+    for (const addr of [p.primary, p.secondary]) {
+      const ip = String(addr ?? '').trim()
+      if (ip && isValidIpv4Address(ip) && !seen.has(ip)) {
+        seen.add(ip)
+        uniqueServers.push(ip)
       }
+    }
+  }
+
+  const res = await callHostTransport<Record<string, unknown>>(
+    'dns_benchmark',
+    {
+      action: 'benchmark',
+      operationId: nextDnsOperationId(),
+      servers: uniqueServers.slice(0, 40)
     },
     hostOverride
   )
 
   // 测速接口失败要如实报错，不能显示成“所有节点超时”
-  if (!res.ok || !res.data || res.data.ok === false || !Array.isArray(res.data.results)) {
+  if (!res.ok || !res.data || res.data.success === false || !Array.isArray(res.data.results)) {
     throw new Error(resolveErrorMessage(res.data?.error ? res.data : res, t('errBenchmarkFailed')))
   }
-  const rawResults = res.data.results as Array<{
-    id?: string
-    primary?: string
-    avgMs?: number
-    primaryMs?: number | null
-    secondaryMs?: number | null
-    timeout?: boolean
-  }>
 
-  const sorted = sortAndMarkDnsItems(presets, rawResults, activeDnsList)
+  const probeByServer = new Map<string, number | null>()
+  for (const entry of res.data.results as Array<Record<string, unknown>>) {
+    const server = typeof entry?.server === 'string' ? entry.server.trim() : ''
+    if (!server) continue
+    const ms = entry.milliseconds
+    probeByServer.set(server, typeof ms === 'number' && Number.isFinite(ms) && ms >= 0 ? Math.round(ms) : null)
+  }
+
+  const aggregated = presets
+    .map((p) => {
+      const hasPrimary = probeByServer.has(p.primary)
+      const hasSecondary = Boolean(p.secondary) && probeByServer.has(p.secondary)
+      if (!hasPrimary && !hasSecondary) return null
+      const primaryMs = hasPrimary ? (probeByServer.get(p.primary) ?? null) : null
+      const secondaryMs = hasSecondary ? (probeByServer.get(p.secondary) ?? null) : null
+      const anyOk = primaryMs !== null || secondaryMs !== null
+      const avgMs =
+        primaryMs !== null && secondaryMs !== null
+          ? Math.round((primaryMs + secondaryMs) / 2)
+          : (primaryMs ?? secondaryMs ?? 0)
+      return {
+        id: p.id,
+        primary: p.primary,
+        avgMs,
+        primaryMs,
+        secondaryMs,
+        timeout: !anyOk
+      }
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null)
+
+  const sorted = sortAndMarkDnsItems(presets, aggregated, activeDnsList)
   const fastestDns = sorted.find((item) => !item.timeout && !item.noResult) ?? null
   const allTimeout = sorted.length > 0 && sorted.every((item) => item.timeout)
   return {
@@ -194,7 +235,8 @@ export async function applyAdapterDns(
   adapterName: string,
   primary: string,
   secondary = '',
-  hostOverride?: unknown
+  hostOverride?: unknown,
+  expectedServers?: readonly string[]
 ): Promise<DnsActionResponse> {
   if (!isSafeAdapterName(adapterName)) {
     return {
@@ -203,7 +245,9 @@ export async function applyAdapterDns(
       error: t('errInvalidAdapter')
     }
   }
-  if (!isValidIpv4Address(primary) || (secondary && !isValidIpv4Address(secondary))) {
+  const cleanPrimary = primary.trim()
+  const cleanSecondary = secondary.trim()
+  if (!isValidIpv4Address(cleanPrimary) || (cleanSecondary && !isValidIpv4Address(cleanSecondary))) {
     return {
       ok: false,
       errorCode: 'INVALID_DNS_IP',
@@ -211,47 +255,51 @@ export async function applyAdapterDns(
     }
   }
 
+  const serviceName = adapterName.trim()
+  const targetServers = cleanSecondary && cleanSecondary !== cleanPrimary ? [cleanPrimary, cleanSecondary] : [cleanPrimary]
+  const expected = expectedServers ? [...expectedServers] : [...(cachedServiceServers.get(serviceName) ?? [])]
+
   const res = await callHostTransport<Record<string, unknown>>(
-    'dllplugin_call',
+    'dns_benchmark',
     {
-      plugin: 'DnsBenchmarkPlugin',
-      func: 'applyDns',
-      params: {
-        adapterName: adapterName.trim(),
-        primary: primary.trim(),
-        secondary: secondary.trim(),
-        executeSystemModify: hostOverride === undefined
-      }
+      action: 'apply',
+      operationId: nextDnsOperationId(),
+      service: serviceName,
+      expectedServers: expected,
+      servers: targetServers
     },
     hostOverride
   )
 
-  if (!res.ok || (res.data && res.data.ok === false)) {
+  if (!res.ok || !res.data || res.data.success === false) {
     const rawErrText = String(res.data?.error ?? res.error ?? '')
-    const codeMatch = rawErrText.match(/^([A-Z0-9_]+):/)
+    const codeMatch = rawErrText.match(/\b(SECONDARY_DNS_FAILED|ADMIN_PRIVILEGE_REQUIRED|TIMEOUT|NETSH_FAILED|INVALID_ADAPTER_NAME|INVALID_DNS_IP)\b|^([A-Z0-9_]+):/)
     return {
       ok: false,
-      errorCode: String(res.data?.errorCode ?? codeMatch?.[1] ?? 'APPLY_DNS_FAILED'),
+      errorCode: String(res.data?.errorCode ?? codeMatch?.[1] ?? codeMatch?.[2] ?? res.errorCode ?? 'APPLY_DNS_FAILED'),
       error: resolveErrorMessage(res.data?.error ? res.data : res, t('errApplyDns'))
     }
   }
 
-  // 以宿主重新读出的系统实际 DNS 为准；读不到时不假定已生效
-  const currentDns = Array.isArray(res.data?.currentDns) ? (res.data.currentDns as unknown[]).map(String) : undefined
-  const flushError = typeof res.data?.flushError === 'string' ? res.data.flushError : undefined
+  const svc = res.data.service && typeof res.data.service === 'object' ? (res.data.service as Record<string, unknown>) : null
+  const currentDns = Array.isArray(svc?.servers) ? (svc.servers as unknown[]).map(String) : undefined
+  if (currentDns) cachedServiceServers.set(serviceName, [...currentDns])
+
+  const flushRes = await flushSystemDnsCache(hostOverride)
   return {
     ok: true,
-    adapterName: adapterName.trim(),
+    adapterName: serviceName,
     ...(currentDns ? { currentDns } : {}),
-    isDhcp: res.data?.isDhcp === true,
-    flushed: res.data?.flushed === true,
-    ...(flushError ? { flushError } : {})
+    isDhcp: currentDns ? currentDns.length === 0 : false,
+    flushed: flushRes.ok,
+    ...(!flushRes.ok && flushRes.error ? { flushError: flushRes.error } : {})
   }
 }
 
 export async function resetAdapterToDhcp(
   adapterName: string,
-  hostOverride?: unknown
+  hostOverride?: unknown,
+  expectedServers?: readonly string[]
 ): Promise<DnsActionResponse> {
   if (!isSafeAdapterName(adapterName)) {
     return {
@@ -261,55 +309,58 @@ export async function resetAdapterToDhcp(
     }
   }
 
+  const serviceName = adapterName.trim()
+  const expected = expectedServers ? [...expectedServers] : [...(cachedServiceServers.get(serviceName) ?? [])]
+
   const res = await callHostTransport<Record<string, unknown>>(
-    'dllplugin_call',
+    'dns_benchmark',
     {
-      plugin: 'DnsBenchmarkPlugin',
-      func: 'resetDhcp',
-      params: {
-        adapterName: adapterName.trim(),
-        executeSystemModify: hostOverride === undefined
-      }
+      action: 'reset',
+      operationId: nextDnsOperationId(),
+      service: serviceName,
+      expectedServers: expected
     },
     hostOverride
   )
 
-  if (!res.ok || (res.data && res.data.ok === false)) {
+  if (!res.ok || !res.data || res.data.success === false) {
     const rawErrText = String(res.data?.error ?? res.error ?? '')
-    const codeMatch = rawErrText.match(/^([A-Z0-9_]+):/)
+    const codeMatch = rawErrText.match(/\b(ADMIN_PRIVILEGE_REQUIRED|TIMEOUT|NETSH_FAILED|INVALID_ADAPTER_NAME)\b|^([A-Z0-9_]+):/)
     return {
       ok: false,
-      errorCode: String(res.data?.errorCode ?? codeMatch?.[1] ?? 'RESET_DHCP_FAILED'),
+      errorCode: String(res.data?.errorCode ?? codeMatch?.[1] ?? codeMatch?.[2] ?? res.errorCode ?? 'RESET_DHCP_FAILED'),
       error: resolveErrorMessage(res.data?.error ? res.data : res, t('errResetDhcp'))
     }
   }
 
-  const currentDns = Array.isArray(res.data?.currentDns) ? (res.data.currentDns as unknown[]).map(String) : undefined
-  const flushError = typeof res.data?.flushError === 'string' ? res.data.flushError : undefined
+  const svc = res.data.service && typeof res.data.service === 'object' ? (res.data.service as Record<string, unknown>) : null
+  const currentDns = Array.isArray(svc?.servers) ? (svc.servers as unknown[]).map(String) : []
+  cachedServiceServers.set(serviceName, [...currentDns])
+
+  const flushRes = await flushSystemDnsCache(hostOverride)
   return {
     ok: true,
-    adapterName: adapterName.trim(),
-    ...(currentDns ? { currentDns } : {}),
-    isDhcp: res.data?.isDhcp !== false,
-    flushed: res.data?.flushed === true,
-    ...(flushError ? { flushError } : {})
+    adapterName: serviceName,
+    currentDns,
+    isDhcp: currentDns.length === 0,
+    flushed: flushRes.ok,
+    ...(!flushRes.ok && flushRes.error ? { flushError: flushRes.error } : {})
   }
 }
 
 export async function flushSystemDnsCache(hostOverride?: unknown): Promise<DnsActionResponse> {
   const res = await callHostTransport<Record<string, unknown>>(
-    'dllplugin_call',
+    'dns_benchmark',
     {
-      plugin: 'DnsBenchmarkPlugin',
-      func: 'flushCache',
-      params: {}
+      action: 'flush',
+      operationId: nextDnsOperationId()
     },
     hostOverride
   )
-  if (!res.ok || (res.data && res.data.ok === false)) {
+  if (!res.ok || !res.data || res.data.success === false) {
     return {
       ok: false,
-      errorCode: 'FLUSH_DNS_FAILED',
+      errorCode: String(res.data?.errorCode ?? res.errorCode ?? 'FLUSH_DNS_FAILED'),
       error: resolveErrorMessage(res.data?.error ? res.data : res, t('errFlushCache'))
     }
   }

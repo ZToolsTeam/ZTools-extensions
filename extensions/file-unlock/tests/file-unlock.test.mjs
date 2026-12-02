@@ -201,7 +201,7 @@ test('Ctrl+V 粘贴文件或文件夹与 Windows 手动选择文件/文件夹检
   assert.equal(calls('inspect')[0][1].targetPath, '/fixture/文档.txt')
   assert.ok(view.item('process:55'))
 
-  // Windows 平台下支持粘贴文件检测，且提供手动「选择文件检测」「选择文件夹检测」Action
+  // Windows 平台下支持粘贴文件检测，且提供手动「选择文件检测」「选择文件夹检测」Action，统一走 file_unlock 专用 IPC
   host.reset()
   host.ipc.system_get_platform = async () => ({ success: true, platform: 'windows' })
   host.ipc.window_show_open_dialog = async (params) => ({
@@ -209,18 +209,22 @@ test('Ctrl+V 粘贴文件或文件夹与 Windows 手动选择文件/文件夹检
     filePath: params.properties?.includes('openDirectory') ? 'D:\\Locked\\FolderA' : 'D:\\Locked\\report.docx'
   })
   const winInspectCalls = []
-  host.ipc.dllplugin_call = async ({ func, params }) => {
-    if (func === 'listRemovableDrives') return { ok: true, drives: [] }
-    if (func === 'inspectLocks') {
-      winInspectCalls.push(params.targetPath)
+  host.ipc.file_unlock = async (p) => {
+    if (p.action === 'drives') return { success: true, drives: [] }
+    if (p.action === 'close' || p.action === 'cancel') return { success: true, cancelRequested: true }
+    if (p.action === 'inspect') {
+      winInspectCalls.push(p.targetPath)
       return {
-        ok: true,
-        targetPath: params.targetPath,
-        isDirectory: params.targetPath.endsWith('FolderA'),
-        processes: [{ id: 'win-p1', pid: 4321, name: 'WINWORD.EXE', executablePath: 'C:\\Program Files\\WINWORD.EXE', lockedPath: params.targetPath }]
+        success: true,
+        sessionId,
+        targetPath: p.targetPath,
+        isDirectory: p.targetPath.endsWith('FolderA'),
+        notice: 'Windows Restart Manager',
+        mutationBlockedReason: '',
+        processes: [{ id: 'win-p1', pid: 4321, name: 'WINWORD.EXE', executablePath: 'C:\\Program Files\\WINWORD.EXE', userId: 0, paths: [p.targetPath], protected: false, reason: '' }]
       }
     }
-    return { ok: true }
+    return { success: true }
   }
 
   const winView = await open(commands['file-unlock'])
@@ -238,10 +242,11 @@ test('Ctrl+V 粘贴文件或文件夹与 Windows 手动选择文件/文件夹检
   await winView.pasteFiles(['D:\\Locked\\pasted_table.xlsx'])
   await tick(10)
   assert.equal(winInspectCalls.at(-1), 'D:\\Locked\\pasted_table.xlsx')
+  assert.ok(!host.ipcCalls.some(([m]) => m === 'dllplugin_call'), 'Windows 端绝不可调用 dllplugin_call')
 })
 
 test('Windows 挂载零扫盘且不读剪贴板；usb-unlock 只列磁盘不扫描占用；手动检测剪贴板与清空当前目标（双端）', async () => {
-  // 1. Windows file-unlock 挂载：不调 clipboard_read_text、inspectLocks、listRemovableDrives，顶栏恰 2 个按钮
+  // 1. Windows file-unlock 挂载：不调 clipboard_read_text、inspect、drives，顶栏恰 2 个按钮
   host.reset()
   host.ipc.system_get_platform = async () => ({ success: true, platform: 'windows' })
   host.clipboard.text = 'D:\\Secret\\from-clipboard.docx'
@@ -252,33 +257,40 @@ test('Windows 挂载零扫盘且不读剪贴板；usb-unlock 只列磁盘不扫�
   }
   let releasePendingInspect
   let pendingInspectMode = false
-  host.ipc.dllplugin_call = async ({ func, params }) => {
-    winCalls.push(`${func}:${params.targetPath || ''}`)
-    if (func === 'listRemovableDrives') {
+  host.ipc.file_unlock = async (p) => {
+    if (p.action === 'close' || p.action === 'cancel') return { success: true, cancelRequested: true }
+    winCalls.push(`${p.action}:${p.targetPath || ''}`)
+    if (p.action === 'drives') {
       return {
-        ok: true,
-        drives: [{ mount: 'E:\\', label: 'MyUSB', totalBytes: 1024, freeBytes: 512, totalText: '1.0 KB', freeText: '512 B' }]
+        success: true,
+        drives: [{ path: 'E:\\', mount: 'E:\\', label: 'MyUSB', totalBytes: 1024, freeBytes: 512, totalText: '1.0 KB', freeText: '512 B' }]
       }
     }
-    if (func === 'inspectLocks') {
+    if (p.action === 'inspect') {
       if (pendingInspectMode) {
         return await new Promise((resolve) => {
           releasePendingInspect = () => resolve({
-            ok: true,
-            targetPath: params.targetPath,
+            success: true,
+            sessionId,
+            targetPath: p.targetPath,
             isDirectory: false,
-            processes: [{ id: 'late-1', pid: 7777, name: 'notepad.exe', executablePath: 'C:\\Windows\\notepad.exe', lockedPath: params.targetPath }]
+            notice: 'Windows Restart Manager',
+            mutationBlockedReason: '',
+            processes: [{ id: 'late-1', pid: 7777, name: 'notepad.exe', executablePath: 'C:\\Windows\\notepad.exe', userId: 0, paths: [p.targetPath], protected: false, reason: '' }]
           })
         })
       }
       return {
-        ok: true,
-        targetPath: params.targetPath,
+        success: true,
+        sessionId,
+        targetPath: p.targetPath,
         isDirectory: false,
-        processes: [{ id: 'clip-p1', pid: 5566, name: 'WINWORD.EXE', executablePath: 'C:\\Program Files\\WINWORD.EXE', lockedPath: params.targetPath }]
+        notice: 'Windows Restart Manager',
+        mutationBlockedReason: '',
+        processes: [{ id: 'clip-p1', pid: 5566, name: 'WINWORD.EXE', executablePath: 'C:\\Program Files\\WINWORD.EXE', userId: 0, paths: [p.targetPath], protected: false, reason: '' }]
       }
     }
-    return { ok: true }
+    return { success: true }
   }
 
   const winView = await open(commands['file-unlock'])
@@ -297,7 +309,7 @@ test('Windows 挂载零扫盘且不读剪贴板；usb-unlock 只列磁盘不扫�
   await winView.run(winView.item('empty-status'), '检测剪贴板中的路径')
   await tick(10)
   assert.equal(winCalls[0], 'clipboard_read_text')
-  assert.equal(winCalls[1], 'inspectLocks:D:\\Secret\\from-clipboard.docx')
+  assert.equal(winCalls[1], 'inspect:D:\\Secret\\from-clipboard.docx')
   const procItem = winView.item('clip-p1')
   const procActionTitles = winView.actions(procItem).map((a) => a.props.title)
   assert.ok(procActionTitles.includes('一键全部解锁'))
@@ -312,7 +324,7 @@ test('Windows 挂载零扫盘且不读剪贴板；usb-unlock 只列磁盘不扫�
   assert.ok(winView.item('empty-status'))
   assert.match(winView.tree().props.filterBar.summaryText, /尚未选择目标/)
 
-  // 剪贴板无有效路径时给出提示，不触发 inspectLocks
+  // 剪贴板无有效路径时给出提示，不触发 inspect
   host.ipc.clipboard_read_text = async () => ({ success: true, data: 'plain text not a path' })
   const countBeforeBadClip = winCalls.length
   await winView.run(winView.item('empty-status'), '检测剪贴板中的路径')
@@ -338,17 +350,18 @@ test('Windows 挂载零扫盘且不读剪贴板；usb-unlock 只列磁盘不扫�
   await tick(10)
   assert.ok(winView.item('late-1'))
 
-  // 3. Windows usb-unlock 挂载：只调用 listRemovableDrives 列出盘符，不自动检测磁盘占用也不读剪贴板
+  // 3. Windows usb-unlock 挂载：只调用 drives 列出盘符，不自动检测磁盘占用也不读剪贴板
   winCalls.length = 0
   pendingInspectMode = false
   const usbView = await open(commands['usb-unlock'])
   await tick(10)
-  assert.deepEqual(winCalls, ['listRemovableDrives:'])
+  assert.deepEqual(winCalls, ['drives:'])
   assert.ok(usbView.item('drive-E:\\'))
   assert.ok(usbView.item('empty-status'))
   await usbView.run(usbView.item('drive-E:\\'), '检测此移动磁盘的占用进程')
   await tick(10)
-  assert.equal(winCalls.at(-1), 'inspectLocks:E:\\')
+  assert.equal(winCalls.at(-1), 'inspect:E:\\')
+  assert.ok(!host.ipcCalls.some(([m]) => m === 'dllplugin_call'), 'Windows usb-unlock 绝不可调用 dllplugin_call')
 
   // 4. macOS 端支持「清空当前目标」（Cmd+Shift+Backspace）且操作进行中不可用
   host.reset()

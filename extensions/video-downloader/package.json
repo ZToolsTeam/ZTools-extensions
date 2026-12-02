@@ -1,7 +1,8 @@
 {
   "name": "@ztools/plugin-video-downloader",
-  "version": "1.0.0",
-  "description": "视频直链下载与 yt-dlp 命令生成，管理本机「视频」「下载」文件夹里的视频",
+  "version": "2.2.0",
+  "type": "module",
+  "description": "基于宿主 download.stream 薄原语的公开视频解析与下载插件",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",
   "scripts": {

@@ -74,7 +74,9 @@ async function copyWithToast(text: string, successTitle: string, message?: strin
   await showToast({ style: Toast.Style.Success, title: successTitle, ...(message ? { message } : {}) })
 }
 
-function namingActions(english: string) {
+export const TRANSLATE_DEBOUNCE_MS = 180
+
+function namingActions(english: string, onCopied?: () => void) {
   const camel = formatIdentifierCase(english, 'camel')
   const snake = formatIdentifierCase(english, 'snake')
   const constant = formatIdentifierCase(english, 'constant')
@@ -82,40 +84,61 @@ function namingActions(english: string) {
     camel: Action({
       title: t('actionCopyCamel'),
       icon: Icon.Code,
-      onAction: () => copyWithToast(camel, t('toastCopiedCamel'), camel)
+      shortcut: { modifiers: ['ctrl', 'shift'], key: '1' },
+      onAction: async () => {
+        await copyWithToast(camel, t('toastCopiedCamel'), camel)
+        onCopied?.()
+      }
     }),
     snake: Action({
       title: t('actionCopySnake'),
       icon: Icon.Code,
-      onAction: () => copyWithToast(snake, t('toastCopiedSnake'), snake)
+      shortcut: { modifiers: ['ctrl', 'shift'], key: '2' },
+      onAction: async () => {
+        await copyWithToast(snake, t('toastCopiedSnake'), snake)
+        onCopied?.()
+      }
     }),
     constant: Action({
       title: t('actionCopyConstant'),
       icon: Icon.Code,
-      onAction: () => copyWithToast(constant, t('toastCopiedConstant'), constant)
+      shortcut: { modifiers: ['ctrl', 'shift'], key: '3' },
+      onAction: async () => {
+        await copyWithToast(constant, t('toastCopiedConstant'), constant)
+        onCopied?.()
+      }
     })
   }
 }
 
-function buildResultItem(result: TranslationResult, namingMode: boolean) {
+function buildResultItem(result: TranslationResult, namingMode: boolean, onCopied?: (r: TranslationResult) => void) {
   const english = englishTextOf(result)
   const hasIdentifier = Boolean(english && formatIdentifierCase(english, 'camel'))
   const isDirect = result.sourceLanguage === result.targetLanguage
+  const notifyCopied = onCopied ? () => onCopied(result) : undefined
 
   const copyTranslation = Action({
     title: isDirect ? t('actionCopyOriginal') : t('actionCopyTranslation'),
     icon: Icon.CopyClipboard,
-    onAction: () => copyWithToast(result.translatedText, isDirect ? t('toastCopiedOriginal') : t('toastCopiedTranslation'), result.translatedText)
+    shortcut: { modifiers: ['ctrl'], key: 'c' },
+    onAction: async () => {
+      await copyWithToast(result.translatedText, isDirect ? t('toastCopiedOriginal') : t('toastCopiedTranslation'), result.translatedText)
+      notifyCopied?.()
+    }
   })
   const copyBilingual = Action({
     title: t('actionCopyBilingual'),
     icon: Icon.Clipboard,
-    onAction: () => copyWithToast(`${result.originalText}\n${result.translatedText}`, t('toastCopiedBilingual'))
+    shortcut: { modifiers: ['ctrl', 'shift'], key: 'c' },
+    onAction: async () => {
+      await copyWithToast(`${result.originalText}\n${result.translatedText}`, t('toastCopiedBilingual'))
+      notifyCopied?.()
+    }
   })
 
   const children: ReturnType<typeof Action>[] = []
   if (hasIdentifier) {
-    const naming = namingActions(english)
+    const naming = namingActions(english, notifyCopied)
     if (namingMode) {
       children.push(naming.camel, naming.snake, naming.constant, copyTranslation)
       if (!isDirect) children.push(copyBilingual)
@@ -187,11 +210,13 @@ function buildHistoryItems(history: TranslationHistoryEntry[], historyError: str
               Action({
                 title: t('actionCopyTranslation'),
                 icon: Icon.CopyClipboard,
+                shortcut: { modifiers: ['ctrl'], key: 'c' },
                 onAction: () => copyWithToast(h.translatedText, t('toastCopiedTranslation'), h.translatedText)
               }),
               Action({
                 title: t('actionCopyBilingual'),
                 icon: Icon.Clipboard,
+                shortcut: { modifiers: ['ctrl', 'shift'], key: 'c' },
                 onAction: () => copyWithToast(`${h.originalText}\n${h.translatedText}`, t('toastCopiedBilingual'))
               })
             ]
@@ -210,8 +235,10 @@ export function TranslatorCommand() {
   const [history, setHistory] = useState<TranslationHistoryEntry[]>([])
   const [historyError, setHistoryError] = useState('')
   const [isLoading, setIsLoading] = useState(false)
-  // 每次输入都会发起翻译；只采用最后一次请求的结果，避免较慢的旧请求覆盖新输入的译文
+  // 输入防抖 180ms + 递增序号只采用最后一次请求的结果，避免逐字发 IPC 且中间态污染历史
   const seqRef = useRef(0)
+  const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const skipDebounceTextRef = useRef<string | null>(null)
 
   function rememberHistory(r: TranslationResult) {
     setHistory((prev) => [
@@ -283,7 +310,42 @@ export function TranslatorCommand() {
   }, [])
 
   useEffect(() => {
-    runTranslate(searchText)
+    if (debounceTimerRef.current) {
+      clearTimeout(debounceTimerRef.current)
+      debounceTimerRef.current = null
+    }
+    const text = searchText.trim()
+    if (!inClient || !text) {
+      ++seqRef.current
+      setResult(null)
+      setErrorText('')
+      setIsLoading(false)
+      return
+    }
+    if (namingMode) {
+      const direct = buildDirectNamingResult(text)
+      if (direct) {
+        ++seqRef.current
+        setResult(direct)
+        setErrorText('')
+        setIsLoading(false)
+        return
+      }
+    }
+    if (skipDebounceTextRef.current === searchText) {
+      skipDebounceTextRef.current = null
+      return
+    }
+    debounceTimerRef.current = setTimeout(() => {
+      debounceTimerRef.current = null
+      void runTranslate(searchText)
+    }, TRANSLATE_DEBOUNCE_MS)
+    return () => {
+      if (debounceTimerRef.current) {
+        clearTimeout(debounceTimerRef.current)
+        debounceTimerRef.current = null
+      }
+    }
   }, [searchText])
 
   async function handlePasteAndTranslate() {
@@ -306,7 +368,9 @@ export function TranslatorCommand() {
       await runTranslate(clip)
       return
     }
+    skipDebounceTextRef.current = clip
     setSearchText(clip)
+    await runTranslate(clip)
   }
 
   const placeholder = namingMode ? t('placeholderNaming') : t('placeholderDefault')
@@ -332,14 +396,35 @@ export function TranslatorCommand() {
 
   let resultItem
   if (result) {
-    resultItem = buildResultItem(result, namingMode)
+    resultItem = buildResultItem(result, namingMode, rememberHistory)
   } else if (errorText) {
     resultItem = List.Item({
       id: 'translation-failed',
       title: t('failedTitle'),
       subtitle: describeTranslateError(errorText),
       icon: { source: Icon.ExclamationMark, tintColor: Color.SecondaryText },
-      detail: List.Item.Detail({ markdown: t('failedMarkdown', { reason: describeTranslateError(errorText) }) })
+      detail: List.Item.Detail({ markdown: t('failedMarkdown', { reason: describeTranslateError(errorText) }) }),
+      actions: ActionPanel({
+        title: t('panelTranslation'),
+        children: [
+          Action({
+            title: t('actionRetryTranslate'),
+            icon: Icon.Repeat,
+            shortcut: { modifiers: ['ctrl'], key: 'r' },
+            onAction: () => { void runTranslate(searchText) }
+          }),
+          ...(searchText.trim()
+            ? [
+                Action({
+                  title: t('actionCopyOriginal'),
+                  icon: Icon.CopyClipboard,
+                  shortcut: { modifiers: ['ctrl', 'shift'], key: 'c' },
+                  onAction: () => copyWithToast(searchText.trim(), t('toastCopiedOriginal'), searchText.trim())
+                })
+              ]
+            : [])
+        ]
+      })
     })
   } else {
     resultItem = List.Item({
@@ -349,6 +434,16 @@ export function TranslatorCommand() {
       icon: { source: Icon.Info, tintColor: Color.SecondaryText },
       detail: List.Item.Detail({
         markdown: t('emptyDetailMarkdown')
+      }),
+      actions: ActionPanel({
+        title: t('panelTranslation'),
+        children: [
+          Action({
+            title: t('actionTranslateClipboard'),
+            icon: Icon.Clipboard,
+            onAction: handlePasteAndTranslate
+          })
+        ]
       })
     })
   }

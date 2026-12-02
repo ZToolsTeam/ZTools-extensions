@@ -1,7 +1,8 @@
 {
   "id": "dns-benchmark",
   "name": "DNS测速",
-  "version": "1.0.9",
+  "version": "1.0.10",
+  "minAppVersion": "1.1.8.0",
   "description": "测试公共 DNS 地址的响应情况，切换当前网络 DNS；Mac 支持真实域名解析、配置备份与恢复",
   "author": "ZTools Team",
   "entry": "dist/index.js",
@@ -78,7 +79,12 @@
         "latency",
         "flush dns",
         "network",
-        "resolver"
+        "resolver",
+        "dns benchmark",
+        "dns speed",
+        "fastest dns",
+        "nameserver",
+        "ping dns"
       ],
       "features": {
         "dns-benchmark-run": {
@@ -122,5 +128,15 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "dns测速",
+    "测dns",
+    "最快dns",
+    "域名解析测速",
+    "网络卡",
+    "换dns",
+    "dns",
+    "benchmark"
   ]
 }

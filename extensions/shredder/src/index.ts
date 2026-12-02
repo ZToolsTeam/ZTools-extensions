@@ -578,20 +578,39 @@ export function ShredderCommand() {
     }),
     filterBar: {
       summaryText,
-      actions: [
-        {
-          id: "pick-files",
-          title: t("pickFilesBtn"),
-          style: "secondary",
-          onAction: handlePickFiles
-        },
-        {
-          id: "pick-folder",
-          title: t("pickFolderBtn"),
-          style: "secondary",
-          onAction: handlePickFolder
-        }
-      ]
+      actions:
+        selectedItems.length > 0
+          ? [
+              {
+                id: "pick-files",
+                title: t("pickFilesBtn"),
+                style: "secondary",
+                onAction: handlePickFiles
+              },
+              {
+                id: "shred-selected",
+                title: isShredding ? t("shreddingBtn") : t("shredSelectedBtn", { count: selectedItems.length }),
+                style: "destructive",
+                disabled: isShredding,
+                onAction: () => {
+                  void handleBatchShred();
+                }
+              }
+            ]
+          : [
+              {
+                id: "pick-files",
+                title: t("pickFilesBtn"),
+                style: "secondary",
+                onAction: handlePickFiles
+              },
+              {
+                id: "pick-folder",
+                title: t("pickFolderBtn"),
+                style: "secondary",
+                onAction: handlePickFolder
+              }
+            ]
     },
     subList: {
       title: t("subListTitle", { count: visibleItems.length, bytes: formatBytes(selectedBytes) }),

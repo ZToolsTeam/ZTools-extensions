@@ -9,7 +9,7 @@ test('提交空文本仍代表已载入：整篇新增、删除和两侧为空',
   for (const [left, right, expected] of [['原文', '', '-原文'], ['', '新文', '+新文'], ['', '', null]]) {
     const view = await mount(Command)
     try {
-      await view.run(null, '编辑两段文本…')
+      await view.run(null, '编辑对比文本')
       const form = await mountPushed(host)
       try { await form.fill('left', left); await form.fill('right', right); await form.run(null, '开始对比') }
       finally { form.unmount() }
@@ -74,11 +74,11 @@ test('[异常] 读取剪贴板或复制失败时提示失败，不显示成功�
     finally { Object.defineProperty(host.clipboard, 'text', { configurable: true, writable: true, enumerable: true, value: '' }) }
     assert.equal(host.lastToast().style, 'FAILURE'); assert.match(host.lastToast().title, /读取剪贴板失败/)
     assert.ok(view.item('start-edit'), '失败后仍停留在开始页')
-    await view.run(view.item('start-edit'), '编辑两段文本…')
+    await view.run(view.item('start-edit'), '编辑对比文本')
     const form = await mountPushed(host); await form.fill('left', 'a\r\nb\r\n'); await form.fill('right', 'a\nb\n'); await form.run(null, '开始对比'); form.unmount(); await tick()
     assert.ok(view.item('hunk-0')); assert.doesNotMatch(view.text(), /完全相同/)
     // 复制失败（宿主拒绝空内容）时不提示「已复制」
-    await view.run(view.item('hunk-0'), '编辑两段文本…')
+    await view.run(view.item('hunk-0'), '编辑对比文本')
     const again = await mountPushed(host); await again.fill('left', 'x'); await again.fill('right', 'y'); await again.run(null, '开始对比'); again.unmount(); await tick()
     const count = host.toasts.length
     await view.run(view.item('hunk-0'), '复制差异报告'); assert.equal(host.lastToast().style, 'SUCCESS'); assert.equal(host.clipboard.text.split('\n')[0], '--- 左侧')

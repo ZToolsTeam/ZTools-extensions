@@ -274,6 +274,8 @@ export function WifiPasswordRevealCommand(props?: { featureCode?: string; hostOv
   const securityUnknownNote = !unknownCount ? '' : allUnknown ? t('noteAllUnknown') : t('notePartialUnknown', { count: unknownCount })
   const activeFilter: WifiSecurityFilter = (securityFilter === 'connected' && !connectionKnown && !isLoading) || (allUnknown && (securityFilter === 'open' || securityFilter === 'enterprise')) ? 'all' : securityFilter
   const profiles = useMemo(() => filterAndSortWifiProfiles(allProfiles, { query: searchText, securityFilter: activeFilter, sortBy: 'connected' }), [allProfiles, searchText, activeFilter, locale])
+  const unknownConnInConnectedFilter = activeFilter === 'connected' ? profiles.filter(profile => profile.isConnected === undefined).length : 0
+  const connectionUnknownNote = unknownConnInConnectedFilter > 0 ? t('notePartialConnectionUnknown', { count: unknownConnInConnectedFilter }) : ''
   const isNotInClientError = loadErrorCode === NOT_IN_CLIENT_ERROR_CODE
   const notInClientText = t('notInClient')
   return <List
@@ -283,7 +285,7 @@ export function WifiPasswordRevealCommand(props?: { featureCode?: string; hostOv
     searchBarPlaceholder={t('searchPlaceholder')}
     onSearchTextChange={setSearchText}
     filterBar={{
-      summaryText: isLoading ? t('summaryLoading') : isNotInClientError ? notInClientText : loadError ? t('summaryLoadFailed') : readingPassword ? t('summaryReadingPwd') : t('summarySavedCount', { count: allProfiles.length, note: securityUnknownNote }),
+      summaryText: isLoading ? t('summaryLoading') : isNotInClientError ? notInClientText : loadError ? t('summaryLoadFailed') : readingPassword ? t('summaryReadingPwd') : t('summarySavedCount', { count: allProfiles.length, note: `${securityUnknownNote}${connectionUnknownNote}` }),
       actions: [{ id: 'refresh', title: t('actionRefresh'), onAction: () => reload(true) }]
     }}
     searchBarAccessory={<List.Dropdown tooltip={t('filterTooltip')} value={activeFilter} onChange={value => setSecurityFilter(value as WifiSecurityFilter)}>
@@ -295,7 +297,7 @@ export function WifiPasswordRevealCommand(props?: { featureCode?: string; hostOv
   >
     {loadError ? <List.Item id="load-error" title={isNotInClientError ? notInClientText : t('errLoadTitle')} subtitle={isNotInClientError ? t('errClientRequiredSub') : loadError} icon={Icon.ExclamationMark} /> : profiles.length === 0 ? <List.Item id="empty" title={isLoading ? t('emptyLoading') : allProfiles.length ? t('emptyNoMatch') : t('emptyNoProfiles')} icon={Icon.Wifi} /> : profiles.map(profile => <List.Item
       key={profile.id} id={profile.id} title={profile.ssid} subtitle={profile.profileName && profile.profileName !== profile.ssid ? t('profileSubtitlePrefix', { name: profile.profileName }) : undefined} icon={Icon.Wifi}
-      accessories={[...(profile.isConnected ? [{ text: t('tagConnected') }] : []), ...(profile.authType !== 'Unknown' ? [{ text: profile.authType }] : allUnknown ? [] : [{ text: t('tagUnknownSecurity') }])]}
+      accessories={[...(profile.isConnected ? [{ text: t('tagConnected') }] : activeFilter === 'connected' && profile.isConnected === undefined ? [{ text: t('tagConnectionUnknown') }] : []), ...(profile.authType !== 'Unknown' ? [{ text: profile.authType }] : allUnknown ? [] : [{ text: t('tagUnknownSecurity') }])]}
       actions={<ActionPanel>
         {!profile.isOpenNetwork && !profile.isEnterprise && <Action title={t('actionCopyPassword')} icon={Icon.CopyClipboard} onAction={() => runProfileAction(profile, 'copy')} />}
         <Action title={t('actionShowDetail')} icon={Icon.Eye} onAction={() => runProfileAction(profile, 'show')} />

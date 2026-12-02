@@ -53,9 +53,12 @@ test('人民币大写不经过浮点计算，零值/分/万亿边界与非法金
   ]) {
     assert.equal(toChineseAmount(input), output)
   }
-  for (const invalid of ['', '1.005', '1e3', '1,23', '1000000000000', 'NaN']) {
+  // 整数部分支持到 16 位（兆级），17 位超限；默认“精确到分”规则下超过两位的非零小数报错
+  for (const invalid of ['', '1.005', '1e3', '1,23', '12345678901234567', 'NaN']) {
     assert.throws(() => toChineseAmount(invalid))
   }
+  assert.equal(toChineseAmount('1000000000000'), '壹兆元整')
+  assert.equal(toChineseAmount('1.100'), '壹元壹角')
 })
 
 test('人民币大写子命令与计算器动作都可达，并可复制', async () => {

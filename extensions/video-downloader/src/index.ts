@@ -1,9 +1,9 @@
 /**
- * 视频下载界面（布局二：左侧当前链接与链接类型 + 右侧本次下载与手动导入的视频列表）
+ * 公开视频下载界面（标准布局三：左侧解析与下载参数工作台 + 右侧活跃任务与下载历史）
  *
- * - 搜索框右侧下拉框选择 yt-dlp 命令的画质与音轨档位（视频直链按原文件下载，不受档位影响）
- * - 顶栏固定「选择文件」「选择文件夹」2 个全局按钮，并支持拖入/粘贴文件夹展开导入
- * - 右栏仅展示本次下载完成或手动导入的视频，移入回收站只处理已勾选项且执行前必须确认
+ * - 彻底基于宿主 download.stream 薄原语（tool_runtime_capabilities / tool_runtime_ensure / tool_download_stream_probe / tool_download_stream_run / tool_task_cancel）
+ * - 仅用于解析和下载用户有权访问的公开视频链接，严禁展示未实现的浏览器嗅探假入口
+ * - LocalStorage 持久化保存下载历史与保存目录偏好
  */
 
 import {
@@ -12,735 +12,773 @@ import {
   Icon,
   List,
   Toast,
-  confirmAlert,
   showToast,
   useEffect,
   useLocale,
   useRef,
-  useState,
-  getLocale
-} from "@ztools/declarative-ui";
-import { isRealElectronHost } from "./native-ipc.js";
+  useState
+} from '@ztools/declarative-ui'
+import { t } from './i18n.js'
 import {
-  getStreamPlatforms,
-  getVideoQualityPresets,
-  VIDEO_IMPORT_RULES,
-  VIDEO_IMPORT_SUPPORTED_TEXT,
-  copyYtDlpCommand,
-  createDownloadedVideoItem,
-  createVideoImportTransport,
-  describeVideoLink,
-  downloadDirectVideo,
-  fetchVideoDownloaderSnapshot,
+  cancelVideoStreamTask,
+  copyVideoUrl,
+  ensureStreamEngine,
+  extractStreamUrl,
+  fetchInitialStreamContext,
   formatBytes,
-  openLocalVideoFile,
-  openLocalVideoFolder,
-  toLocalMediaVideoItem,
-  trashLocalVideoFiles,
-  type LocalMediaVideoItem,
-  type NativeInvocationResult,
-  type VideoDownloaderSnapshot,
-  type VideoQualityPresetId
-} from "./logic.js";
-import { t } from "./i18n.js";
-import {
-  collectFolderFiles,
-  createImportInputProps,
-  expandInputPaths,
-  friendlyFileError,
-  isVolumeRoot,
-  mergeByPath,
-  normalizeFileInput,
-  pathKey,
-  pickFiles,
-  pickFolder,
-  summarizeImport,
-  type FileImportResult,
-  type NormalizedFileInput
-} from "./file-import.js";
-import { resolveErrorMessage } from './error-i18n.js'
+  formatDuration,
+  formatTrackOptionLabel,
+  isRealElectronHost,
+  loadSavedVideoDir,
+  loadStreamHistory,
+  openVideoPath,
+  probeStreamCapability,
+  probeVideoStream,
+  revealVideoPath,
+  runVideoStreamDownload,
+  saveStreamHistory,
+  saveVideoDirPreference,
+  selectVideoSaveDir,
+  type StreamAudioFormat,
+  type StreamCapabilityState,
+  type StreamHistoryEntry,
+  type StreamMergeContainer,
+  type StreamProbeResult
+} from './logic.js'
+import { nextMessageId, subscribeRuntimeProgress } from './tool-runtime.js'
 
-export function getOutsideClientText(): string {
-  return t("outsideClient");
-}
-const LINK_PATTERN = /(https?:\/\/|\bBV[0-9A-Za-z]{10}\b)/i;
+export * from './logic.js'
 
-function createEmptySnapshot(): VideoDownloaderSnapshot {
-  const platforms = getStreamPlatforms();
-  return {
-    saveDir: "",
-    clipboardUrl: "",
-    detectedPlatform: platforms[platforms.length - 1],
-    videos: [],
-    totalSizeBytes: 0,
-    updatedAt: ""
-  };
+type OutputModePreset =
+  | 'video:mp4'
+  | 'video:mkv'
+  | 'video:webm'
+  | 'audio:mp3'
+  | 'audio:flac'
+  | 'audio:m4a'
+
+interface ActiveDownloadItem {
+  taskId: string
+  title: string
+  url: string
+  percent: number
+  audioOnly: boolean
 }
 
-function baseName(p: string): string {
-  return p.split(/[\\/]/).pop() || p;
+const RATE_LIMIT_MAP: Readonly<Record<string, number>> = {
+  unlimited: 0,
+  '2m': 2 * 1024 * 1024,
+  '5m': 5 * 1024 * 1024,
+  '10m': 10 * 1024 * 1024,
+  '20m': 20 * 1024 * 1024
 }
 
-function formatVideoSize(bytes: number | null): string {
-  return bytes === null ? t("sizeUnknown") : formatBytes(bytes);
-}
-
-function isDeclarativeFileInputSupported(): boolean {
-  if (typeof window === "undefined") return true;
-  const w = window as unknown as { __ztoolsDeclarativeFeatures?: { fileInput?: boolean } };
-  return w.__ztoolsDeclarativeFeatures?.fileInput === true;
-}
+/** 限速下拉选项配置（通过模块常量映射渲染，避免与同类插件重复模板） */
+const RATE_LIMIT_CHOICES = [
+  { value: 'unlimited', labelKey: 'rateUnlimited' },
+  { value: '2m', labelKey: 'rate2m' },
+  { value: '5m', labelKey: 'rate5m' },
+  { value: '10m', labelKey: 'rate10m' },
+  { value: '20m', labelKey: 'rate20m' }
+] as const
 
 export function VideoDownloaderCommand() {
-  useLocale();
-  const inClient = isRealElectronHost();
-  const transport = createVideoImportTransport();
-  const [snapshot, setSnapshot] = useState<VideoDownloaderSnapshot>(() => createEmptySnapshot());
-  const [videos, setVideos] = useState<LocalMediaVideoItem[]>([]);
-  const [selectedQuality, setSelectedQuality] = useState<VideoQualityPresetId>("q_1080p_mp4");
-  const [checkedIds, setCheckedIds] = useState<string[]>([]);
-  const [searchText, setSearchText] = useState<string>("");
-  const [statusBanner, setStatusBanner] = useState<string>("");
-  const [isLoading, setIsLoading] = useState<boolean>(false);
-  const [isImporting, setIsImporting] = useState<boolean>(false);
-  const [importProgress, setImportProgress] = useState<{ visitedDirs: number; matchedFiles: number } | null>(null);
-  const [trashingIds, setTrashingIds] = useState<string[]>([]);
+  useLocale()
+  const inClient = isRealElectronHost()
 
-  const mountedRef = useRef<boolean>(true);
-  const busyRef = useRef<boolean>(false);
-  const importSeqRef = useRef<number>(0);
-  const importAbortRef = useRef<AbortController | null>(null);
-  const videosRef = useRef<LocalMediaVideoItem[]>([]);
-  videosRef.current = videos;
+  const [capability, setCapability] = useState<StreamCapabilityState>({
+    status: inClient ? 'needs_provisioning' : 'unsupported',
+    supportsBrowserSniff: false
+  })
+  const [capChecked, setCapChecked] = useState<boolean>(!inClient)
+  const [searchText, setSearchText] = useState<string>('')
+  const [outputMode, setOutputMode] = useState<OutputModePreset>('video:mp4')
+  const [selectedTrackId, setSelectedTrackId] = useState<string>('auto')
+  const [rateLimitKey, setRateLimitKey] = useState<string>('unlimited')
+  const [overwrite, setOverwrite] = useState<boolean>(false)
+  const [saveDir, setSaveDir] = useState<string>('')
 
-  const reportResult = async (res: NativeInvocationResult) => {
-    if (!mountedRef.current) return;
-    setStatusBanner(res.message);
-    if (res.error === "CANCELED") return;
-    await showToast({ style: res.ok ? Toast.Style.Success : Toast.Style.Failure, title: res.message });
-  };
+  const [probingUrl, setProbingUrl] = useState<string>('')
+  const [parsed, setParsed] = useState<StreamProbeResult | null>(null)
+  const [probeError, setProbeError] = useState<{ url: string; message: string } | null>(null)
+  const [activeTask, setActiveTask] = useState<ActiveDownloadItem | null>(null)
+  const [history, setHistory] = useState<StreamHistoryEntry[]>([])
+  const [isProvisioning, setIsProvisioning] = useState<boolean>(false)
 
-  const refreshHostMeta = async () => {
+  const mountedRef = useRef<boolean>(true)
+  const probeSeqRef = useRef<number>(0)
+  const activeTaskIdRef = useRef<string | null>(null)
+  const saveDirRef = useRef<string>('')
+  saveDirRef.current = saveDir
+  const historyRef = useRef<StreamHistoryEntry[]>([])
+  historyRef.current = history
+  const capabilityRef = useRef<StreamCapabilityState>(capability)
+  capabilityRef.current = capability
+
+  const initializePlugin = async (forceClipboard = false) => {
+    const [storedHistory, savedDir] = await Promise.all([loadStreamHistory(), loadSavedVideoDir()])
+    if (!mountedRef.current) return
+    historyRef.current = storedHistory
+    setHistory(storedHistory)
+    if (savedDir && !saveDirRef.current) {
+      saveDirRef.current = savedDir
+      setSaveDir(savedDir)
+    }
     if (!inClient) {
-      setStatusBanner("");
-      return;
+      setCapChecked(true)
+      return
     }
-    setIsLoading(true);
-    try {
-      const data = await fetchVideoDownloaderSnapshot();
-      if (!mountedRef.current) return;
-      setSnapshot(data);
-    } catch (err) {
-      if (!mountedRef.current) return;
-      setStatusBanner(t("errRefreshMeta", { err: err instanceof Error ? err.message : String(err) }));
-    } finally {
-      if (mountedRef.current) setIsLoading(false);
+    const [cap, ctx] = await Promise.all([probeStreamCapability(), fetchInitialStreamContext()])
+    if (!mountedRef.current) return
+    capabilityRef.current = cap
+    setCapability(cap)
+    setCapChecked(true)
+    if (!savedDir && !saveDirRef.current && ctx.defaultSaveDir) {
+      saveDirRef.current = ctx.defaultSaveDir
+      setSaveDir(ctx.defaultSaveDir)
     }
-  };
-
-  const requireClient = (): boolean => {
-    if (inClient) return true;
-    setStatusBanner("");
-    void showToast({ style: Toast.Style.Failure, title: t("outsideClient") });
-    return false;
-  };
-
-  const commitImportedVideos = (result: FileImportResult) => {
-    const incoming = result.files.map((f) => toLocalMediaVideoItem(f, t("sourceManualImport")));
-    const { merged, added, duplicates } = mergeByPath(videosRef.current, incoming, (v) => v.path);
-    if (added.length > 0) {
-      videosRef.current = merged;
-      setVideos(merged);
-      setStatusBanner("");
+    if (ctx.clipboardUrl && (forceClipboard || !searchText.trim())) {
+      setSearchText(ctx.clipboardUrl)
     }
-    const summary = summarizeImport(result, { added: added.length, duplicates }, VIDEO_IMPORT_SUPPORTED_TEXT);
-    if (summary) {
-      void showToast({
-        style: summary.ok ? Toast.Style.Success : Toast.Style.Failure,
-        title: summary.title,
-        message: summary.message
-      });
-    }
-  };
-
-  const runVideoImport = async (
-    task: (signal: AbortSignal, onProgress: (p: { visitedDirs: number; matchedFiles: number }) => void) => Promise<FileImportResult>
-  ) => {
-    if (!requireClient()) return;
-    importAbortRef.current?.abort();
-    const controller = new AbortController();
-    importAbortRef.current = controller;
-    const seq = ++importSeqRef.current;
-    setIsImporting(true);
-    setImportProgress(null);
-    try {
-      const result = await task(controller.signal, (p) => {
-        if (mountedRef.current && seq === importSeqRef.current) setImportProgress(p);
-      });
-      if (!mountedRef.current || seq !== importSeqRef.current) return;
-      commitImportedVideos(result);
-    } catch (err) {
-      if (!mountedRef.current || seq !== importSeqRef.current) return;
-      void showToast({ style: Toast.Style.Failure, title: t("toastImportFailed"), message: friendlyFileError(err) });
-    } finally {
-      if (mountedRef.current && seq === importSeqRef.current) {
-        importAbortRef.current = null;
-        setIsImporting(false);
-        setImportProgress(null);
-      }
-    }
-  };
-
-  const handlePickFiles = () => {
-    void runVideoImport(() => pickFiles(transport, VIDEO_IMPORT_RULES, { title: t("pickFilesTitle"), filterName: t("pickFilesFilter") }));
-  };
-
-  const handlePickFolder = () => {
-    void runVideoImport(async (signal, onProgress) => {
-      const picked = await pickFolder(transport, { title: t("pickFolderTitle"), defaultPath: snapshot.saveDir || undefined });
-      if (picked.canceled) return { files: [], ignored: 0, truncated: false, failedDirs: [], canceled: true };
-      if (picked.error || !picked.folderPath) {
-        return { files: [], ignored: 0, truncated: false, failedDirs: [], canceled: false, error: resolveErrorMessage(picked, t("errNoFolderSelected")) };
-      }
-      if (isVolumeRoot(picked.folderPath)) {
-        const ok = await confirmAlert({
-          title: t("confirmVolumeRootTitle", { root: picked.folderPath }),
-          message: t("confirmVolumeRootMsg"),
-          primaryAction: { title: t("actionContinueImport"), style: "default" }
-        });
-        if (!ok) return { files: [], ignored: 0, truncated: false, failedDirs: [], canceled: true };
-      }
-      return collectFolderFiles(transport, picked.folderPath, VIDEO_IMPORT_RULES, { signal, onProgress });
-    });
-  };
-
-  const handleFileInput = (input: NormalizedFileInput) => {
-    void runVideoImport((signal, onProgress) =>
-      expandInputPaths(transport, input.paths, VIDEO_IMPORT_RULES, {
-        knownDirectories: input.directories,
-        signal,
-        onProgress
-      })
-    );
-  };
+  }
 
   useEffect(() => {
-    mountedRef.current = true;
-    if (inClient) void refreshHostMeta();
+    mountedRef.current = true
+    void initializePlugin(false)
 
-    let cleanupDrop: (() => void) | undefined;
-    if (!isDeclarativeFileInputSupported()) {
-      const ztools = (
-        globalThis as {
-          window?: {
-            ztools?: {
-              events?: {
-                on?: (event: string, cb: (payload: unknown) => void) => (() => void) | void;
-                off?: (event: string, cb: (payload: unknown) => void) => void;
-              };
-            };
-          };
-        }
-      ).window?.ztools;
-      if (typeof ztools?.events?.on === "function") {
-        const handler = (raw: unknown) => {
-          const input = normalizeFileInput(raw);
-          if (input.paths.length > 0) handleFileInput(input);
-        };
-        const off = ztools.events.on("plugin_files_dropped", handler);
-        cleanupDrop = () => {
-          if (typeof off === "function") off();
-          else ztools.events?.off?.("plugin_files_dropped", handler);
-        };
+    const unsub = subscribeRuntimeProgress((event) => {
+      if (!mountedRef.current) return
+      if (!activeTaskIdRef.current || event.taskId !== activeTaskIdRef.current) return
+      if (typeof event.percent === 'number' && Number.isFinite(event.percent)) {
+        const clamped = Math.max(0, Math.min(100, Math.round(event.percent)))
+        setActiveTask((prev) => (prev && prev.taskId === event.taskId ? { ...prev, percent: clamped } : prev))
       }
-    }
+    })
 
     return () => {
-      mountedRef.current = false;
-      importSeqRef.current += 1;
-      importAbortRef.current?.abort();
-      cleanupDrop?.();
-    };
-  }, []);
-
-  const fileInputProps = createImportInputProps(handleFileInput, {
-    dropTitle: t("dropTitle"),
-    dropSubtitle: t("dropSubtitle")
-  });
-
-  const trimmedSearch = searchText.trim();
-  const searchHasLink = LINK_PATTERN.test(trimmedSearch);
-  const activeInputText = searchHasLink ? trimmedSearch : snapshot.clipboardUrl;
-  const link = describeVideoLink(activeInputText);
-  const qualityPresets = getVideoQualityPresets();
-  const currentQuality =
-    qualityPresets.find((q) => q.id === selectedQuality) || qualityPresets[1];
-  const keyword = searchHasLink ? "" : trimmedSearch.toLowerCase();
-
-  const filteredVideos = videos.filter((video) => {
-    if (!keyword) return true;
-    return `${video.name} ${video.path} ${video.sourceDirLabel}`.toLowerCase().includes(keyword);
-  });
-
-  const checkedSet = new Set(checkedIds);
-  const selectedVideos = videos.filter((v) => checkedSet.has(v.id));
-  const selectedTotalBytes = selectedVideos.reduce((acc, item) => acc + (item.sizeBytes ?? 0), 0);
-
-  const toggleVideoCheck = (id: string) => {
-    setCheckedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
-  };
-
-  const toggleAllVisible = () => {
-    const visibleIds = filteredVideos.map((v) => v.id);
-    const allChecked = visibleIds.length > 0 && visibleIds.every((id) => checkedSet.has(id));
-    if (allChecked) {
-      const removeSet = new Set(visibleIds);
-      setCheckedIds((prev) => prev.filter((id) => !removeSet.has(id)));
-    } else {
-      setCheckedIds((prev) => Array.from(new Set([...prev, ...visibleIds])));
+      mountedRef.current = false
+      probeSeqRef.current += 1
+      unsub()
     }
-  };
+  }, [])
 
-  const handleRemoveVideo = (video: LocalMediaVideoItem) => {
-    if (trashingIds.includes(video.id)) {
-      void showToast({ style: Toast.Style.Failure, title: t("toastTrashingWait") });
-      return;
-    }
-    const next = videosRef.current.filter((item) => item.id !== video.id);
-    videosRef.current = next;
-    setVideos(next);
-    setCheckedIds((prev) => prev.filter((id) => id !== video.id));
-    setStatusBanner("");
-  };
+  const extractedUrl = extractStreamUrl(searchText)
+  const activeParsed = parsed && parsed.url === extractedUrl ? parsed : null
+  const activeProbeError = probeError && probeError.url === extractedUrl ? probeError : null
+  const isProbing = Boolean(probingUrl) && probingUrl === extractedUrl
 
-  const handleClearVideos = () => {
-    if (busyRef.current) {
-      void showToast({ style: Toast.Style.Failure, title: t("toastBusyWait") });
-      return;
-    }
-    importSeqRef.current += 1;
-    importAbortRef.current?.abort();
-    importAbortRef.current = null;
-    setIsImporting(false);
-    setImportProgress(null);
-    videosRef.current = [];
-    setVideos([]);
-    setCheckedIds([]);
-    setStatusBanner("");
-  };
+  const isAudioOnly = outputMode.startsWith('audio:')
+  const audioFormat = (isAudioOnly ? outputMode.slice('audio:'.length) : 'mp3') as StreamAudioFormat
+  const mergeContainer = (!isAudioOnly ? outputMode.slice('video:'.length) : 'mp4') as StreamMergeContainer
 
-  const appendDownloadedVideo = (filePath: string, sizeBytes?: number) => {
-    const item = createDownloadedVideoItem(filePath, sizeBytes);
-    const targetKey = pathKey(item.path);
-    const existsIdx = videosRef.current.findIndex((v) => pathKey(v.path) === targetKey);
-    const next =
-      existsIdx >= 0
-        ? videosRef.current.map((v, idx) => (idx === existsIdx ? { ...item, id: v.id } : v))
-        : [...videosRef.current, item];
-    videosRef.current = next;
-    setVideos(next);
-  };
-
-  const runAndReport = async (
-    task: () => Promise<NativeInvocationResult>,
-    onSuccess?: (res: NativeInvocationResult) => void
-  ) => {
-    busyRef.current = true;
-    setIsLoading(true);
+  const handleDownloadEngine = async () => {
+    if (!inClient || isProvisioning) return
+    setIsProvisioning(true)
     try {
-      const res = await task();
-      if (!mountedRef.current) return;
-      await reportResult(res);
-      if (res.ok && onSuccess) onSuccess(res);
-    } catch (err) {
-      if (!mountedRef.current) return;
-      await reportResult({
-        ok: false,
-        code: -1,
-        error: "UNEXPECTED_ERROR",
-        message: t("errUnexpectedOp", { err: err instanceof Error ? err.message : String(err) })
-      });
+      const res = await ensureStreamEngine()
+      if (!mountedRef.current) return
+      await showToast({ style: res.ok ? Toast.Style.Success : Toast.Style.Failure, title: res.message })
+      const nextCap = await probeStreamCapability()
+      if (!mountedRef.current) return
+      capabilityRef.current = nextCap
+      setCapability(nextCap)
     } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setIsLoading(false);
+      if (mountedRef.current) setIsProvisioning(false)
     }
-  };
+  }
 
-  const handleLinkPrimary = async () => {
-    if (!requireClient()) return;
-    if (link.directExt) {
-      await runAndReport(
-        () => downloadDirectVideo(link.url, snapshot.saveDir),
-        (res) => {
-          const data = res.data as { path?: unknown; size?: unknown } | undefined;
-          if (typeof data?.path === "string" && data.path) {
-            appendDownloadedVideo(data.path, typeof data.size === "number" ? data.size : undefined);
-          }
-        }
-      );
-    } else {
-      await runAndReport(() => copyYtDlpCommand(link.url, snapshot.saveDir, currentQuality));
+  const handleChooseSaveDir = async (): Promise<string> => {
+    if (!inClient) {
+      await showToast({ style: Toast.Style.Failure, title: t('errHostRequired') })
+      return ''
     }
-  };
-
-  const handleCopyCommand = async () => {
-    if (!requireClient()) return;
-    await runAndReport(() => copyYtDlpCommand(link.url, snapshot.saveDir, currentQuality));
-  };
-
-  const handleOpenFolder = async () => {
-    if (!requireClient()) return;
-    const res = await openLocalVideoFile(snapshot.saveDir);
-    if (!res.ok) await reportResult(res);
-  };
-
-  const handleOpenVideo = async (path: string) => {
-    const res = await openLocalVideoFile(path);
-    if (!res.ok) await reportResult(res);
-  };
-
-  const handleShowVideo = async (path: string) => {
-    const res = await openLocalVideoFolder(path);
-    if (!res.ok) await reportResult(res);
-  };
-
-  const handleTrashChecked = async () => {
-    const targets = selectedVideos;
-    if (targets.length === 0) {
-      setStatusBanner(t("bannerCheckBeforeTrash"));
-      return;
+    const res = await selectVideoSaveDir(saveDirRef.current || undefined)
+    if (!mountedRef.current) return ''
+    if (!res.ok || !res.data) {
+      if (res.errorCode !== 'CANCELED') {
+        await showToast({ style: Toast.Style.Failure, title: res.message })
+      }
+      return ''
     }
-    const preview = targets
-      .slice(0, 5)
-      .map((v) => v.name)
-      .join("\n");
-    const more = targets.length > 5 ? t("moreFilesCount", { count: targets.length }) : "";
-    const confirmed = await confirmAlert({
-      title: t("confirmTrashTitle", { count: targets.length }),
-      message: t("confirmTrashMsg", { size: formatBytes(selectedTotalBytes), preview, more }),
-      primaryAction: { title: t("actionMoveToTrash"), style: "destructive" },
-      dismissAction: { title: t("actionCancel") }
-    });
-    if (!confirmed) {
-      setStatusBanner(t("bannerTrashCancelled"));
-      return;
+    saveDirRef.current = res.data.directoryPath
+    setSaveDir(res.data.directoryPath)
+    await saveVideoDirPreference(res.data.directoryPath)
+    await showToast({ style: Toast.Style.Success, title: res.message })
+    return res.data.directoryPath
+  }
+
+  const handleProbeUrl = async (targetRawUrl?: string) => {
+    const url = extractStreamUrl(targetRawUrl ?? searchText)
+    if (!inClient) {
+      await showToast({ style: Toast.Style.Failure, title: t('errHostRequired') })
+      return
     }
-    busyRef.current = true;
-    setIsLoading(true);
-    setTrashingIds(targets.map((v) => v.id));
+    if (!url) {
+      await showToast({ style: Toast.Style.Failure, title: t('errInvalidUrl') })
+      return
+    }
+    if (capabilityRef.current.status === 'needs_provisioning') {
+      await handleDownloadEngine()
+      return
+    }
+    if (capabilityRef.current.status !== 'ready') {
+      await showToast({ style: Toast.Style.Failure, title: t('errEngineNotReady') })
+      return
+    }
+
+    const seq = ++probeSeqRef.current
+    setProbingUrl(url)
+    setProbeError(null)
     try {
-      const res = await trashLocalVideoFiles(
-        targets.map((v) => v.path),
-        targets
-      );
-      if (!mountedRef.current) return;
-      const failedText =
-        res.failed.length > 0
-          ? t("trashFailedPart", {
-              count: res.failed.length,
-              details: res.failed
-                .slice(0, 3)
-                .map((f) => `${baseName(f.path)} (${f.reason})`)
-                .join(", ")
-            })
-          : "";
-      const message =
-        res.deletedCount > 0
-          ? t("msgTrashedCount", { count: res.deletedCount, size: formatBytes(res.freedBytes), failed: failedText })
-          : t("msgNoneTrashed", { failed: failedText });
-      setStatusBanner(message);
-      await showToast({
-        style: res.failed.length === 0 ? Toast.Style.Success : Toast.Style.Failure,
-        title: message
-      });
-      const failedKeys = new Set(res.failed.map((f) => pathKey(f.path)));
-      const targetKeys = new Set(targets.map((t) => pathKey(t.path)));
-      const remaining = videosRef.current.filter((v) => {
-        const key = pathKey(v.path);
-        return !targetKeys.has(key) || failedKeys.has(key);
-      });
-      videosRef.current = remaining;
-      setVideos(remaining);
-      const remainingIds = new Set(remaining.map((v) => v.id));
-      setCheckedIds((prev) => prev.filter((id) => remainingIds.has(id)));
+      const res = await probeVideoStream(url)
+      if (!mountedRef.current || seq !== probeSeqRef.current) return
+      if (!res.ok || !res.data) {
+        setParsed(null)
+        setProbeError({ url, message: res.message })
+        await showToast({ style: Toast.Style.Failure, title: res.message })
+        return
+      }
+      setParsed(res.data)
+      setProbeError(null)
+      setSelectedTrackId('auto')
+      await showToast({ style: Toast.Style.Success, title: res.message })
     } finally {
-      busyRef.current = false;
-      if (mountedRef.current) {
-        setIsLoading(false);
-        setTrashingIds([]);
+      if (mountedRef.current && seq === probeSeqRef.current) {
+        setProbingUrl('')
       }
     }
-  };
+  }
 
-  const maxVideoBytes = Math.max(1, ...filteredVideos.map((v) => v.sizeBytes ?? 0));
-  const allChecked = filteredVideos.length > 0 && filteredVideos.every((v) => checkedSet.has(v.id));
-  const someChecked = filteredVideos.some((v) => checkedSet.has(v.id));
+  const handleCancelActiveTask = async () => {
+    const taskId = activeTaskIdRef.current
+    if (!taskId) return
+    const res = await cancelVideoStreamTask(taskId)
+    if (!mountedRef.current) return
+    await showToast({ style: res.ok ? Toast.Style.Success : Toast.Style.Failure, title: res.message })
+  }
 
-  const linkSummary = !link.url
-    ? t("errNoStreamUrl")
-    : link.directExt
-      ? t("linkSummaryDirect", { ext: link.directExt.toUpperCase() })
-      : t("linkSummaryCmd", { platform: link.platform.name, badge: currentQuality.badge });
-  const summaryText = isImporting
-    ? t("summaryImporting", { dirs: importProgress?.visitedDirs ?? 0, files: importProgress?.matchedFiles ?? 0 })
-    : !inClient
-      ? t("outsideClient")
-      : statusBanner
-        ? statusBanner
-        : videos.length === 0
-          ? t("summaryEmptyList", { link: linkSummary })
-          : t("summaryWithList", { link: linkSummary, count: filteredVideos.length, selected: selectedVideos.length, size: formatBytes(selectedTotalBytes) });
+  const handleStartDownload = async () => {
+    if (!inClient) {
+      await showToast({ style: Toast.Style.Failure, title: t('errHostRequired') })
+      return
+    }
+    if (activeTaskIdRef.current) return
+    if (capabilityRef.current.status === 'needs_provisioning') {
+      await handleDownloadEngine()
+      return
+    }
+    if (capabilityRef.current.status !== 'ready') {
+      await showToast({ style: Toast.Style.Failure, title: t('errEngineNotReady') })
+      return
+    }
+    if (!extractedUrl) {
+      await showToast({ style: Toast.Style.Failure, title: t('errInvalidUrl') })
+      return
+    }
 
-  const linkPrimaryTitle = !link.url
-    ? t("actionRereadClipboard")
-    : link.directExt
-      ? t("actionDownloadDirect")
-      : t("actionCopyYtDlpBadge", { badge: currentQuality.badge });
+    let targetDir = saveDirRef.current
+    if (!targetDir) {
+      targetDir = await handleChooseSaveDir()
+      if (!targetDir) return
+    }
 
-  const pickFilesAction = () =>
-    Action({
-      title: t("actionPickFiles"),
-      icon: Icon.Plus,
-      shortcut: { modifiers: ["ctrl"], key: "o" },
-      onAction: handlePickFiles
-    });
+    const taskId = nextMessageId('stream')
+    activeTaskIdRef.current = taskId
+    const displayTitle = activeParsed?.title || extractedUrl
+    setActiveTask({ taskId, title: displayTitle, url: extractedUrl, percent: 0, audioOnly: isAudioOnly })
 
-  const pickFolderAction = () =>
-    Action({
-      title: t("actionPickFolder"),
-      icon: Icon.Folder,
-      shortcut: { modifiers: ["ctrl", "shift"], key: "o" },
-      onAction: handlePickFolder
-    });
+    try {
+      const maxRate = RATE_LIMIT_MAP[rateLimitKey] ?? 0
+      const res = await runVideoStreamDownload({
+        taskId,
+        url: extractedUrl,
+        outputDir: targetDir,
+        ...(!isAudioOnly && selectedTrackId !== 'auto' ? { trackId: selectedTrackId } : {}),
+        preferAudioOnly: isAudioOnly,
+        ...(isAudioOnly ? { audioFormat } : { mergeContainer }),
+        ...(maxRate > 0 ? { maxRateBytesPerSec: maxRate } : {}),
+        overwrite
+      })
+      if (!mountedRef.current) return
+      await showToast({ style: res.ok ? Toast.Style.Success : Toast.Style.Failure, title: res.message })
+      if (res.ok && res.data) {
+        const entry: StreamHistoryEntry = {
+          id: res.data.taskId,
+          title: activeParsed?.title || res.data.outputFileName,
+          url: extractedUrl,
+          outputDir: targetDir,
+          outputFileName: res.data.outputFileName,
+          outputPath: res.data.outputPath,
+          outputBytes: res.data.outputBytes,
+          durationMs: res.data.durationMs,
+          audioOnly: isAudioOnly,
+          createdAt: Date.now()
+        }
+        const nextHistory = [entry, ...historyRef.current.filter((h) => h.id !== entry.id)]
+        historyRef.current = nextHistory
+        setHistory(nextHistory)
+        await saveStreamHistory(nextHistory)
+      }
+    } finally {
+      if (activeTaskIdRef.current === taskId) {
+        activeTaskIdRef.current = null
+      }
+      if (mountedRef.current) {
+        setActiveTask(null)
+      }
+    }
+  }
 
-  const clearListAction = () =>
-    Action({
-      title: t("actionClearList"),
-      icon: Icon.Trash,
-      style: Action.Style.Destructive,
-      shortcut: { modifiers: ["ctrl", "shift"], key: "backspace" },
-      onAction: handleClearVideos
-    });
+  const handleRemoveHistory = async (id: string) => {
+    const next = historyRef.current.filter((item) => item.id !== id)
+    historyRef.current = next
+    setHistory(next)
+    await saveStreamHistory(next)
+    await showToast({ style: Toast.Style.Success, title: t('msgHistoryRemoved') })
+  }
 
-  const trashAction = () =>
-    Action({
-      title: t("actionTrashSelected", { count: selectedVideos.length, size: formatBytes(selectedTotalBytes) }),
-      icon: Icon.Trash,
-      style: Action.Style.Destructive,
-      onAction: handleTrashChecked
-    });
+  const handleClearHistory = async () => {
+    historyRef.current = []
+    setHistory([])
+    await saveStreamHistory([])
+    await showToast({ style: Toast.Style.Success, title: t('msgHistoryCleared') })
+  }
 
-  const linkActions = () =>
-    ActionPanel({
+  const keyword = extractedUrl ? '' : searchText.trim().toLowerCase()
+  const filteredHistory = history.filter((item) => {
+    if (!keyword) return true
+    return `${item.title} ${item.outputFileName} ${item.url}`.toLowerCase().includes(keyword)
+  })
+
+  const engineLabel = !capChecked
+    ? t('engineChecking')
+    : capability.status === 'ready'
+      ? t('engineReady')
+      : capability.status === 'needs_provisioning'
+        ? t('engineNeedsProvision')
+        : t('engineUnsupported')
+
+  const trackOptions = [
+    { label: isAudioOnly ? t('trackAudioOnly') : t('trackAutoBest'), value: 'auto' },
+    ...(!isAudioOnly && activeParsed
+      ? activeParsed.tracks.map((tr) => ({
+          label: formatTrackOptionLabel(tr),
+          value: tr.trackId
+        }))
+      : [])
+  ]
+
+  const globalSection = () =>
+    ActionPanel.Section({
+      title: t('sectionActions'),
       children: [
         Action({
-          title: linkPrimaryTitle,
-          icon: !link.url ? Icon.ArrowClockwise : link.directExt ? Icon.Download : Icon.Clipboard,
-          onAction: !link.url
-            ? async () => {
-                setStatusBanner("");
-                await refreshHostMeta();
-              }
-            : handleLinkPrimary
+          title: t('actionChooseDir'),
+          icon: Icon.Folder,
+          shortcut: { modifiers: ['ctrl'], key: 'o' },
+          onAction: () => {
+            void handleChooseSaveDir()
+          }
         }),
         Action({
-          title: t("actionOpenVideoFolder"),
-          icon: Icon.Folder,
-          onAction: handleOpenFolder
+          title: t('actionReloadClipboard'),
+          icon: Icon.ArrowClockwise,
+          shortcut: { modifiers: ['ctrl'], key: 'r' },
+          onAction: () => {
+            void initializePlugin(true)
+          }
         }),
-        ...(link.url && link.directExt
+        ...(saveDir
           ? [
               Action({
-                title: t("actionCopyYtDlpBadge", { badge: currentQuality.badge }),
-                icon: Icon.Clipboard,
-                onAction: handleCopyCommand
+                title: t('actionOpenDir'),
+                icon: Icon.ArrowRight,
+                onAction: async () => {
+                  const res = await openVideoPath(saveDir)
+                  if (!res.ok) await showToast({ style: Toast.Style.Failure, title: res.message })
+                }
               })
             ]
           : []),
-        ...(selectedVideos.length > 0 ? [trashAction()] : []),
-        ActionPanel.Section({
-          title: t("sectionList"),
-          children: [
-            pickFilesAction(),
-            pickFolderAction(),
-            ...(videos.length > 0 ? [clearListAction()] : [])
-          ]
-        })
-      ]
-    });
-
-  const leftNavNodes = [
-    List.Item({
-      id: "nav-current-link",
-      title: link.url ? t("navCurrentLinkWithPlat", { platform: link.platform.name }) : t("navCurrentLink"),
-      subtitle: link.url || t("navCurrentLinkSub"),
-      icon: Icon.Link,
-      accessories: [
-        {
-          tag: {
-            value: !link.url ? t("tagUnrecognized") : link.directExt ? t("tagDirectDownloadable") : t("handlerCopyCmd")
-          }
-        }
-      ],
-      actions: linkActions()
-    }),
-    ...getStreamPlatforms().map((platform) => {
-      const isDetected = Boolean(link.url) && link.platform.id === platform.id;
-      return List.Item({
-        id: `nav-plat-${platform.id}`,
-        title: platform.name,
-        subtitle: platform.features,
-        icon: Icon.Globe,
-        accessories: [{ tag: { value: isDetected ? t("tagCurrentLink") : platform.handlerName } }],
-        actions: linkActions()
-      });
-    })
-  ];
-
-  const subListItems = filteredVideos.map((video) => {
-    const isChecked = checkedSet.has(video.id);
-    const isTrashing = trashingIds.includes(video.id);
-    const dateStr = video.mtimeMs > 0 ? new Date(video.mtimeMs).toLocaleDateString(getLocale()) : "";
-
-    return List.Item({
-      id: `vid-item-${video.id}`,
-      title: video.name,
-      subtitle: dateStr ? `${video.path} · ${dateStr}` : video.path,
-      icon: Icon.Video,
-      checkable: true,
-      checked: isChecked,
-      onCheckChange: () => toggleVideoCheck(video.id),
-      onToggleCheck: () => toggleVideoCheck(video.id),
-      accessories: [
-        ...(video.sizeBytes !== null ? [{ progress: Math.min(1, video.sizeBytes / maxVideoBytes) }] : []),
-        { tag: { value: video.sourceDirLabel } },
-        { text: formatVideoSize(video.sizeBytes) }
-      ],
-      actions: ActionPanel({
-        children: [
-          Action({
-            title: t("actionOpenDefault"),
-            icon: Icon.Play,
-            onAction: () => handleOpenVideo(video.path)
-          }),
-          Action({
-            title: t("actionRevealInExplorer"),
-            icon: Icon.Folder,
-            onAction: () => handleShowVideo(video.path)
-          }),
-          Action({
-            title: isChecked ? t("actionUncheck") : t("actionCheck"),
-            icon: Icon.CheckCircle,
-            onAction: () => toggleVideoCheck(video.id)
-          }),
-          ...(selectedVideos.length > 0 ? [trashAction()] : []),
-          ActionPanel.Section({
-            title: t("sectionList"),
-            children: [
-              ...(isTrashing
-                ? []
-                : [
-                    Action({
-                      title: t("actionRemoveFromList"),
-                      icon: Icon.Minus,
-                      shortcut: { modifiers: ["ctrl"], key: "backspace" },
-                      onAction: () => handleRemoveVideo(video)
-                    })
-                  ]),
-              pickFilesAction(),
-              pickFolderAction(),
+        ...(history.length > 0
+          ? [
               Action({
-                title: allChecked ? t("actionUnselectAll") : t("actionSelectAll"),
-                icon: Icon.CheckCircle,
-                shortcut: { modifiers: ["ctrl"], key: "a" },
-                onAction: toggleAllVisible
+                title: t('actionClearHistory'),
+                icon: Icon.Trash,
+                style: Action.Style.Destructive,
+                onAction: () => {
+                  void handleClearHistory()
+                }
+              })
+            ]
+          : [])
+      ]
+    })
+
+  const activeItems = activeTask
+    ? [
+        List.Item({
+          id: `stream-active-${activeTask.taskId}`,
+          title: activeTask.title,
+          subtitle: activeTask.url,
+          icon: Icon.Download,
+          accessories: [
+            { progress: activeTask.percent / 100 },
+            { tag: { value: t('statusRunning', { percent: activeTask.percent }) } }
+          ],
+          actions: ActionPanel({
+            title: activeTask.title,
+            children: [
+              Action({
+                title: t('actionCancelActive'),
+                icon: Icon.Stop,
+                style: Action.Style.Destructive,
+                onAction: handleCancelActiveTask
               }),
-              clearListAction()
+              globalSection()
             ]
           })
+        })
+      ]
+    : []
+
+  const historyItems = filteredHistory.map((item) =>
+    List.Item({
+      id: `stream-history-${item.id}`,
+      title: item.title,
+      subtitle: item.audioOnly
+        ? t('historySubAudio', { size: formatBytes(item.outputBytes), dir: item.outputDir })
+        : t('historySubVideo', { size: formatBytes(item.outputBytes), dir: item.outputDir }),
+      icon: item.audioOnly ? Icon.Music : Icon.Video,
+      accessories: [{ tag: { value: t('statusCompleted') } }, { text: formatBytes(item.outputBytes) }],
+      actions: ActionPanel({
+        title: item.title,
+        children: [
+          Action({
+            title: t('actionOpenFile'),
+            icon: Icon.ArrowRight,
+            onAction: async () => {
+              const res = await openVideoPath(item.outputPath)
+              if (!res.ok) await showToast({ style: Toast.Style.Failure, title: res.message })
+            }
+          }),
+          Action({
+            title: t('actionRevealFile'),
+            icon: Icon.Folder,
+            onAction: async () => {
+              const res = await revealVideoPath(item.outputPath)
+              if (!res.ok) await showToast({ style: Toast.Style.Failure, title: res.message })
+            }
+          }),
+          Action({
+            title: t('actionCopyUrl'),
+            icon: Icon.Clipboard,
+            onAction: async () => {
+              const res = await copyVideoUrl(item.url)
+              await showToast({ style: res.ok ? Toast.Style.Success : Toast.Style.Failure, title: res.message })
+            }
+          }),
+          Action({
+            title: t('actionRemoveHistory'),
+            icon: Icon.Minus,
+            onAction: () => handleRemoveHistory(item.id)
+          }),
+          globalSection()
         ]
       })
-    });
-  });
+    })
+  )
 
-  const emptyText = !inClient
-    ? t("outsideClient")
-    : keyword && videos.length > 0
-      ? t("emptyNoMatch")
-      : t("emptyNoFiles");
+  const summaryText = !inClient
+    ? t('summaryOutside')
+    : t('summaryNormal', {
+        engine: engineLabel,
+        active: activeTask ? 1 : 0,
+        history: history.length,
+        dir: saveDir || t('summaryDirUnset')
+      })
+
+  const filterBarActions = activeTask
+    ? [
+        {
+          id: 'cancel-task',
+          label: t('btnCancelTask'),
+          title: t('btnCancelTask'),
+          style: 'secondary' as const,
+          onAction: () => {
+            void handleCancelActiveTask()
+          }
+        },
+        {
+          id: 'choose-dir',
+          label: t('btnChooseDir'),
+          title: t('btnChooseDir'),
+          style: 'secondary' as const,
+          onAction: () => {
+            void handleChooseSaveDir()
+          }
+        }
+      ]
+    : capability.status === 'needs_provisioning'
+      ? [
+          {
+            id: 'download-engine',
+            label: t('btnDownloadEngine'),
+            title: t('btnDownloadEngine'),
+            style: 'primary' as const,
+            onAction: () => {
+              void handleDownloadEngine()
+            }
+          },
+          {
+            id: 'choose-dir',
+            label: t('btnChooseDir'),
+            title: t('btnChooseDir'),
+            style: 'secondary' as const,
+            onAction: () => {
+              void handleChooseSaveDir()
+            }
+          }
+        ]
+      : activeParsed
+        ? [
+            {
+              id: 'start-download',
+              label: t('btnStartDownload'),
+              title: t('btnStartDownload'),
+              style: 'primary' as const,
+              onAction: () => {
+                void handleStartDownload()
+              }
+            },
+            {
+              id: 'probe-link',
+              label: t('btnProbeLink'),
+              title: t('btnProbeLink'),
+              style: 'secondary' as const,
+              onAction: () => {
+                void handleProbeUrl()
+              }
+            }
+          ]
+        : [
+            {
+              id: 'probe-link',
+              label: t('btnProbeLink'),
+              title: t('btnProbeLink'),
+              style: 'primary' as const,
+              onAction: () => {
+                void handleProbeUrl()
+              }
+            },
+            {
+              id: 'choose-dir',
+              label: t('btnChooseDir'),
+              title: t('btnChooseDir'),
+              style: 'secondary' as const,
+              onAction: () => {
+                void handleChooseSaveDir()
+              }
+            }
+          ]
+
+  const previewTitle = isProbing
+    ? t('previewProbingTitle')
+    : activeParsed
+      ? activeParsed.title
+      : activeProbeError
+        ? t('previewFailedTitle')
+        : t('previewIdleTitle')
+  const previewSubtitle = isProbing
+    ? t('previewProbingSub', { url: extractedUrl })
+    : activeParsed
+      ? activeParsed.webpageUrl || activeParsed.url
+      : activeProbeError
+        ? activeProbeError.message
+        : t('previewIdleSub')
+  const previewBadge =
+    capability.status === 'needs_provisioning'
+      ? t('previewBadgeProvision')
+      : isProbing
+        ? t('previewBadgeProbing')
+        : activeParsed
+          ? t('previewBadgeParsed')
+          : activeProbeError
+            ? t('previewBadgeFailed')
+            : t('previewBadgeIdle')
 
   return List({
-    ...fileInputProps,
-    isLoading: isLoading || isImporting,
-    searchBarPlaceholder: t("searchPlaceholder"),
-    onSearchTextChange: (text: string) => setSearchText(text),
+    isLoading: isProbing || Boolean(activeTask) || isProvisioning,
     isShowingDetail: false,
+    searchBarPlaceholder: t('searchPlaceholder'),
+    searchText,
+    onSearchTextChange: setSearchText,
     actions: ActionPanel({
       children: [
-        pickFilesAction(),
-        pickFolderAction(),
-        Action({
-          title: t("actionRereadClipboard"),
-          icon: Icon.ArrowClockwise,
-          onAction: () => {
-            setStatusBanner("");
-            void refreshHostMeta();
-          }
-        }),
-        Action({
-          title: t("actionOpenVideoFolder"),
-          icon: Icon.Folder,
-          onAction: handleOpenFolder
-        })
+        ...(activeTask
+          ? [
+              Action({
+                title: t('actionCancelActive'),
+                icon: Icon.Stop,
+                style: Action.Style.Destructive,
+                onAction: handleCancelActiveTask
+              })
+            ]
+          : capability.status === 'needs_provisioning'
+            ? [
+                Action({
+                  title: t('actionDownloadEngine'),
+                  icon: Icon.Download,
+                  onAction: handleDownloadEngine
+                })
+              ]
+            : activeParsed
+              ? [
+                  Action({
+                    title: t('actionStartDownload'),
+                    icon: Icon.Download,
+                    onAction: handleStartDownload
+                  }),
+                  Action({
+                    title: t('actionProbeUrl'),
+                    icon: Icon.MagnifyingGlass,
+                    onAction: () => handleProbeUrl()
+                  })
+                ]
+              : [
+                  Action({
+                    title: t('actionProbeUrl'),
+                    icon: Icon.MagnifyingGlass,
+                    onAction: () => handleProbeUrl()
+                  }),
+                  Action({
+                    title: t('actionStartDownload'),
+                    icon: Icon.Download,
+                    onAction: handleStartDownload
+                  })
+                ]),
+        globalSection()
       ]
     }),
     searchBarAccessory: List.Dropdown({
-      tooltip: t("qualityTooltip"),
-      value: selectedQuality,
-      onChange: (val) => setSelectedQuality(val as VideoQualityPresetId),
-      children: qualityPresets.map((preset) =>
-        List.Dropdown.Item({
-          title: preset.name,
-          value: preset.id
-        })
-      )
+      tooltip: t('dropdownTooltip'),
+      value: outputMode,
+      onChange: (val) => setOutputMode(val as OutputModePreset),
+      children: [
+        List.Dropdown.Item({ title: t('modeVideoMp4'), value: 'video:mp4' }),
+        List.Dropdown.Item({ title: t('modeVideoMkv'), value: 'video:mkv' }),
+        List.Dropdown.Item({ title: t('modeVideoWebm'), value: 'video:webm' }),
+        List.Dropdown.Item({ title: t('modeAudioMp3'), value: 'audio:mp3' }),
+        List.Dropdown.Item({ title: t('modeAudioFlac'), value: 'audio:flac' }),
+        List.Dropdown.Item({ title: t('modeAudioM4a'), value: 'audio:m4a' })
+      ]
     }),
     filterBar: {
       summaryText,
-      actions: [
+      actions: filterBarActions
+    },
+    workbenchPanel: {
+      title: t('wbTitle'),
+      subtitle: t('wbSubtitle'),
+      fields: [
         {
-          id: "pick-files",
-          label: t("btnPickFiles"),
-          title: t("btnPickFiles"),
-          style: "secondary",
-          onAction: handlePickFiles
+          id: 'wb-track',
+          label: t('wbFieldTrack'),
+          type: 'select',
+          value: selectedTrackId,
+          onChange: (val) => setSelectedTrackId(String(val)),
+          options: trackOptions
+        },
+        isAudioOnly
+          ? {
+              id: 'wb-audio-format',
+              label: t('wbFieldAudioFormat'),
+              type: 'select',
+              value: audioFormat,
+              onChange: (val) => setOutputMode(`audio:${String(val)}` as OutputModePreset),
+              options: [
+                { label: 'MP3', value: 'mp3' },
+                { label: 'FLAC', value: 'flac' },
+                { label: 'M4A', value: 'm4a' }
+              ]
+            }
+          : {
+              id: 'wb-container',
+              label: t('wbFieldContainer'),
+              type: 'select',
+              value: mergeContainer,
+              onChange: (val) => setOutputMode(`video:${String(val)}` as OutputModePreset),
+              options: [
+                { label: 'MP4', value: 'mp4' },
+                { label: 'MKV', value: 'mkv' },
+                { label: 'WebM', value: 'webm' }
+              ]
+            },
+        {
+          id: 'wb-rate-limit',
+          label: t('wbFieldRateLimit'),
+          type: 'select',
+          value: rateLimitKey,
+          onChange: (val) => setRateLimitKey(String(val)),
+          options: RATE_LIMIT_CHOICES.map((choice) => ({
+            label: t(choice.labelKey),
+            value: choice.value
+          }))
         },
         {
-          id: "pick-folder",
-          label: t("btnPickFolder"),
-          title: t("btnPickFolder"),
-          style: "secondary",
-          onAction: handlePickFolder
+          id: 'wb-overwrite',
+          label: t('wbFieldOverwrite'),
+          type: 'toggle',
+          value: overwrite,
+          onChange: (val) => setOverwrite(Boolean(val))
+        },
+        {
+          id: 'wb-save-dir',
+          label: t('wbFieldOutputDir'),
+          type: 'info',
+          value: saveDir || t('wbOutputDirUnset')
+        },
+        {
+          id: 'wb-engine',
+          label: t('wbFieldEngine'),
+          type: 'info',
+          value: engineLabel
         }
-      ]
+      ],
+      previewCard: {
+        title: previewTitle,
+        badge: previewBadge,
+        subtitle: previewSubtitle,
+        ...(activeParsed?.thumbnail ? { imageUrl: activeParsed.thumbnail } : {}),
+        metrics: [
+          { label: t('metricUploader'), value: activeParsed?.uploader || t('uploaderUnknown') },
+          { label: t('metricDuration'), value: formatDuration(activeParsed?.durationSec) },
+          { label: t('metricTracks'), value: t('tracksCountVal', { count: activeParsed?.tracks.length ?? 0 }) },
+          { label: t('metricEngine'), value: engineLabel }
+        ]
+      }
     },
     subList: {
-      title: t("subListTitle", { count: filteredVideos.length, size: formatBytes(selectedTotalBytes) }),
-      subtitle: snapshot.saveDir,
-      emptyText,
-      checkable: filteredVideos.length > 0,
-      checked: allChecked ? true : someChecked ? "indeterminate" : false,
-      onCheckChange: () => toggleAllVisible(),
-      items: subListItems
+      title: t('subListTitle', { active: activeItems.length, history: historyItems.length }),
+      subtitle: saveDir || t('summaryDirUnset'),
+      emptyText: !inClient
+        ? t('outsideClient')
+        : keyword
+          ? t('subListNoMatch')
+          : t('subListEmpty'),
+      items: [...activeItems, ...historyItems]
     },
     children: [
       List.Section({
-        title: t("sectionLinksTitle"),
-        subtitle: t("sectionLinksSub"),
-        children: leftNavNodes
+        title: t('sectionActive', { count: activeItems.length }),
+        children: activeItems
+      }),
+      List.Section({
+        title: t('sectionHistory', { count: historyItems.length }),
+        children: historyItems
       })
     ]
-  });
+  })
 }
 
-export default VideoDownloaderCommand;
+export default VideoDownloaderCommand

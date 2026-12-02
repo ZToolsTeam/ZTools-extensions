@@ -2,7 +2,8 @@
   "id": "batch-rename",
   "name": "批量重命名",
   "description": "选择或拖入文件/文件夹批量改名：查找替换、加前缀 / 后缀 / 当天日期前缀、追加序号、去括号、下划线或全小写规范，执行前预览并确认，本次打开期间可撤销",
-  "version": "2.0.16",
+  "version": "2.0.17",
+  "minAppVersion": "1.1.8.0",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -41,7 +42,11 @@
         "files",
         "prefix",
         "suffix",
-        "numbering"
+        "numbering",
+        "bulk rename",
+        "rename files",
+        "file renamer",
+        "find replace filename"
       ],
       "screenshots": [
         {
@@ -54,5 +59,17 @@
     {
       "path": "screenshots/01.png"
     }
+  ],
+  "keywords": [
+    "批量重命名",
+    "批量改名",
+    "重命名",
+    "改文件名",
+    "统一改名",
+    "加前缀",
+    "加后缀",
+    "加序号",
+    "替换文件名",
+    "文件改名"
   ]
 }

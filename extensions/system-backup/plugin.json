@@ -1,8 +1,9 @@
 {
   "id": "system-backup",
   "name": "配置快照备份",
-  "description": "将 Hosts、SSH、Git、终端与编辑器配置打包为本地快照，并解压到新目录取回文件",
-  "version": "2.0.11",
+  "description": "基于显式路径授权与宿主归档薄原语（零外部依赖，支持 Windows / macOS 双端），默认硬排除私钥与敏感凭据并拦截 hosts 等系统特权文件，生成带逐文件 SHA-256 清单的真实 ZIP 快照，恢复前自动检测路径穿越、展示同名冲突并备份回滚",
+  "version": "3.0.0",
+  "minAppVersion": "1.3.0.4",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -10,9 +11,15 @@
     "系统工具"
   ],
   "categoryId": "system",
+  "requiredCapabilities": [
+    "archive.list",
+    "archive.extract",
+    "archive.create"
+  ],
   "permissions": [
     "fs",
-    "system"
+    "dialog",
+    "shell"
   ],
   "requireAdmin": false,
   "nativeComponents": [],
@@ -22,22 +29,32 @@
       "platform": "windows",
       "runtime": "electron",
       "arch": "any"
+    },
+    {
+      "id": "macos-electron-any",
+      "platform": "macos",
+      "runtime": "electron",
+      "arch": "any"
     }
   ],
-  "minAppVersion": "1.1.8.9",
   "defaultLocale": "zh-CN",
   "i18n": {
     "en-US": {
       "name": "Config Snapshot Backup",
-      "description": "Package Hosts, SSH, Git, terminal, and editor configs into local snapshots and extract them to a new folder when needed.",
+      "description": "Explicitly authorized config snapshot backup and safe restore for Windows & macOS with zero external dependencies. Excludes private keys/credentials by default, blocks privileged system files like hosts, embeds per-file SHA-256 manifest JSON in real ZIP archives, and previews conflicts with rollback protection before restore.",
       "keywords": [
         "backup",
         "dotfiles",
         "config",
         "snapshot",
-        "ssh",
-        "git",
-        "hosts"
+        "zip",
+        "sha256",
+        "restore",
+        "rollback",
+        "config backup",
+        "restore settings",
+        "system backup",
+        "archive config"
       ],
       "screenshots": [
         {
@@ -53,5 +70,14 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "配置备份",
+    "快照备份",
+    "备份设置",
+    "还原配置",
+    "系统快照",
+    "配置恢复",
+    "backup"
   ]
 }

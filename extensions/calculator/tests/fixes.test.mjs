@@ -24,7 +24,8 @@ const seedHistory = (items) => host.storage.set(HISTORY_KEY, JSON.stringify(item
 test('列表是受控输入框：填入示例后输入框显示示例、结果行被选中，Enter 复制的是新结果', async () => {
   const view = await mount(CalculatorCommand)
   assert.equal(view.tree().props.searchText, '')
-  await view.run(view.item('eg-1'), '填入搜索框并计算')
+  const sqrtExample = view.item((it) => String(it.props.id).startsWith('eg-') && it.props.title === 'sqrt(65536)')
+  await view.run(sqrtExample, '填入搜索框并计算')
   assert.equal(view.tree().props.searchText, 'sqrt(65536)', '输入框应显示被填入的示例')
   assert.equal(view.tree().props.selectedItemId, 'calc-success', '应选中新算出的结果行')
   const result = view.item('calc-success')
@@ -152,7 +153,8 @@ test('单位换算支持负数', () => {
   assert.equal(evaluateCalculatorQuery('-16px to rem').formattedAnswer, '-1 rem')
   assert.equal(evaluateCalculatorQuery('-2.5rem to px').formattedAnswer, '-40 px')
   assert.equal(evaluateCalculatorQuery('+5 km to m').formattedAnswer, '5000 m')
-  assert.equal(evaluateCalculatorQuery('-273.15 c to k').formattedAnswer, '0 °K')
+  // 开尔文是绝对温标，符号不带度号（K 而不是 °K）
+  assert.equal(evaluateCalculatorQuery('-273.15 c to k').formattedAnswer, '0 K')
   assert.equal(evaluateCalculatorQuery('-0.001 c to c').formattedAnswer, '0 °C', '舍入后的 -0 应显示为 0')
 })
 

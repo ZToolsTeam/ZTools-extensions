@@ -1,7 +1,7 @@
 {
   "id": "vscode-projects",
   "name": "最近项目",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "description": "聚合检索 VS Code、Cursor、Trae、Windsurf 与 JetBrains 的本地最近项目，查看 Git 分支并打开编辑器或终端",
   "author": "ZTools Team",
   "category": [
@@ -75,7 +75,12 @@
         "jetbrains",
         "ide",
         "git",
-        "recent"
+        "recent",
+        "recent projects",
+        "ide projects",
+        "workspace",
+        "open project",
+        "repo"
       ],
       "features": {
         "projects-all": {
@@ -124,5 +129,15 @@
     {
       "path": "screenshots/03-interactive.png"
     }
+  ],
+  "keywords": [
+    "最近项目",
+    "打开项目",
+    "vscode项目",
+    "cursor项目",
+    "idea项目",
+    "代码仓库",
+    "快速打开工程",
+    "projects"
   ]
 }

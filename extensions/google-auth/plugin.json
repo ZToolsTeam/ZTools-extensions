@@ -1,7 +1,8 @@
 {
   "id": "google-auth",
   "name": "2FA 验证码",
-  "version": "1.0.9",
+  "version": "1.0.10",
+  "minAppVersion": "1.1.8.0",
   "description": "桌面端两步验证动态口令（TOTP）管理工具，支持秒级复制 6 位验证码，密钥加密保存在本机",
   "author": "ZTools Team",
   "entry": "dist/index.js",
@@ -31,7 +32,12 @@
     "otp",
     "验证码",
     "动态口令",
-    "authenticator"
+    "authenticator",
+    "两步验证",
+    "谷歌验证器",
+    "令牌",
+    "安全码",
+    "身份验证器"
   ],
   "category": [
     "安全隐私"
@@ -48,7 +54,12 @@
         "otp",
         "authenticator",
         "security",
-        "codes"
+        "codes",
+        "google authenticator",
+        "two factor",
+        "mfa",
+        "verification code",
+        "token"
       ],
       "screenshots": [
         {

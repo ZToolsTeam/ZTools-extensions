@@ -15,10 +15,9 @@ import {
   isRealElectronHost,
   joinWinPath,
   openRealPath,
-  readRealDirectory,
   scanRealDirectoryTree,
   showRealItemInFolder
-} from './native-ipc.js'
+} from './host-ipc.js'
 import { resolveErrorMessage } from './error-i18n.js'
 
 export const getNotInClientMessage = (): string => t('notInClient')
@@ -123,6 +122,8 @@ export interface AppDataDirItem {
   scope: 'AppData\\Roaming' | 'AppData\\Local'
   sizeBytes: number
   fileCount: number
+  /** 目录体积是否为截断估算下限 */
+  approximate?: boolean
   /** 目录名与之相近的已安装软件（按名称粗略比对，可能不准） */
   similarSoftwareName?: string
 }
@@ -136,6 +137,8 @@ export interface SoftwareListResult {
 export interface AppDataScanResult {
   ok: boolean
   items: AppDataDirItem[]
+  /** 扫描是否触发宿主截断或估算近似 */
+  approximate?: boolean
   error?: string
 }
 
@@ -410,32 +413,54 @@ export async function probeAppDataDirs(softwareList: SoftwareItem[], host?: unkn
     }
 
     const results: AppDataDirItem[] = []
+    const scanErrors: string[] = []
+    let anyApproximate = false
     await Promise.all(
       roots.map(async (root) => {
-        const entries = await readRealDirectory(root.path, host)
-        const dirs = entries
-          .filter((e) => e.isDirectory && !e.name.startsWith('.') && !PROTECTED_APPDATA_DIRS.has(e.name.toLowerCase()))
+        const tree = await scanRealDirectoryTree(root.path, { maxFiles: 120, hostOverride: host })
+        if (tree.error) {
+          scanErrors.push(`${root.scope}: ${tree.error}`)
+        }
+        if (tree.approximate || tree.truncated) {
+          anyApproximate = true
+        }
+        // 直接复用首次扫描返回的 subdirs 汇总，消除对子目录的重复二次 dir: 扫描
+        const dirs = tree.subdirs
+          .filter((sub) => sub.name && !sub.name.startsWith('.') && !PROTECTED_APPDATA_DIRS.has(sub.name.toLowerCase()))
           .slice(0, 12)
 
-        await Promise.all(
-          dirs.map(async (dir) => {
-            const fullPath = dir.path || joinWinPath(root.path, dir.name)
-            const stats = await scanRealDirectoryTree(fullPath, { maxFiles: 120, collectTopN: 5, hostOverride: host })
-            if (stats.totalBytes <= 64 * 1024) return
-            results.push({
-              id: `appdata-${root.scope}-${dir.name}`,
-              folderName: dir.name,
-              fullPath,
-              scope: root.scope,
-              sizeBytes: stats.totalBytes,
-              fileCount: stats.fileCount,
-              similarSoftwareName: findSimilarSoftware(dir.name, softwareList)?.name
-            })
+        for (const sub of dirs) {
+          if (sub.totalBytes <= 64 * 1024) continue
+          if (sub.approximate) anyApproximate = true
+          const fullPath = sub.path || joinWinPath(root.path, sub.name)
+          results.push({
+            id: `appdata-${root.scope}-${sub.name}`,
+            folderName: sub.name,
+            fullPath,
+            scope: root.scope,
+            sizeBytes: sub.totalBytes,
+            fileCount: sub.fileCount,
+            ...(sub.approximate ? { approximate: true } : {}),
+            similarSoftwareName: findSimilarSoftware(sub.name, softwareList)?.name
           })
-        )
+        }
       })
     )
-    return { ok: true, items: results.sort((a, b) => b.sizeBytes - a.sizeBytes) }
+    const sorted = results.sort((a, b) => b.sizeBytes - a.sizeBytes)
+    if (scanErrors.length > 0 && sorted.length === 0 && scanErrors.length >= roots.length) {
+      return {
+        ok: false,
+        items: [],
+        ...(anyApproximate ? { approximate: true } : {}),
+        error: t('scanAppDataFailedWithReason', { reason: scanErrors.join('; ') })
+      }
+    }
+    return {
+      ok: true,
+      items: sorted,
+      ...(anyApproximate ? { approximate: true } : {}),
+      ...(scanErrors.length > 0 ? { error: t('scanAppDataFailedWithReason', { reason: scanErrors.join('; ') }) } : {})
+    }
   } catch (err) {
     return { ok: false, items: [], error: t('scanAppDataFailedWithReason', { reason: errorText(err) }) }
   }

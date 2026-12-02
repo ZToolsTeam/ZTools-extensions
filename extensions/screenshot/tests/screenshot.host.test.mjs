@@ -108,7 +108,7 @@ test('screenshots: 真实 PNG/GIF/BMP 文件头尺寸解析、真实剪贴板回
         assert.equal(params.path, 'D:\\RealShots\\capture_real.png')
         return { text: '截图中的真实报错信息: ECONNREFUSED 127.0.0.1:8080' }
       },
-      clipboard_write_text: ({ text }) => {
+      clipboard_copy_text: ({ text }) => {
         copiedText = text
         return true
       }
@@ -174,4 +174,80 @@ test('screenshots: 真实 PNG/GIF/BMP 文件头尺寸解析、真实剪贴板回
       )
     }
   )
+
+  // 优先调用宿主 image_ocr 接口（不受跨插件 dllplugin_call 拦截）；非方法缺失错误不回退 dllplugin_call
+  let copiedFromImageOcr = ''
+  await withRealElectronWindow(
+    {
+      image_ocr: ({ action, path: targetPath }) => {
+        assert.equal(action, 'recognizeImage')
+        assert.equal(targetPath, 'D:\\RealShots\\host_ocr.png')
+        return { text: '宿主 image_ocr 识别结果' }
+      },
+      dllplugin_call: () => {
+        throw new Error('不应在 image_ocr 可用时调用 dllplugin_call')
+      },
+      clipboard_copy_text: ({ text }) => {
+        copiedFromImageOcr = text
+        return true
+      }
+    },
+    async () => {
+      const mgr = new screenshotsService.ScreenshotsManager()
+      const text = await mgr.extractOcr({
+        id: 'ss-host-ocr',
+        filename: 'host_ocr.png',
+        path: 'D:\\RealShots\\host_ocr.png',
+        width: 100,
+        height: 100,
+        dimensions: '100 x 100',
+        sizeBytes: 1000,
+        formattedSize: '1 KB',
+        createdAt: Date.now(),
+        modifiedAt: Date.now(),
+        formattedDate: '刚刚',
+        pinned: false,
+        ocrText: '',
+        ocrStatus: 'pending'
+      })
+      assert.equal(text, '宿主 image_ocr 识别结果')
+      assert.equal(copiedFromImageOcr, '宿主 image_ocr 识别结果')
+    }
+  )
+
+  await withRealElectronWindow(
+    {
+      image_ocr: () => ({ success: false, error: '路径未由当前窗口授权', errorCode: 'PERMISSION_DENIED' }),
+      dllplugin_call: () => {
+        throw new Error('非 METHOD_NOT_AVAILABLE 错误不应回退 dllplugin_call')
+      }
+    },
+    async () => {
+      const mgr = new screenshotsService.ScreenshotsManager()
+      await assert.rejects(
+        () =>
+          mgr.extractOcr({
+            id: 'ss-host-ocr-err',
+            filename: 'denied.png',
+            path: 'D:\\RealShots\\denied.png',
+            width: 100,
+            height: 100,
+            dimensions: '100 x 100',
+            sizeBytes: 1000,
+            formattedSize: '1 KB',
+            createdAt: Date.now(),
+            modifiedAt: Date.now(),
+            formattedDate: '刚刚',
+            pinned: false,
+            ocrText: '',
+            ocrStatus: 'pending'
+          }),
+        /Permission denied|权限|授权/
+      )
+    }
+  )
+
+  const manifest = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../plugin.json'), 'utf8'))
+  assert.ok(manifest.permissions.includes('shell'), 'screenshot plugin.json 必须包含 shell 权限')
+  assert.ok(manifest.permissions.includes('dialog'), 'screenshot plugin.json 必须包含 dialog 权限')
 }))

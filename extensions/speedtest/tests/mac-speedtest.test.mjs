@@ -60,15 +60,13 @@ test('预设节点单项重测保留名称和分类，中文搜索不会隐藏�
  await v.run(v.item('node-example.com:443'),'重新检测此节点');assert.match(v.text(),/测试节点/);assert.equal(v.item('node-example.com:443').props.title,'测试节点')
 })
 
-test('Windows：明确提示暂不可用，不调用旧测速接口、不显示估算带宽或网关', async () => {
+test('Windows：双端统一走 network_speedtest IPC 测量真实带宽与节点，绝不调用旧 dllplugin_call', async () => {
  host.ipc.system_get_platform=async()=>({success:true,platform:'windows'})
- // 故障注入：即使旧接口仍回出“成功”的估算结果，界面也不能去调用或展示它
- host.ipc.dllplugin_call=async()=>({ok:true,success:true,downloadMbps:500,uploadMbps:150,gatewayIp:'192.168.1.1',localIp:'192.168.1.101'})
- for(const c of [Command,commands['speedtest-ping-check']]){
-  const v=await open(c);assert.match(v.item('unsupported').props.title,/Windows 版网络测速暂不可用/)
-  assert.doesNotMatch(v.text(),/Mbps|192\.168\.1\./)
- }
- assert.ok(!host.ipcCalls.some(([m])=>m==='dllplugin_call'||m==='network_speedtest'))
+ const v=await open();assert.equal(calls('bandwidth').length,0)
+ await v.run(v.item('bandwidth'),'开始测量带宽');await tick()
+ assert.equal(calls('bandwidth').length,1);assert.match(v.text(),/下载 125.0 Mbps/)
+ const diag=await open(commands['speedtest-ping-check']);assert.equal(calls('diagnose').length,1);assert.match(diag.text(),/TCP 3\/3/)
+ assert.ok(!host.ipcCalls.some(([m])=>m==='dllplugin_call'))
  // 平台确认失败仍报真实错误，不落到任何测速界面
  host.ipc.system_get_platform=async()=>{throw Error('平台查询失败')}
  const failed=await open();assert.match(failed.text(),/平台查询失败/)

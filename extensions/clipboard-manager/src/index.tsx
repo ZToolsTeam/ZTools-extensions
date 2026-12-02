@@ -84,7 +84,7 @@ export function getDisplayTitle(item: ClipboardItem): string {
 }
 
 export function getClipboardMarkdown(item: ClipboardItem): string {
-  let markdown = t("detailTitle");
+  let markdown = "";
 
   const sensitivity = maskSensitiveContent(item.content);
   if (sensitivity.isSensitive) {
@@ -357,6 +357,7 @@ export function ClipboardDetailView({
           <Action
             title={t("actionDeleteRecord")}
             icon={Icon.Trash}
+            style={Action.Style.Destructive}
             shortcut={{ modifiers: ["ctrl"], key: "x" }}
             onAction={async () => {
               if (!(await confirmDeleteItem(item))) return;
@@ -596,6 +597,7 @@ export default function ClipboardHistoryCommand() {
     <List
       isLoading={isLoading}
       isShowingDetail={isShowingDetail}
+      searchText={searchText}
       searchBarPlaceholder={t("searchPlaceholder")}
       onSearchTextChange={setSearchText}
       onSelectionChange={(id) => setSelectedId(id || "")}
@@ -612,7 +614,7 @@ export default function ClipboardHistoryCommand() {
             id: "clear",
             label: t("btnClearUnpinned"),
             title: t("btnClearUnpinned"),
-            style: "secondary",
+            style: "destructive",
             onAction: () => {
               void handleClearUnpinned();
             }
@@ -668,6 +670,49 @@ export default function ClipboardHistoryCommand() {
           subtitle={!inClient ? t("loadErrorClientSub") : loadError}
           icon={Icon.ExclamationMark}
         />
+      ) : inClient && !loadError && !isLoading && filteredItems.length === 0 ? (
+        items.length === 0 ? (
+          <List.Item
+            id="clipboard-empty"
+            title={t("emptyHistoryTitle")}
+            subtitle={t("emptyHistorySub")}
+            icon={Icon.Clipboard}
+            actions={
+              <ActionPanel title={t("panelGlobalActions")}>
+                <Action
+                  title={t("actionSyncClipboard")}
+                  icon={Icon.Repeat}
+                  onAction={handleSyncSystemClipboard}
+                />
+                <Action.Push
+                  title={t("actionNewRecord")}
+                  icon={Icon.Plus}
+                  shortcut={{ modifiers: ["ctrl"], key: "n" }}
+                  target={<ClipboardItemForm onSaved={saveFromForm()} />}
+                />
+              </ActionPanel>
+            }
+          />
+        ) : (
+          <List.Item
+            id="clipboard-no-match"
+            title={t("emptyNoMatchTitle")}
+            subtitle={t("emptyNoMatchSub")}
+            icon={Icon.MagnifyingGlass}
+            actions={
+              <ActionPanel title={t("panelGlobalActions")}>
+                <Action
+                  title={t("actionResetFilter")}
+                  icon={Icon.RotateClockwise}
+                  onAction={() => {
+                    setFilterType("all");
+                    setSearchText("");
+                  }}
+                />
+              </ActionPanel>
+            }
+          />
+        )
       ) : null}
       <List.Section title={t("sectionHistoryTitle", { count: filteredItems.length })}>
         {filteredItems.map(item => {
@@ -781,23 +826,19 @@ export default function ClipboardHistoryCommand() {
 
                   <ClipboardColorActions color={colorDetails} />
 
-                  <Action.Push
-                    title={t("actionEditRecord")}
-                    icon={Icon.Pencil}
-                    shortcut={{ modifiers: ["ctrl"], key: "e" }}
-                    target={<ClipboardItemForm initialItem={item} onSaved={saveFromForm(item)} />}
-                  />
+                  {item.type !== "image" && item.type !== "files" ? (
+                    <Action.Push
+                      title={t("actionEditRecord")}
+                      icon={Icon.Pencil}
+                      shortcut={{ modifiers: ["ctrl"], key: "e" }}
+                      target={<ClipboardItemForm initialItem={item} onSaved={saveFromForm(item)} />}
+                    />
+                  ) : null}
                   <Action.Push
                     title={t("actionNewRecord")}
                     icon={Icon.Plus}
                     shortcut={{ modifiers: ["ctrl"], key: "n" }}
                     target={<ClipboardItemForm onSaved={saveFromForm()} />}
-                  />
-                  <Action
-                    title={t("actionSyncClipboard")}
-                    icon={Icon.Repeat}
-                    shortcut={{ modifiers: ["ctrl"], key: "r" }}
-                    onAction={handleSyncSystemClipboard}
                   />
 
                   <Action
@@ -812,18 +853,12 @@ export default function ClipboardHistoryCommand() {
                   <Action
                     title={t("actionDeleteRecord")}
                     icon={Icon.Trash}
+                    style={Action.Style.Destructive}
                     shortcut={{ modifiers: ["ctrl"], key: "x" }}
                     onAction={async () => {
                       if (!(await confirmDeleteItem(item))) return;
                       await handleDelete(item.id);
                     }}
-                  />
-
-                  <Action
-                    title={t("actionClearUnpinnedAll")}
-                    icon={Icon.Trash}
-                    shortcut={{ modifiers: ["ctrl", "shift"], key: "x" }}
-                    onAction={handleClearUnpinned}
                   />
                 </ActionPanel>
               }

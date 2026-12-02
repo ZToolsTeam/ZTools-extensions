@@ -116,53 +116,40 @@ test('编辑启用方案产生冲突后仍可停用旧系统内容，保留已�
   assert.equal(state.content,base);assert.equal((await loadProfiles())[0].content,'127.0.0.3 localhost');assert.match(view.text(),/未启用/)
 })
 
-// ==================== Windows 旧入口：宿主回执如实透传 ====================
-const winHosts = '127.0.0.1 localhost\r\n'
-function windowsHost(applyReply) {
+// ==================== Windows 双端统一走 hosts_manager IPC（零 DLL） ====================
+test('Windows：走统一 hosts_manager IPC 读取与预览应用，保留 CRLF，不调用 dllplugin_call', async () => {
   host.ipc.system_get_platform = async () => ({ success: true, platform: 'windows' })
-  host.ipc.dllplugin_call = async p => {
-    if (p.func === 'readSystemHosts') return { ok: true, success: true, content: winHosts, hostsPath: 'C:\\Windows\\System32\\drivers\\etc\\hosts' }
-    if (p.func === 'applyCombinedHosts') return applyReply(p)
-    if (p.func === 'flushDns') return { ok: true, success: true, output: '已成功刷新 DNS 解析缓存。' }
-    throw new Error('unexpected request')
-  }
-}
-const applyCalls = () => host.ipcCalls.filter(([m, p]) => m === 'dllplugin_call' && p.func === 'applyCombinedHosts')
-test('Windows：写入成功但刷新 DNS 失败时，成功提示如实写明“已写入，但刷新 DNS 缓存失败”，不再宣称已刷新', async () => {
-  windowsHost(() => ({ ok: true, success: true, hostsPath: 'C:\\hosts', warnings: ['hosts 已写入，但刷新 DNS 缓存失败：拒绝访问。'] }))
+  state.path = 'C:\\Windows\\System32\\drivers\\etc\\hosts'
+  seed()
   const view = await open()
-  assert.doesNotMatch(view.text(), /DNS 缓存已处于最新/)
-  await view.run(view.item('hosts-local-dev'), '启用此方案')
-  const toast = host.lastToast()
-  assert.equal(toast.style, Toast.Style.Success)
-  assert.match(toast.title, /^已写入 \(\d+ 条映射\)，但刷新 DNS 缓存失败：拒绝访问/)
-  assert.doesNotMatch(toast.title, /并刷新 DNS/)
-  assert.equal(applyCalls().length, 1)
-  assert.equal('customHostsPath' in applyCalls()[0][1].params, false, '不再发送宿主忽略的 customHostsPath')
-  assert.equal(view.item('hosts-local-dev').props.accessories.at(-1).text, '已启用')
-  // 宿主没有警告才显示已刷新
-  windowsHost(() => ({ ok: true, success: true, hostsPath: 'C:\\hosts' }))
-  await view.run(view.item('hosts-staging'), '启用此方案')
-  assert.match(host.lastToast().title, /已生效 \(\d+ 条映射\) 并刷新 DNS/)
+  assert.equal(calls('read').length, 1)
+  assert.ok(!host.ipcCalls.some(([m]) => m === 'dllplugin_call'))
+  await view.run(view.item(profile.id), '预览并启用方案')
+  const preview = await pushed()
+  assert.match(preview.text(), /drivers.+etc.+hosts/)
+  await preview.run(undefined, '确认应用到系统')
+  assert.equal(calls('apply').length, 1)
+  assert.equal(splitHosts(state.content).base, base)
+  assert.ok(!host.ipcCalls.some(([m]) => m === 'dllplugin_call'))
 })
-test('Windows：备份失败宿主停止写入，界面报失败并保留错误码，方案启用状态退回', async () => {
-  windowsHost(() => ({ ok: false, success: false, errorCode: 'BACKUP_FAILED', error: 'BACKUP_FAILED: 备份系统 hosts 到 C:\\hosts.ztools.bak 失败（权限不足），已停止写入，系统 hosts 未改动' }))
+test('Windows：Defender 拦截或权限不足时原样报失败，不谎报成功', async () => {
+  host.ipc.system_get_platform = async () => ({ success: true, platform: 'windows' })
+  state.path = 'C:\\Windows\\System32\\drivers\\etc\\hosts'
+  seed()
   const view = await open()
-  await view.run(view.item('hosts-local-dev'), '启用此方案')
-  const toast = host.lastToast()
-  assert.equal(toast.style, Toast.Style.Failure)
-  assert.match(toast.message, /BACKUP_FAILED.*已停止写入/)
-  assert.equal(view.item('hosts-local-dev').props.accessories.at(-1).text, '未激活', '写入失败不能显示成已启用')
-  const { applyCombinedHosts } = await import('../dist/hosts-service.js')
-  const backup = await applyCombinedHosts('x', undefined)
-  assert.equal(backup.success, false); assert.equal(backup.errorCode, 'BACKUP_FAILED')
-  // 传输层故障与无错误码文本：不再一律报成 EACCES
-  host.ipc.dllplugin_call = async () => { throw new Error('通道断开') }
-  const broken = await applyCombinedHosts('x', undefined)
-  assert.equal(broken.success, false); assert.equal(broken.errorCode, 'WRITE_FAILED'); assert.match(broken.error, /通道断开/)
-  // 畸形警告（非字符串、空白）被丢弃，不会冒充成功提示内容
-  host.ipc.dllplugin_call = async () => ({ ok: true, success: true, warnings: [42, '  ', null] })
-  assert.deepEqual(await applyCombinedHosts('x', undefined), { success: true })
+  const real = host.ipc.hosts_manager
+  host.ipc.hosts_manager = async p => {
+    if (p.action === 'apply') {
+      throw new Error('HOSTS_VERIFY_MISMATCH: 写入后读回校验不一致（可能被 Microsoft Defender HostsFileHijack 拦截还原）')
+    }
+    return real(p)
+  }
+  await view.run(view.item(profile.id), '预览并启用方案')
+  const preview = await pushed()
+  await preview.run(undefined, '确认应用到系统')
+  assert.match(preview.text(), /HOSTS_VERIFY_MISMATCH/)
+  assert.ok(!host.toasts.some(t => t.style === Toast.Style.Success))
+  assert.equal(state.content, base)
 })
 
 test('Mac：写入成功后重新读取失败，仍报告已写入而不是“结果未确认”', async () => {

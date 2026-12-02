@@ -151,7 +151,7 @@ function WindowsDnsBenchmarkCommand(props: DnsBenchmarkCommandProps = {}) {
               dismissAction: { title: t('cancelBtn') }
             })
             if (confirmed && !cancelled) {
-              const rRes = await resetAdapterToDhcp(activeAdapter.name, props.hostOverride)
+              const rRes = await resetAdapterToDhcp(activeAdapter.name, props.hostOverride, activeAdapter.currentDns)
               if (!cancelled) {
                 if (!rRes.ok) {
                   await showToast({
@@ -225,7 +225,7 @@ function WindowsDnsBenchmarkCommand(props: DnsBenchmarkCommandProps = {}) {
       await showToast({ style: Toast.Style.Failure, title: t('toastNoAdapter') })
       return
     }
-    const res = await applyAdapterDns(targetNic, dns.primary, dns.secondary, props.hostOverride)
+    const res = await applyAdapterDns(targetNic, dns.primary, dns.secondary, props.hostOverride, currentDnsList)
     if (!res.ok) {
       const title = resolveErrorMessage(res, t('errApplyDns'))
       await showToast({
@@ -276,7 +276,7 @@ function WindowsDnsBenchmarkCommand(props: DnsBenchmarkCommandProps = {}) {
       await showToast({ style: Toast.Style.Failure, title: t('toastNoAdapter') })
       return
     }
-    const res = await resetAdapterToDhcp(targetNic, props.hostOverride)
+    const res = await resetAdapterToDhcp(targetNic, props.hostOverride, currentDnsList)
     if (!res.ok) {
       const title = resolveErrorMessage(res, t('errResetDhcp'))
       await showToast({

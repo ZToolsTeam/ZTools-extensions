@@ -1,5 +1,6 @@
 import { callHostTransport } from './native-ipc.js'
 import { getCheatsheetShortcuts, getHighConflictPresets } from './cheatsheet-data.js'
+import { hotkeyFingerprint } from './mac-service.js'
 import { t } from './i18n.js'
 import type {
   CheatsheetShortcutItem,
@@ -9,6 +10,40 @@ import type {
   ParsedHotkeyCombo
 } from './types.js'
 import { resolveErrorMessage } from './error-i18n.js'
+
+/** 把 Windows 侧组合键（如 Win+L、Ctrl+Alt+Del）转换为跨端 hotkey_probe IPC 规范格式 */
+export function toHostHotkeyProbeCombo(combo: string): string {
+  const parts = String(combo ?? '')
+    .split('+')
+    .map((part) => part.trim())
+    .filter(Boolean)
+  const mapped = parts.map((part) => {
+    const lower = part.toLowerCase()
+    if (lower === 'ctrl' || lower === 'control' || lower === 'ctl') return 'Control'
+    if (lower === 'alt' || lower === 'option' || lower === 'opt') return 'Alt'
+    if (lower === 'shift' || lower === 'shft') return 'Shift'
+    if (lower === 'win' || lower === 'meta' || lower === 'super' || lower === 'cmd' || lower === 'command') return 'Command'
+    if (lower === 'del' || lower === 'delete') return 'Delete'
+    if (lower === 'esc' || lower === 'escape') return 'Escape'
+    if (lower === 'enter' || lower === 'return') return 'Return'
+    if (lower === 'space') return 'Space'
+    if (lower === 'tab') return 'Tab'
+    if (lower === 'backspace') return 'Backspace'
+    if (lower === 'home') return 'Home'
+    if (lower === 'end') return 'End'
+    if (lower === 'pageup') return 'PageUp'
+    if (lower === 'pagedown') return 'PageDown'
+    if (lower === 'up') return 'Up'
+    if (lower === 'down') return 'Down'
+    if (lower === 'left') return 'Left'
+    if (lower === 'right') return 'Right'
+    if (lower === 'plus') return 'Plus'
+    if (lower === 'minus') return '-'
+    if (/^[a-z0-9]$/i.test(part) || /^f(?:[1-9]|1\d|20)$/i.test(part)) return part.toUpperCase()
+    return part
+  })
+  return mapped.join('+')
+}
 
 const MODIFIER_ORDER = ['Ctrl', 'Alt', 'Shift', 'Win'] as const
 const MODIFIER_MAP: Record<string, (typeof MODIFIER_ORDER)[number]> = {
@@ -153,50 +188,53 @@ export async function probeGlobalHotkeys(
     }
   }
 
-  const res = await callHostTransport<Record<string, unknown>>(
-    'dllplugin_call',
-    {
-      plugin: 'HotkeyRadarPlugin',
-      func: 'probeHotkeys',
-      params: {
-        combos: effectivePresets.map((p) => p.keyCombo)
-      }
-    },
-    hostOverride
-  )
+  const hostCombos = effectivePresets.map((p) => toHostHotkeyProbeCombo(p.keyCombo))
+  const uniqueHostCombos = [...new Set(hostCombos)]
+  const hostMap = new Map<string, 'registered' | 'occupied' | 'system' | 'owned'>()
 
-  // 探测失败不能把所有组合显示成“空闲”
-  if (!res.ok || !res.data || res.data.ok === false || !Array.isArray(res.data.results)) {
-    throw new Error(resolveErrorMessage(res.data?.error ? res.data : res, t('errWinProbeIncomplete')))
-  }
-  const hostMap = new Map<string, Record<string, unknown>>()
-  for (const r of res.data.results as Array<Record<string, unknown>>) {
-    const key = String(r.keyCombo ?? '').toUpperCase().replace(/\s+/g, '')
-    if (key) hostMap.set(key, r)
-  }
-
-  const items: HotkeyProbeResultItem[] = effectivePresets.map((preset) => {
-    const upper = preset.keyCombo.toUpperCase().replace(/\s+/g, '')
-    const hostEntry = hostMap.get(upper)
-    const isSystemReserved = Boolean(
-      hostEntry?.isSystemReserved ?? (upper === 'WIN+L' || upper === 'CTRL+ALT+DEL')
+  // hotkey_probe 单次请求上限 32 组，超出时按批次顺序探测
+  for (let offset = 0; offset < uniqueHostCombos.length; offset += 32) {
+    const batch = uniqueHostCombos.slice(offset, offset + 32)
+    const res = await callHostTransport<Record<string, unknown>>(
+      'hotkey_probe',
+      { combos: batch },
+      hostOverride
     )
-    const rawStatus = String(hostEntry?.probeStatus ?? '')
+    // 探测失败不能把所有组合显示成“空闲”
+    if (!res.ok || !res.data || res.data.success === false || !Array.isArray(res.data.results)) {
+      throw new Error(resolveErrorMessage(res.data?.error ? res.data : res, t('errWinProbeIncomplete')))
+    }
+    for (const r of res.data.results as Array<Record<string, unknown>>) {
+      const combo = typeof r?.combo === 'string' ? r.combo : ''
+      const status = typeof r?.status === 'string' ? r.status : ''
+      if (combo && (status === 'registered' || status === 'occupied' || status === 'system' || status === 'owned')) {
+        hostMap.set(hotkeyFingerprint(combo), status)
+      }
+    }
+  }
+
+  const items: HotkeyProbeResultItem[] = effectivePresets.map((preset, idx) => {
+    const hostCombo = hostCombos[idx]!
+    const upper = preset.keyCombo.toUpperCase().replace(/\s+/g, '')
+    const hostStatus = hostMap.get(hotkeyFingerprint(hostCombo))
+    const isSystemReserved = hostStatus === 'system' || upper === 'WIN+L' || upper === 'CTRL+ALT+DEL'
     const probeStatus: 'reserved' | 'occupied' | 'free' | 'unsupported' =
-      isSystemReserved ? 'reserved' : rawStatus === 'occupied' || rawStatus === 'free' ? rawStatus : 'unsupported'
+      isSystemReserved
+        ? 'reserved'
+        : hostStatus === 'occupied' || hostStatus === 'owned'
+          ? 'occupied'
+          : hostStatus === 'registered'
+            ? 'free'
+            : 'unsupported'
     const isOccupied = probeStatus === 'reserved' || probeStatus === 'occupied'
     const suspectApp = isOccupied
-      ? String(hostEntry?.suspectApp || (isSystemReserved ? t('winSuspectReserved') : t('winSuspectUnknown')))
+      ? (isSystemReserved
+          ? t('winSuspectReserved')
+          : hostStatus === 'owned'
+            ? 'ZTools'
+            : t('winSuspectUnknown'))
       : null
-    const suspectProcess =
-      isOccupied && typeof hostEntry?.suspectProcess === 'string'
-        ? hostEntry.suspectProcess
-        : null
-    const suspectPid =
-      isOccupied && !isSystemReserved && typeof hostEntry?.suspectPid === 'number' && hostEntry.suspectPid > 4
-        ? hostEntry.suspectPid
-        : null
-    const modifyGuide = String(hostEntry?.modifyGuide || preset.modifyGuide)
+    const modifyGuide = preset.modifyGuide
 
     return {
       id: preset.id,
@@ -213,8 +251,8 @@ export async function probeGlobalHotkeys(
       isOccupied,
       isSystemReserved,
       suspectApp,
-      suspectProcess,
-      suspectPid,
+      suspectProcess: null,
+      suspectPid: null,
       modifyGuide
     }
   })

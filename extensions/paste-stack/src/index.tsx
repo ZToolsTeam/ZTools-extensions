@@ -1,4 +1,4 @@
-import React, { List, ActionPanel, Action, Icon, Clipboard, LocalStorage, showToast, Toast, useLocale, useState, useEffect, useMemo, useCallback, useRef } from '@ztools/declarative-ui'
+import React, { List, ActionPanel, Action, Icon, Clipboard, LocalStorage, showToast, Toast, confirmAlert, useLocale, useState, useEffect, useMemo, useCallback, useRef } from '@ztools/declarative-ui'
 import type { StackItem, StackPopMode } from './types.js'
 import { STACK_STORAGE_KEY, cleanRichTextToPlain, parseStackState, stackItem, subscribeStackClipboard } from './stack-manager.js'
 import type { StackState } from './stack-manager.js'
@@ -6,6 +6,13 @@ import { callHostTransport } from './native-ipc.js'
 import { t } from './i18n.js'
 export * from './types.js'
 export * from './stack-manager.js'
+
+function fencedBlock(content: string): string {
+  const runs = String(content).match(/`+/g) || []
+  const longest = runs.reduce((max, run) => Math.max(max, run.length), 0)
+  const fence = '`'.repeat(Math.max(3, longest + 1))
+  return `${fence}text\n${content}\n${fence}`
+}
 
 /**
  * 剪贴板里是否是文件：在访达 / 资源管理器里复制文件时，系统同时放一份文件名文本，
@@ -151,7 +158,20 @@ export function PasteStack({ featureCode = 'paste-stack-queue' }: { featureCode?
   const retry = () => { setReload(value => value + 1) }
   const toggleListening = () => mutate(value => ({ ...value, isListening: !value.isListening }))
   const clean = async () => { try { await showToast({ style: Toast.Style.Success, title: await CleanClipboardCommand() }) } catch (error) { await fail(t('errCleanFailed'), error) } }
-  return <List isLoading={loading} searchText={search} onSearchTextChange={setSearch} searchBarPlaceholder={t('searchPlaceholder')} isShowingDetail={false}
+  const currentListCount = showingSent ? (state.sent?.length || 0) : state.items.length
+  const handleClear = async () => {
+    if (currentListCount === 0) return
+    const confirmed = await confirmAlert({
+      title: showingSent ? t('confirmClearSentTitle') : t('confirmClearQueueTitle'),
+      message: showingSent ? t('confirmClearSentMsg', { count: currentListCount }) : t('confirmClearQueueMsg', { count: currentListCount }),
+      primaryAction: { title: showingSent ? t('btnClearSent') : t('btnClearQueue'), style: 'destructive' },
+      dismissAction: { title: t('cancelBtn') }
+    })
+    if (!confirmed) return
+    await mutate(value => showingSent ? { ...value, sent: [] } : { ...value, items: [] })
+  }
+  const isSearching = Boolean(search.trim())
+  return <List isLoading={loading} searchText={search} onSearchTextChange={setSearch} searchBarPlaceholder={t('searchPlaceholder')} isShowingDetail={true}
     searchBarAccessory={<List.Dropdown value={mode} onChange={(value: string) => setMode(value as StackPopMode | 'sent')} tooltip={t('modeTooltip')}>
       <List.Dropdown.Item title={t('modeFifo')} value="fifo" /><List.Dropdown.Item title={t('modeLifo')} value="lifo" /><List.Dropdown.Item title={t('modeSent')} value="sent" />
     </List.Dropdown>}
@@ -163,22 +183,26 @@ export function PasteStack({ featureCode = 'paste-stack-queue' }: { featureCode?
       actions: loadError || listenError ? [{ id: 'retry', title: t('btnRetry'), onAction: retry }] : [
         // 空状态时底栏主动作已是切换监听，工具栏不再重复；有条目时底栏是单条动作，监听开关只在工具栏
         ...(!loading && !items.length ? [] : [{ id: 'listen', title: state.isListening ? t('btnPauseListen') : t('btnStartListen'), onAction: toggleListening }]),
-        { id: 'clear', title: showingSent ? t('btnClearSent') : t('btnClearQueue'), onAction: () => mutate(value => showingSent ? { ...value, sent: [] } : { ...value, items: [] }) }
+        ...(currentListCount > 0 ? [{ id: 'clear', title: showingSent ? t('btnClearSent') : t('btnClearQueue'), style: 'destructive' as const, onAction: () => { void handleClear() } }] : [])
       ] }}
     actions={loadError || listenError ? undefined : <ActionPanel>
       <Action title={state.isListening ? t('btnPauseListen') : t('btnStartListen')} icon={state.isListening ? Icon.Pause : Icon.Play} onAction={toggleListening} />
       <Action title={t('actionCleanClipboard')} icon={Icon.Text} onAction={clean} />
     </ActionPanel>}>
     {!loading && !loadError && !items.length ? <List.Item id="empty-state" icon={Icon.Clipboard}
-      title={search.trim() ? t('emptyNoMatch') : showingSent ? t('emptySent') : state.isListening ? t('emptyListening') : t('emptyPaused')}
-      subtitle={search.trim() ? t('emptyNoMatchSub') : showingSent ? t('emptySentSub') : ''} /> : null}
+      title={isSearching ? t('emptyNoMatch') : showingSent ? t('emptySent') : state.isListening ? t('emptyListening') : t('emptyPaused')}
+      subtitle={isSearching ? t('emptyNoMatchSub') : showingSent ? t('emptySentSub') : ''} /> : null}
     {items.map((item: StackItem, index: number) => <List.Item key={item.id} id={item.id} title={item.textPreview} subtitle={t('charCount', { count: item.charCount })} icon={Icon.Text} accessories={[{ tag: showingSent ? t('tagSentRestorable') : t('tagPendingOrder', { index: index + 1 }) }]}
+      detail={<List.Item.Detail markdown={fencedBlock(item.text)} metadata={<List.Item.Detail.Metadata>
+        <List.Item.Detail.Metadata.Label title={t('metaStatus')} text={showingSent ? t('tagSentRestorable') : t('tagPendingOrder', { index: index + 1 })} />
+        <List.Item.Detail.Metadata.Label title={t('metaCharCount')} text={t('charCount', { count: item.charCount })} />
+      </List.Item.Detail.Metadata>} />}
       actions={<ActionPanel>
         <Action title={showingSent ? t('actionRestore') : t('actionPasteSend')} icon={Icon.ArrowUp} onAction={() => showingSent ? restore(item.id) : pasteItem(item.id)} />
-        <Action.CopyToClipboard title={t('actionCopyItem')} content={item.text} />
-        {!showingSent && <Action title={t('actionMoveUp')} icon={Icon.ArrowUp} onAction={() => move(item.id, items[index - 1]?.id)} />}
-        {!showingSent && <Action title={t('actionMoveDown')} icon={Icon.ArrowDown} onAction={() => move(item.id, items[index + 1]?.id)} />}
-        <Action title={showingSent ? t('actionRemoveSent') : t('actionRemoveQueue')} icon={Icon.Trash} style={Action.Style.Destructive} onAction={() => mutate(value => showingSent ? { ...value, sent: value.sent?.filter(entry => entry.item.id !== item.id) } : { ...value, items: value.items.filter(current => current.id !== item.id) })} />
+        <Action.CopyToClipboard title={t('actionCopyItem')} content={item.text} shortcut={{ modifiers: ['ctrl'], key: 'c' }} />
+        {!showingSent && !isSearching && index > 0 && <Action title={t('actionMoveUp')} icon={Icon.ArrowUp} shortcut={{ modifiers: ['ctrl', 'shift'], key: 'arrowUp' }} onAction={() => move(item.id, items[index - 1]?.id)} />}
+        {!showingSent && !isSearching && index < items.length - 1 && <Action title={t('actionMoveDown')} icon={Icon.ArrowDown} shortcut={{ modifiers: ['ctrl', 'shift'], key: 'arrowDown' }} onAction={() => move(item.id, items[index + 1]?.id)} />}
+        <Action title={showingSent ? t('actionRemoveSent') : t('actionRemoveQueue')} icon={Icon.Trash} style={Action.Style.Destructive} shortcut={{ modifiers: ['ctrl'], key: 'backspace' }} onAction={() => mutate(value => showingSent ? { ...value, sent: value.sent?.filter(entry => entry.item.id !== item.id) } : { ...value, items: value.items.filter(current => current.id !== item.id) })} />
       </ActionPanel>} />)}
   </List>
 }

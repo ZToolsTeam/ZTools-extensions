@@ -95,6 +95,96 @@ describe('最低客户端版本（minAppVersion）', () => {
     assert.equal(resolvePluginMinAppVersion(dir).minAppVersion, undefined)
   })
 
+  it('依赖 1.3.0.0 薄原语接口或声明 requiredCapabilities 时自动要求 1.3.0.0', (t) => {
+    const methods = [
+      'tool_runtime_capabilities',
+      'tool_runtime_ensure',
+      'tool_task_cancel',
+      'tool_media_probe',
+      'tool_media_transcode_run',
+      'tool_download_stream_probe',
+      'tool_download_stream_run',
+      'tool_download_transfer_add',
+      'tool_download_transfer_pause',
+      'tool_download_transfer_resume',
+      'tool_download_transfer_cancel',
+      'tool_download_transfer_status'
+    ]
+    for (const method of methods) {
+      const dir = makePlugin({ 'dist/logic.js': `transport.call('${method}', {})` })
+      t.after(() => removeTempDir(dir))
+      assert.equal(resolvePluginMinAppVersion(dir, { minAppVersion: '1.2.0.0' }).minAppVersion, '1.3.0.0', method)
+    }
+    const capDir = makePlugin({ 'dist/index.js': 'export default {}' })
+    t.after(() => removeTempDir(capDir))
+    assert.equal(
+      resolvePluginMinAppVersion(capDir, { requiredCapabilities: ['download.stream'] }).minAppVersion,
+      '1.3.0.0'
+    )
+    assert.equal(
+      resolvePluginMinAppVersion(capDir, { minAppVersion: '1.3.1.0', requiredCapabilities: ['download.stream'] }).minAppVersion,
+      '1.3.1.0'
+    )
+  })
+
+  it('依赖 1.3.0.2 / 1.3.0.4 新增宿主接口与薄原语时自动要求对应版本，且不被旧清单降级', (t) => {
+    const methods1302 = [
+      'network_adapter',
+      'context_menu',
+      'browser_history_query',
+      'browser_history_cancel',
+      'tool_media_capture_sources',
+      'tool_media_capture_start',
+      'tool_media_capture_stop',
+      'tool_media_capture_status'
+    ]
+    for (const method of methods1302) {
+      const dir = makePlugin({ 'dist/logic.js': `transport.call('${method}', {})` })
+      t.after(() => removeTempDir(dir))
+      assert.equal(resolvePluginMinAppVersion(dir).minAppVersion, '1.3.0.2', method)
+      assert.equal(
+        resolvePluginMinAppVersion(dir, { minAppVersion: '1.3.0.0' }).minAppVersion,
+        '1.3.0.2',
+        method
+      )
+      assert.equal(
+        resolvePluginMinAppVersion(dir, { minAppVersion: '1.3.0.5' }).minAppVersion,
+        '1.3.0.5',
+        method
+      )
+    }
+    const methods1304 = [
+      'tool_archive_list',
+      'tool_archive_extract',
+      'tool_archive_create',
+      'tool_document_pdf_inspect',
+      'tool_document_pdf_transform',
+      'tool_document_pdf_render',
+      'tool_image_inspect',
+      'tool_image_process'
+    ]
+    for (const method of methods1304) {
+      const dir = makePlugin({ 'dist/logic.js': `transport.call('${method}', {})` })
+      t.after(() => removeTempDir(dir))
+      assert.equal(resolvePluginMinAppVersion(dir).minAppVersion, '1.3.0.4', method)
+      assert.equal(
+        resolvePluginMinAppVersion(dir, { minAppVersion: '1.3.0.3' }).minAppVersion,
+        '1.3.0.4',
+        method
+      )
+      assert.equal(
+        resolvePluginMinAppVersion(dir, { minAppVersion: '1.3.0.5' }).minAppVersion,
+        '1.3.0.5',
+        method
+      )
+    }
+    const nonMatchingDir = makePlugin({
+      'dist/index.js': "'my_network_adapter_v2'; 'context_menu_item'; 'browser_history_clear'; 'tool_archive_unknown'"
+    })
+    t.after(() => removeTempDir(nonMatchingDir))
+    assert.equal(resolvePluginMinAppVersion(nonMatchingDir).minAppVersion, undefined)
+  })
+
   it('清单与目录条目里的 minAppVersion 格式不对时报错', () => {
     const manifest = { id: 'demo-tool', name: 'Demo', version: '1.0.0', description: 'd', author: 'a', entry: 'dist/index.js', icon: 'icon.svg', permissions: [], minAppVersion: 'latest' }
     assert.ok(validatePluginManifest(manifest).errors.some((e) => e.includes('minAppVersion')))

@@ -20,7 +20,7 @@ export function SvgSourceForm({ initial, save }: { initial: string; save: (sourc
     catch (error) { await showToast({ style: ToastStyle.Failure, title: t('toastValidationFailed'), message: error instanceof Error ? error.message : String(error) }) }
   }
   return <Form navigationTitle={t('formNavTitle')} actions={<ActionPanel><Action.SubmitForm title={t('formSubmitTitle')} onSubmit={submit} /></ActionPanel>}>
-    <Form.TextArea id="source" title={t('formFieldTitle')} value={source} onChange={setSource} />
+    <Form.TextArea id="source" title={t('formFieldTitle')} value={source} autoFocus onChange={setSource} />
     <Form.Description text={t('formDesc', { modEnter: modEnterLabel() })} />
   </Form>
 }
@@ -146,8 +146,10 @@ export function SvgIconStudioCommand() {
       filterBar={result ? { summaryText: summary, actions: [
         { id: 'load', title: t('actionLoadClipboard'), onAction: () => void handleLoadClipboard() },
         { id: 'edit', title: t('actionEditSource'), onAction: editSource },
+      ] } : { summaryText: svgState.status === 'error' ? t('emptyErrorTitle') : t('emptyReadySub'), actions: [
+        { id: 'load', title: t('actionLoadClipboard'), style: 'primary', onAction: () => void handleLoadClipboard() },
         { id: 'pick-file', title: t('actionPickFile'), onAction: () => void handlePickSvgFile() },
-      ] } : undefined}
+      ] }}
     >
       {!result && (
         <List.Item
@@ -158,7 +160,7 @@ export function SvgIconStudioCommand() {
           detail={<List.Item.Detail markdown={svgState.status === 'error' ? codeBlock(svgState.error, 'text') : t('emptyReadyDetail', { modEnter: modEnterLabel() })} />}
           actions={<ActionPanel>
             <Action title={t('actionLoadFromClipboard')} icon={Icon.Clipboard} onAction={() => void handleLoadClipboard()} />
-            <Action title={t('actionEditSource')} icon={Icon.Code} onAction={editSource} shortcut={{ modifiers: ['cmd'], key: 'enter' }} />
+            <Action title={t('actionEditSource')} icon={Icon.Code} onAction={editSource} shortcut={{ modifiers: ['ctrl'], key: 'enter' }} />
             <Action title={t('actionPickSvgFile')} icon={Icon.Folder} onAction={() => void handlePickSvgFile()} />
           </ActionPanel>}
         />
@@ -173,7 +175,8 @@ export function SvgIconStudioCommand() {
           detail={<List.Item.Detail markdown={`${previewImage(result!.base64DataUri)}${result!.warnings.length ? t('warningsHeading', { warnings: codeBlock(result!.warnings.join('\n'), 'text') }) : ''}${codeBlock(item.content, item.language)}`} />}
           actions={<ActionPanel>
             <Action.CopyToClipboard title={t('actionCopyPrefix', { title: item.title })} content={item.content} />
-            {item.id === 'uri' && <Action.CopyToClipboard title={t('actionCopyBase64Uri')} content={result!.base64DataUri} shortcut={{ modifiers: ['cmd'], key: 'enter' }} />}
+            {item.id === 'uri' && <Action.CopyToClipboard title={t('actionCopyBase64Uri')} content={result!.base64DataUri} shortcut={{ modifiers: ['ctrl'], key: 'enter' }} />}
+            <Action title={t('actionPickSvgFile')} icon={Icon.Folder} onAction={() => void handlePickSvgFile()} />
           </ActionPanel>}
         />
       ))}

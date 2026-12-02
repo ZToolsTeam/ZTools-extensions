@@ -1,245 +1,420 @@
-/** 布局二：左侧配置分类，右侧可勾选配置与历史快照。 */
-import { Action, ActionPanel, confirmAlert, Icon, List, showToast, Toast, useEffect, useLocale, useRef, useState } from "@ztools/declarative-ui";
+/**
+ * 配置快照备份（布局三：左侧显式路径授权与安全策略工作台 + 右侧授权源 / 恢复冲突 Diff 列表）
+ *
+ * - 支持 Windows / macOS 双端零外部依赖
+ * - 备份模式：经 window_show_open_dialog 显式授权文件/目录与输出目录，默认硬排除私钥与敏感凭据，拒绝 hosts 等特权文件
+ * - 恢复模式：经 archive.list 校验路径穿越并展示同名冲突 diff，覆盖前备份原文件，失败自动回滚
+ */
 import {
-  getBackupCategories, createBackupArchive, createInitialSystemBackupSnapshot,
-  deleteBackupSnapshot, extractBackupSnapshot, fetchSystemBackupSnapshot, formatBytes, latestBackupArchive,
-  openBackupConfigLocation, openExtractedDirectory,
-  type BackupCategory, type BackupConfigItem
-} from "./logic.js";
-import { t } from "./i18n.js";
-import { resolveErrorMessage } from './error-i18n.js'
+  Action,
+  ActionPanel,
+  FilterBar,
+  Icon,
+  List,
+  Toast,
+  confirmAlert,
+  showToast,
+  useLocale,
+  useState
+} from '@ztools/declarative-ui'
+import {
+  buildAuthorizedSources,
+  createExplicitBackupSnapshot,
+  formatBytes,
+  openBackupLocation,
+  openDialogSelectPaths,
+  openDirectoryPath,
+  previewRestoreSnapshot,
+  restoreBackupSnapshot,
+  type AuthorizedBackupSource,
+  type RestorePreviewResult
+} from './logic.js'
+import { t } from './i18n.js'
+
+export * from './logic.js'
+
+type BackupWorkflowMode = 'backup' | 'restore'
 
 export function SystemBackupCommand() {
-  useLocale();
-  const [snapshot, setSnapshot] = useState(createInitialSystemBackupSnapshot);
-  const [selectedCategory, setSelectedCategory] = useState<BackupCategory>("all");
-  const [checkedIds, setCheckedIds] = useState<string[]>([]);
-  const [searchText, setSearchText] = useState("");
-  const [statusBanner, setStatusBanner] = useState("");
-  const [outputDir, setOutputDir] = useState("");
-  const [isLoading, setIsLoading] = useState(false);
-  const busy = useRef(false);
+  useLocale()
+  const [mode, setMode] = useState<BackupWorkflowMode>('backup')
+  const [searchText, setSearchText] = useState('')
+  const [sources, setSources] = useState<AuthorizedBackupSource[]>([])
+  const [outputDir, setOutputDir] = useState('')
+  const [includeSensitiveConfirmed, setIncludeSensitiveConfirmed] = useState(false)
 
-  const reloadBackupSnapshot = async (selectAll = false) => {
-    if (busy.current) return;
-    busy.current = true;
-    setIsLoading(true);
-    try {
-      const data = await fetchSystemBackupSnapshot();
-      if (data.error) {
-        setStatusBanner(t("bannerReadListFailed", { error: data.error }));
-        return;
-      }
-      setSnapshot(data);
-      const configIds = data.items.filter(item => item.category !== "snapshot_archives").map(item => item.id);
-      setCheckedIds(previous => selectAll ? configIds : previous.filter(id => configIds.includes(id)));
-      setStatusBanner(t("bannerScanned", { count: configIds.length, dir: data.backupVaultDir }));
-    } finally {
-      busy.current = false;
-      setIsLoading(false);
+  const [snapshotArchivePath, setSnapshotArchivePath] = useState('')
+  const [restoreTargetDir, setRestoreTargetDir] = useState('')
+  const [restorePreview, setRestorePreview] = useState<RestorePreviewResult | null>(null)
+  const [isBusy, setIsBusy] = useState(false)
+
+  async function handleSelectBackupSources(directories: boolean) {
+    const picked = await openDialogSelectPaths({
+      title: directories ? t('actionAddDirs') : t('actionAddFiles'),
+      properties: directories ? ['openDirectory', 'multiSelections'] : ['openFile', 'multiSelections']
+    })
+    if (picked.canceled || picked.paths.length === 0) return
+    const { accepted, blockedPrivileged } = buildAuthorizedSources(picked.paths)
+    if (blockedPrivileged.length > 0) {
+      await showToast({ style: Toast.Style.Failure, title: t('toastPrivilegedBlocked'), message: blockedPrivileged.join(', ') })
     }
-  };
-
-  useEffect(() => { void reloadBackupSnapshot(true); }, []);
-
-  const keyword = searchText.trim().toLowerCase();
-  const visibleItems = snapshot.items.filter(item =>
-    (selectedCategory === "all" || item.category === selectedCategory) &&
-    (!keyword || `${item.name} ${item.path} ${item.categoryName}`.toLowerCase().includes(keyword))
-  );
-  const checked = new Set(checkedIds);
-  const selectedItems = snapshot.items.filter(item => item.category !== "snapshot_archives" && checked.has(item.id));
-  const selectedBytes = selectedItems.reduce((total, item) => total + item.sizeBytes, 0);
-  const visibleConfigs = visibleItems.filter(item => item.category !== "snapshot_archives");
-
-  const toggleItemCheck = (id: string) => setCheckedIds(previous =>
-    previous.includes(id) ? previous.filter(value => value !== id) : [...previous, id]
-  );
-  const toggleAllVisible = () => {
-    const ids = new Set(visibleConfigs.map(item => item.id));
-    const all = visibleConfigs.every(item => checked.has(item.id));
-    setCheckedIds(previous => all ? previous.filter(id => !ids.has(id)) : [...new Set([...previous, ...ids])]);
-  };
-
-  const handleCreateBackup = async () => {
-    if (busy.current) return;
-    busy.current = true;
-    setIsLoading(true);
-    try {
-      const result = await createBackupArchive(selectedItems, snapshot.backupVaultDir);
-      let message = result.message;
-      if (result.archivePath) {
-        const refreshed = await fetchSystemBackupSnapshot();
-        if (refreshed.error) message += t("bannerRefreshFailed", { error: refreshed.error });
-        else setSnapshot(refreshed);
-      }
-      setStatusBanner(message);
-      await showToast({
-        style: result.ok ? Toast.Style.Success : Toast.Style.Failure,
-        title: result.ok
-          ? t("toastBackupSuccessTitle")
-          : result.partial
-            ? t("toastBackupPartialTitle")
-            : t("toastBackupFailedTitle"),
-        message
-      });
-    } finally {
-      busy.current = false;
-      setIsLoading(false);
+    if (accepted.length > 0) {
+      setSources((prev) => {
+        const map = new Map(prev.map((item) => [item.id, item]))
+        for (const item of accepted) map.set(item.id, item)
+        return [...map.values()]
+      })
+      await showToast({ style: Toast.Style.Success, title: t('toastSourcesAdded', { count: accepted.length }) })
     }
-  };
+  }
 
-  const handleExtract = async (item?: BackupConfigItem) => {
-    if (busy.current) return;
-    const archive = item ?? latestBackupArchive(snapshot.items);
-    if (!archive || archive.category !== "snapshot_archives") {
-      const msg = t("bannerNoArchive");
-      setStatusBanner(msg);
-      await showToast({ style: Toast.Style.Failure, title: t("toastExtractFailedTitle"), message: msg });
-      return;
-    }
-    busy.current = true;
-    setIsLoading(true);
-    setOutputDir("");
-    try {
-      const result = await extractBackupSnapshot(archive.path);
-      setOutputDir(result.outputDir);
-      setStatusBanner(result.message);
-      await showToast({
-        style: result.ok ? Toast.Style.Success : Toast.Style.Failure,
-        title: result.ok ? t("toastExtractSuccessTitle") : t("toastExtractFailedTitle"),
-        message: result.message
-      });
-    } finally {
-      busy.current = false;
-      setIsLoading(false);
-    }
-  };
+  async function handleChooseOutputDir() {
+    const picked = await openDialogSelectPaths({
+      title: t('actionChooseOutputDir'),
+      properties: ['openDirectory', 'createDirectory']
+    })
+    if (picked.canceled || !picked.paths[0]) return
+    setOutputDir(picked.paths[0])
+  }
 
-  const handleDeleteArchive = async (item: BackupConfigItem) => {
-    if (busy.current || item.category !== "snapshot_archives") return;
+  async function handleToggleSensitivePolicy(val: string) {
+    if (val === 'exclude') {
+      setIncludeSensitiveConfirmed(false)
+      return
+    }
     const confirmed = await confirmAlert({
-      title: t("confirmDeleteTitle"),
-      message: t("confirmDeleteMessage", { name: item.name }),
-      primaryAction: { title: t("actionDeleteSnapshot"), style: "destructive" },
-      dismissAction: { title: t("actionCancel") }
-    });
-    if (!confirmed) return;
-    busy.current = true;
-    setIsLoading(true);
+      title: t('confirmSensitiveTitle'),
+      message: t('confirmSensitiveMessage'),
+      primaryAction: { title: t('confirmSensitivePrimary'), style: 'destructive' }
+    })
+    setIncludeSensitiveConfirmed(Boolean(confirmed))
+  }
+
+  async function handleCreateSnapshot() {
+    setIsBusy(true)
     try {
-      const result = await deleteBackupSnapshot(item.path);
-      let message = result.message;
-      if (result.ok) {
-        const refreshed = await fetchSystemBackupSnapshot();
-        if (refreshed.error) message += t("bannerRefreshFailed", { error: refreshed.error });
-        else setSnapshot(refreshed);
-      }
-      setStatusBanner(message);
+      const res = await createExplicitBackupSnapshot(
+        sources.map((s) => s.path),
+        outputDir,
+        { includeSensitiveConfirmed }
+      )
       await showToast({
-        style: result.ok ? Toast.Style.Success : Toast.Style.Failure,
-        title: result.ok ? t("toastDeleteSuccessTitle") : t("toastDeleteFailedTitle"),
-        message
-      });
+        style: res.ok ? Toast.Style.Success : Toast.Style.Failure,
+        title: res.ok ? t('toastCreatedOk') : t('toastCreatedFail'),
+        message: res.message
+      })
     } finally {
-      busy.current = false;
-      setIsLoading(false);
+      setIsBusy(false)
     }
-  };
+  }
 
-  const backupAction = () => Action({
-    title: t("actionCreateSnapshot", { count: selectedItems.length }), icon: Icon.Download, onAction: handleCreateBackup
-  });
-  const leftNavNodes = [
+  async function refreshRestorePreview(archivePath: string, targetDir: string) {
+    if (!archivePath || !targetDir) return
+    setIsBusy(true)
+    try {
+      const res = await previewRestoreSnapshot(archivePath, targetDir)
+      setRestorePreview(res)
+      await showToast({
+        style: res.ok ? Toast.Style.Success : Toast.Style.Failure,
+        title: res.ok ? t('toastPreviewOk') : t('toastPreviewFail'),
+        message: res.ok
+          ? t('toastPreviewMsg', { total: res.entries.length, added: res.newFiles.length, conflicts: res.conflicts.length })
+          : res.error
+      })
+    } finally {
+      setIsBusy(false)
+    }
+  }
+
+  async function handlePickSnapshotArchive() {
+    const picked = await openDialogSelectPaths({
+      title: t('actionPickSnapshot'),
+      properties: ['openFile'],
+      filters: [{ name: 'ZIP Snapshot', extensions: ['zip'] }]
+    })
+    if (picked.canceled || !picked.paths[0]) return
+    const nextArchive = picked.paths[0]
+    setSnapshotArchivePath(nextArchive)
+    if (restoreTargetDir) {
+      await refreshRestorePreview(nextArchive, restoreTargetDir)
+    }
+  }
+
+  async function handleChooseRestoreDir() {
+    const picked = await openDialogSelectPaths({
+      title: t('actionChooseRestoreDir'),
+      properties: ['openDirectory', 'createDirectory']
+    })
+    if (picked.canceled || !picked.paths[0]) return
+    const nextDir = picked.paths[0]
+    setRestoreTargetDir(nextDir)
+    if (snapshotArchivePath) {
+      await refreshRestorePreview(snapshotArchivePath, nextDir)
+    }
+  }
+
+  async function handleExecuteRestore() {
+    const conflictsCount = restorePreview?.conflicts.length ?? 0
+    if (conflictsCount > 0) {
+      const ok = await confirmAlert({
+        title: t('confirmRestoreTitle', { conflicts: conflictsCount }),
+        message: t('confirmRestoreMessage', { conflicts: conflictsCount }),
+        primaryAction: { title: t('confirmRestorePrimary'), style: 'destructive' }
+      })
+      if (!ok) return
+    }
+    setIsBusy(true)
+    try {
+      const res = await restoreBackupSnapshot(snapshotArchivePath, restoreTargetDir)
+      await showToast({
+        style: res.ok ? Toast.Style.Success : Toast.Style.Failure,
+        title: res.ok ? t('toastRestoreOk') : t('toastRestoreFail'),
+        message: res.message
+      })
+      if (res.ok) {
+        await refreshRestorePreview(snapshotArchivePath, restoreTargetDir)
+      }
+    } finally {
+      setIsBusy(false)
+    }
+  }
+
+  const q = searchText.trim().toLowerCase()
+  const sensitiveCount = sources.filter((s) => s.isSensitive).length
+  const visibleSources = sources.filter((s) => !q || s.name.toLowerCase().includes(q) || s.path.toLowerCase().includes(q))
+  const visibleDiffs = (restorePreview?.entries ?? []).filter((e) => !q || e.entryPath.toLowerCase().includes(q) || e.targetPath.toLowerCase().includes(q))
+
+  const backupItems = visibleSources.map((src) =>
     List.Item({
-      id: "nav-all", title: t("navAllTitle"), icon: Icon.HardDrive,
-      onSelect: () => setSelectedCategory("all"),
-      accessories: [{ text: t("itemCountText", { count: snapshot.items.length }) }],
-      actions: ActionPanel({ children: [
-        backupAction(),
-        Action({ title: t("actionExtractLatest"), icon: Icon.Folder, onAction: () => handleExtract() })
-      ] })
-    }),
-    ...getBackupCategories().map(category => List.Item({
-      id: `nav-${category.id}`, title: category.name, subtitle: category.subtitle, icon: Icon.Folder,
-      onSelect: () => setSelectedCategory(category.id),
-      accessories: [{ text: t("itemCountText", { count: snapshot.items.filter(item => item.category === category.id).length }) }],
-      actions: ActionPanel({ children: [
-        Action({ title: t("actionViewCategory", { name: category.name }), icon: Icon.Filter, onAction: () => setSelectedCategory(category.id) }),
-        category.id === "snapshot_archives"
-          ? Action({ title: t("actionExtractLatest"), icon: Icon.Folder, onAction: () => handleExtract() })
-          : backupAction()
-      ] })
-    }))
-  ];
+      id: src.id,
+      title: src.name,
+      subtitle: src.path,
+      icon: { source: src.isSensitive ? Icon.Shield : Icon.Document },
+      accessories: [
+        {
+          tag: src.isSensitive
+            ? includeSensitiveConfirmed
+              ? t('tagSensitiveAllowed')
+              : t('tagSensitiveExcluded')
+            : t('tagNormalSource')
+        }
+      ],
+      actions: ActionPanel({
+        title: src.name,
+        children: [
+          Action({ title: t('actionCreateSnapshot', { count: sources.length }), icon: Icon.Download, onAction: handleCreateSnapshot }),
+          Action({ title: t('actionRevealInFolder'), icon: Icon.Folder, onAction: () => { void openBackupLocation(src.path) } }),
+          Action({
+            title: t('actionRemoveSource'),
+            icon: Icon.Trash,
+            onAction: () => setSources((prev) => prev.filter((item) => item.id !== src.id))
+          }),
+          Action({ title: t('actionClearSources'), icon: Icon.Trash, onAction: () => setSources([]) })
+        ]
+      })
+    })
+  )
 
-  const subListItems = visibleItems.map(item => {
-    const isArchive = item.category === "snapshot_archives";
-    const isChecked = checked.has(item.id);
-    return List.Item({
-      id: `item-${item.id}`, title: item.name, subtitle: `${item.path} · ${item.lastModified}`, icon: Icon.Document,
-      checkable: !isArchive, checked: !isArchive && isChecked,
-      onCheckChange: () => { if (!isArchive) toggleItemCheck(item.id); },
-      accessories: [{ tag: { value: item.statusTag } }, { text: formatBytes(item.sizeBytes) }],
-      actions: ActionPanel({ children: isArchive
-        ? [
-            Action({ title: t("actionExtractThis"), icon: Icon.Folder, onAction: () => handleExtract(item) }),
-            Action({ title: t("actionShowInExplorer"), icon: Icon.Folder, onAction: async () => {
-              if (!await openBackupConfigLocation(item.path)) {
-                setStatusBanner(t("bannerRevealFailed"));
-                await showToast({ style: Toast.Style.Failure, title: t("bannerRevealFailed"), message: item.path });
-              }
-            } }),
-            Action({
-              title: t("actionDeleteSnapshot"),
-              icon: Icon.Trash,
-              style: Action.Style.Destructive,
-              onAction: () => handleDeleteArchive(item)
-            })
-          ]
-        : [
-            Action({
-              title: isChecked ? t("actionUncheck") : t("actionCheck"),
-              icon: Icon.CheckCircle,
-              onAction: () => toggleItemCheck(item.id)
-            }),
-            Action({ title: t("actionShowInExplorer"), icon: Icon.Folder, onAction: async () => {
-              if (!await openBackupConfigLocation(item.path)) {
-                setStatusBanner(t("bannerRevealFailed"));
-                await showToast({ style: Toast.Style.Failure, title: t("bannerRevealFailed"), message: item.path });
-              }
-            } }),
-            backupAction()
-          ] })
-    });
-  });
-  const allChecked = visibleConfigs.length > 0 && visibleConfigs.every(item => checked.has(item.id));
-  const someChecked = visibleConfigs.some(item => checked.has(item.id));
+  const restoreItems = visibleDiffs.map((entry) =>
+    List.Item({
+      id: `diff:${entry.entryPath}`,
+      title: entry.entryPath,
+      subtitle: entry.targetPath,
+      icon: { source: entry.isConflict ? Icon.ExclamationMark : Icon.Document },
+      accessories: [
+        { tag: entry.isConflict ? t('tagConflictOverwrite') : t('tagNewFile') },
+        { text: formatBytes(entry.sizeBytes) }
+      ],
+      actions: ActionPanel({
+        title: entry.entryPath,
+        children: [
+          Action({ title: t('actionExecuteRestore'), icon: Icon.Download, onAction: handleExecuteRestore }),
+          Action({ title: t('actionPreviewRestore'), icon: Icon.Repeat, onAction: () => refreshRestorePreview(snapshotArchivePath, restoreTargetDir) }),
+          Action({ title: t('actionOpenDir'), icon: Icon.Folder, onAction: () => { void openDirectoryPath(restoreTargetDir) } })
+        ]
+      })
+    })
+  )
+
+  const activeItems = mode === 'backup' ? backupItems : restoreItems
+  const conflictsCount = restorePreview?.conflicts.length ?? 0
 
   return List({
-    navigationTitle: t("pluginTitle"),
-    isLoading, isShowingDetail: false,
-    searchBarPlaceholder: t("searchPlaceholder"), onSearchTextChange: setSearchText,
-    filterBar: {
-      summaryText: statusBanner || t("summarySelected", { count: selectedItems.length, size: formatBytes(selectedBytes) }),
-      actions: [
-        { id: "create-backup", title: t("actionCreateSnapshot", { count: selectedItems.length }), onAction: handleCreateBackup },
-        { id: "rescan", title: t("actionRescan"), style: "secondary", onAction: () => reloadBackupSnapshot() },
-        ...(outputDir ? [{ id: "open-output", title: t("actionOpenExtractDir"), style: "secondary" as const, onAction: async () => {
-          if (!await openExtractedDirectory(outputDir)) setStatusBanner(t("bannerOpenDirFailed", { dir: outputDir }));
-        } }] : [])
-      ]
+    navigationTitle: t('pluginTitle'),
+    searchBarPlaceholder: t('searchPlaceholder'),
+    onSearchTextChange: setSearchText,
+    isShowingDetail: false,
+    isLoading: isBusy,
+    filterBar: FilterBar({
+      summaryText:
+        mode === 'backup'
+          ? t('summaryBackup', { count: sources.length, dir: outputDir || t('notSelected') })
+          : t('summaryRestore', { total: restorePreview?.entries.length ?? 0, conflicts: conflictsCount }),
+      actions:
+        mode === 'backup'
+          ? [
+              {
+                id: 'create-backup',
+                label: t('actionCreateSnapshot', { count: sources.length }),
+                title: t('actionCreateSnapshot', { count: sources.length }),
+                style: 'primary',
+                onAction: () => {
+                  void handleCreateSnapshot()
+                }
+              },
+              outputDir && sources.length > 0
+                ? {
+                    id: 'open-output',
+                    label: t('actionOpenDir'),
+                    title: t('actionOpenDir'),
+                    style: 'secondary',
+                    onAction: () => {
+                      void openDirectoryPath(outputDir)
+                    }
+                  }
+                : {
+                    id: 'add-files',
+                    label: t('actionAddFiles'),
+                    title: t('actionAddFiles'),
+                    style: 'secondary',
+                    onAction: () => {
+                      void handleSelectBackupSources(false)
+                    }
+                  }
+            ]
+          : [
+              {
+                id: 'execute-restore',
+                label: t('actionExecuteRestore'),
+                title: t('actionExecuteRestore'),
+                style: 'primary',
+                onAction: () => {
+                  void handleExecuteRestore()
+                }
+              },
+              snapshotArchivePath && restoreTargetDir
+                ? {
+                    id: 'rescan',
+                    label: t('actionPreviewRestore'),
+                    title: t('actionPreviewRestore'),
+                    style: 'secondary',
+                    onAction: () => {
+                      void refreshRestorePreview(snapshotArchivePath, restoreTargetDir)
+                    }
+                  }
+                : {
+                    id: 'pick-snapshot',
+                    label: t('actionPickSnapshot'),
+                    title: t('actionPickSnapshot'),
+                    style: 'secondary',
+                    onAction: () => {
+                      void handlePickSnapshotArchive()
+                    }
+                  }
+            ]
+    }),
+    workbenchPanel: {
+      title: t('wbTitle'),
+      subtitle: t('wbSubtitle'),
+      fields: [
+        {
+          id: 'bak-mode',
+          label: t('wbModeLabel'),
+          type: 'select',
+          value: mode,
+          onChange: (val: string) => {
+            if (val === 'backup' || val === 'restore') setMode(val)
+          },
+          options: [
+            { label: t('modeBackup'), value: 'backup' },
+            { label: t('modeRestore'), value: 'restore' }
+          ]
+        },
+        ...(mode === 'backup'
+          ? [
+              {
+                id: 'bak-sensitive-policy',
+                label: t('wbSensitiveLabel'),
+                type: 'select' as const,
+                value: includeSensitiveConfirmed ? 'include' : 'exclude',
+                onChange: (val: string) => {
+                  void handleToggleSensitivePolicy(val)
+                },
+                options: [
+                  { label: t('sensitiveExclude'), value: 'exclude' },
+                  { label: t('sensitiveInclude'), value: 'include' }
+                ]
+              }
+            ]
+          : [])
+      ],
+      previewCard: {
+        title: t('wbCardTitle'),
+        badge:
+          mode === 'restore' && conflictsCount > 0
+            ? t('badgeConflict', { count: conflictsCount })
+            : includeSensitiveConfirmed
+              ? t('badgeSensitiveOn')
+              : t('badgeSafe'),
+        subtitle: mode === 'backup' ? t('cardNoteBackup') : t('cardNoteRestore'),
+        metrics:
+          mode === 'backup'
+            ? [
+                { label: t('metricSources'), value: String(sources.length) },
+                { label: t('metricSensitiveExcluded'), value: String(includeSensitiveConfirmed ? 0 : sensitiveCount) },
+                { label: t('metricOutputDir'), value: outputDir || t('notSelected') }
+              ]
+            : [
+                { label: t('metricRestoreEntries'), value: String(restorePreview?.entries.length ?? 0) },
+                { label: t('metricRestoreConflicts'), value: String(conflictsCount) }
+              ]
+      }
     },
     subList: {
-      title: t("subListTitle", { visible: visibleItems.length, selected: selectedItems.length }),
-      subtitle: snapshot.backupVaultDir,
-      emptyText: isLoading ? t("emptyScanning") : resolveErrorMessage(snapshot, t("emptyNoMatch")),
-      checkable: visibleConfigs.length > 0,
-      checked: allChecked ? true : someChecked ? "indeterminate" : false,
-      onCheckChange: toggleAllVisible, items: subListItems
+      title:
+        mode === 'backup'
+          ? t('subListBackupTitle', { count: visibleSources.length })
+          : t('subListRestoreTitle', { count: visibleDiffs.length }),
+      emptyText: mode === 'backup' ? t('emptyBackup') : t('emptyRestore'),
+      items: activeItems
     },
-    children: [List.Section({ title: t("sectionCategories"), children: leftNavNodes })]
-  });
+    actions: ActionPanel({
+      title: t('panelTitle'),
+      children: [
+        mode === 'backup'
+          ? Action({ title: t('actionCreateSnapshot', { count: sources.length }), icon: Icon.Download, onAction: handleCreateSnapshot })
+          : Action({ title: t('actionExecuteRestore'), icon: Icon.Download, onAction: handleExecuteRestore }),
+        Action({
+          title: t('actionPreviewRestore'),
+          icon: Icon.ArrowClockwise,
+          shortcut: { modifiers: ['ctrl'], key: 'r' },
+          onAction: () => refreshRestorePreview(snapshotArchivePath, restoreTargetDir)
+        }),
+        ...(mode === 'backup' && outputDir
+          ? [Action({ title: t('actionOpenDir'), icon: Icon.Folder, onAction: () => { void openDirectoryPath(outputDir) } })]
+          : mode === 'restore' && restoreTargetDir
+            ? [Action({ title: t('actionOpenDir'), icon: Icon.Folder, onAction: () => { void openDirectoryPath(restoreTargetDir) } })]
+            : []),
+        Action({ title: t('actionAddFiles'), icon: Icon.Plus, onAction: () => handleSelectBackupSources(false) }),
+        Action({ title: t('actionAddDirs'), icon: Icon.Folder, onAction: () => handleSelectBackupSources(true) }),
+        Action({ title: t('actionChooseOutputDir'), icon: Icon.Folder, onAction: handleChooseOutputDir }),
+        ...(mode === 'restore'
+          ? [Action({ title: t('actionCreateSnapshot', { count: sources.length }), icon: Icon.Download, onAction: handleCreateSnapshot })]
+          : []),
+        Action({ title: t('actionPickSnapshot'), icon: Icon.Document, onAction: handlePickSnapshotArchive }),
+        Action({ title: t('actionChooseRestoreDir'), icon: Icon.Folder, onAction: handleChooseRestoreDir }),
+        ...(mode === 'backup'
+          ? [Action({ title: t('actionExecuteRestore'), icon: Icon.Download, onAction: handleExecuteRestore })]
+          : [])
+      ]
+    }),
+    children: [
+      List.Section({
+        title: t('sectionTitle', { count: activeItems.length }),
+        children: activeItems
+      })
+    ]
+  })
 }
 
-export default SystemBackupCommand;
+export default SystemBackupCommand

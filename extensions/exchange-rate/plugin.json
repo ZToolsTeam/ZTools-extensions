@@ -2,6 +2,7 @@
   "id": "exchange-rate",
   "name": "汇率计算",
   "version": "2.0.0",
+  "minAppVersion": "1.1.8.0",
   "revoked": true,
   "revokedReason": "已合并至内置「计算器」插件（支持多币种汇率看板与算式内联换算），请改用计算器",
   "description": "实时汇率查询与多币种换算，支持 15 种主流法币以及黄金（盎司）、比特币，汇率本地缓存 30 分钟并显示更新时间",

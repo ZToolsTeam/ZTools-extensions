@@ -1,7 +1,7 @@
 {
   "id": "ssh-proxy-helper",
   "name": "主机与代理",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "description": "管理 SSH 主机连接、端口转发及 Git、NPM 和新终端的本地代理配置",
   "author": "ZTools Team",
   "category": [
@@ -75,7 +75,13 @@
         "tunnel",
         "port forward",
         "git proxy",
-        "npm proxy"
+        "npm proxy",
+        "ssh config",
+        "server",
+        "remote host",
+        "dev proxy",
+        "system proxy",
+        "terminal connect"
       ],
       "features": {
         "ssh-all": {
@@ -120,5 +126,15 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "ssh",
+    "主机管理",
+    "连接服务器",
+    "代理切换",
+    "系统代理",
+    "服务器快捷连接",
+    "远程主机",
+    "proxy"
   ]
 }

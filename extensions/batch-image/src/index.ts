@@ -1,9 +1,15 @@
+/**
+ * 图片压缩与工具（布局三：左侧单图深度检查 / 批量参数工作台 + 右侧图片队列）
+ *
+ * - 合并吸收 image-tool：选中/导入单张图片自动进入深度检查模式（展示尺寸、色彩空间、格式、体积与 EXIF/GPS 标签），
+ *   提供一键抹除隐私 EXIF、单图格式转换、转 Base64 复制、生成 ICO/Favicon
+ * - 多图模式：无缝切换批量压缩、缩放、改格式、旋转翻转与真实嵌图合并 PDF（images-to-pdf）
+ */
 import {
   List,
   ActionPanel,
   Action,
   Icon,
-  Color,
   Clipboard,
   useState,
   useEffect,
@@ -16,32 +22,38 @@ import {
 } from '@ztools/declarative-ui'
 import { t } from './i18n.js'
 import {
-  ImageProcessOutcome,
-  ImageProcessSettings,
-  OutputFormat,
-  QualityTier,
-  RealImageFileItem,
-  ResizePreset,
   IMAGE_IMPORT_RULES,
   IMAGE_IMPORT_SUPPORTED_TEXT,
+  cancelActiveImageTask,
+  convertImageToBase64,
   createImageImportTransport,
-  describeOutcomeDetail,
-  describeOutcomeTag,
+  ensureImageEngines,
+  findCapability,
   formatBytes,
+  generateImageIco,
   getFormatOptions,
   getImageWorkshopPresets,
   getQualityOptions,
   getResizeOptions,
+  inspectImageMetadata,
+  mergeImagesToPdf,
   openImageFileLocation,
-  parseClipboardImagePaths,
   processImageBatch,
-  readClipboardImageFilePaths,
-  summarizeOutcomes,
+  queryRuntimeCapabilities,
+  stripImageExif,
   toImageItem,
-  trashImageFileItem
+  trashImageFileItem,
+  type ImageFlipOption,
+  type ImageInspectMetadata,
+  type ImageProcessOutcome,
+  type ImageProcessSettings,
+  type ImageRotateOption,
+  type QualityTier,
+  type RealImageFileItem,
+  type ResizePreset,
+  type TargetFormatOption,
+  type ToolRuntimeCapabilitiesSnapshot
 } from './logic.js'
-import { isRealElectronHost } from './native-ipc.js'
-import { isDeclarativeFileInputSupported } from './host-compat.js'
 import {
   FileImportResult,
   NormalizedFileInput,
@@ -51,7 +63,6 @@ import {
   friendlyFileError,
   isVolumeRoot,
   mergeByPath,
-  normalizeFileInput,
   pickFiles,
   pickFolder,
   summarizeImport
@@ -60,48 +71,64 @@ import { resolveErrorMessage } from './error-i18n.js'
 
 export * from './logic.js'
 
-/** 插件入口子命令 → 处理方案 */
-const FEATURE_TO_PRESET_ID: Record<string, string> = {
-  'preset-lossless': 'preset-smart-lossless',
-  'preset-gov-limit': 'preset-extreme-300k',
-  'preset-to-jpg': 'preset-to-jpg',
-  'preset-doc-bw': 'preset-doc-grayscale'
-}
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
-}
-
 export function BatchImageCommand() {
   useLocale()
   const presets = getImageWorkshopPresets()
-  const formatOptions = getFormatOptions()
-  const qualityOptions = getQualityOptions()
-  const resizeOptions = getResizeOptions()
-  const launchCtx = (((globalThis as Record<string, unknown>).window || globalThis) as { __ztoolsLaunchContext?: { pluginId?: string; featureCode?: string } }).__ztoolsLaunchContext
-  const initialFeature = launchCtx && (!launchCtx.pluginId || launchCtx.pluginId === 'batch-image') ? String(launchCtx.featureCode || '').trim() : ''
-  const resolvedPresetId = FEATURE_TO_PRESET_ID[initialFeature] || initialFeature
-  const initialPreset =
-    presets.find((p) => p.id === resolvedPresetId) || presets[0]!
   const transport = createImageImportTransport()
+
   const [searchText, setSearchText] = useState('')
-  const [activePresetId, setActivePresetId] = useState<string>(initialPreset.id)
-  const [outputFormat, setOutputFormat] = useState<OutputFormat>(initialPreset.defaultFormat)
-  const [qualityTier, setQualityTier] = useState<QualityTier>(initialPreset.defaultQuality)
-  const [resizePreset, setResizePreset] = useState<ResizePreset>(initialPreset.defaultResize)
+  const [capabilities, setCapabilities] = useState<ToolRuntimeCapabilitiesSnapshot | null>(null)
+  const [activePresetId, setActivePresetId] = useState(presets[0]!.id)
+  const [outputFormat, setOutputFormat] = useState<TargetFormatOption>(presets[0]!.defaultFormat)
+  const [qualityTier, setQualityTier] = useState<QualityTier>(presets[0]!.defaultQuality)
+  const [resizePreset, setResizePreset] = useState<ResizePreset>(presets[0]!.defaultResize)
+  const [stripExif, setStripExif] = useState<boolean>(true)
+  const [rotate, setRotate] = useState<ImageRotateOption>(0)
+  const [flip, setFlip] = useState<ImageFlipOption>('none')
 
   const [files, setFiles] = useState<RealImageFileItem[]>([])
   const [checkedIds, setCheckedIds] = useState<string[]>([])
-  const [isImporting, setIsImporting] = useState(false)
-  const [importProgress, setImportProgress] = useState<{ visitedDirs: number; matchedFiles: number } | null>(null)
+  const [inspectedMeta, setInspectedMeta] = useState<ImageInspectMetadata | null>(null)
+  const [isBusy, setIsBusy] = useState(false)
   const [isRunning, setIsRunning] = useState(false)
-  const [runningIds, setRunningIds] = useState<string[]>([])
+  const [processingId, setProcessingId] = useState<string | null>(null)
 
-  const runningRef = useRef(false)
-  const importSeqRef = useRef(0)
-  const importAbortRef = useRef<AbortController | null>(null)
+  const mountedRef = useRef(true)
   const filesRef = useRef<RealImageFileItem[]>(files)
   filesRef.current = files
+
+  async function refreshCapabilities() {
+    const res = await queryRuntimeCapabilities()
+    if (mountedRef.current && res.ok && res.data) {
+      setCapabilities(res.data)
+    }
+  }
+
+  useEffect(() => {
+    mountedRef.current = true
+    void refreshCapabilities()
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  async function inspectSingleFile(file: RealImageFileItem, announce = false) {
+    const res = await inspectImageMetadata(file.path)
+    if (!mountedRef.current) return
+    if (!res.ok || !res.metadata) {
+      if (announce) showToast({ style: Toast.Style.Failure, title: t('toastInspectFail'), message: res.error })
+      return
+    }
+    setInspectedMeta(res.metadata)
+    setFiles((prev) => prev.map((f) => (f.id === file.id ? { ...f, metadata: res.metadata, sizeBytes: res.metadata!.sizeBytes } : f)))
+    if (announce) {
+      showToast({
+        style: Toast.Style.Success,
+        title: t('toastInspectOk'),
+        message: `${res.metadata.width}x${res.metadata.height} · ${res.metadata.format}`
+      })
+    }
+  }
 
   function applyImportResult(result: FileImportResult) {
     const incoming = result.files.map(toImageItem)
@@ -110,10 +137,14 @@ export function BatchImageCommand() {
       filesRef.current = merged
       setFiles(merged)
       setCheckedIds((prev) => Array.from(new Set([...prev, ...added.map((f) => f.id)])))
+      // 导入后若仅有一张图，自动触发单图深度检查
+      if (merged.length === 1) {
+        void inspectSingleFile(merged[0]!, false)
+      }
     }
     const summary = summarizeImport(result, { added: added.length, duplicates }, IMAGE_IMPORT_SUPPORTED_TEXT)
     if (summary) {
-      void showToast({
+      showToast({
         style: summary.ok ? Toast.Style.Success : Toast.Style.Failure,
         title: summary.title,
         message: summary.message
@@ -121,96 +152,46 @@ export function BatchImageCommand() {
     }
   }
 
-  async function runImport(
-    task: (
-      signal: AbortSignal,
-      onProgress: (progress: { visitedDirs: number; matchedFiles: number }) => void
-    ) => Promise<FileImportResult>
-  ) {
-    importAbortRef.current?.abort()
-    const controller = new AbortController()
-    importAbortRef.current = controller
-    const seq = ++importSeqRef.current
-    setIsImporting(true)
-    setImportProgress(null)
+  async function runImport(task: () => Promise<FileImportResult>) {
+    setIsBusy(true)
     try {
-      const result = await task(controller.signal, (progress) => {
-        if (seq === importSeqRef.current) setImportProgress(progress)
-      })
-      if (seq !== importSeqRef.current) return
+      const result = await task()
+      if (!mountedRef.current) return
       applyImportResult(result)
     } catch (err) {
-      if (seq !== importSeqRef.current) return
-      void showToast({ style: Toast.Style.Failure, title: t('importFailedTitle'), message: friendlyFileError(err) })
+      if (!mountedRef.current) return
+      showToast({ style: Toast.Style.Failure, title: t('toastImportFailed'), message: friendlyFileError(err) })
     } finally {
-      if (seq === importSeqRef.current) {
-        importAbortRef.current = null
-        setIsImporting(false)
-        setImportProgress(null)
-      }
+      if (mountedRef.current) setIsBusy(false)
     }
   }
 
   function handlePickFiles() {
-    void runImport(() => pickFiles(transport, IMAGE_IMPORT_RULES, { title: t('pickFilesTitle'), filterName: t('pickFilesFilterName') }))
+    void runImport(() => pickFiles(transport, IMAGE_IMPORT_RULES, { title: t('pickFilesTitle'), filterName: t('pickFilesFilter') }))
   }
 
   function handlePickFolder() {
-    void runImport(async (signal, onProgress) => {
+    void runImport(async () => {
       const picked = await pickFolder(transport, { title: t('pickFolderTitle') })
-      if (signal.aborted || picked.canceled) {
-        return { files: [], ignored: 0, truncated: false, failedDirs: [], canceled: true }
-      }
+      if (picked.canceled) return { files: [], ignored: 0, truncated: false, failedDirs: [], canceled: true }
       if (picked.error || !picked.folderPath) {
-        return { files: [], ignored: 0, truncated: false, failedDirs: [], canceled: false, error: resolveErrorMessage(picked, t('noFolderSelected')) }
+        return { files: [], ignored: 0, truncated: false, failedDirs: [], canceled: false, error: resolveErrorMessage(picked, t('errNoFolderPicked')) }
       }
       if (isVolumeRoot(picked.folderPath)) {
-        const confirmed = await confirmAlert({
+        const ok = await confirmAlert({
           title: t('confirmRootTitle', { path: picked.folderPath }),
           message: t('confirmRootMsg'),
           primaryAction: { title: t('confirmRootAction'), style: 'default' }
         })
-        if (signal.aborted || !confirmed) {
-          return { files: [], ignored: 0, truncated: false, failedDirs: [], canceled: true }
-        }
+        if (!ok) return { files: [], ignored: 0, truncated: false, failedDirs: [], canceled: true }
       }
-      return collectFolderFiles(transport, picked.folderPath, IMAGE_IMPORT_RULES, { signal, onProgress })
+      return collectFolderFiles(transport, picked.folderPath, IMAGE_IMPORT_RULES)
     })
   }
 
   function handleFileInput(input: NormalizedFileInput) {
-    void runImport((signal, onProgress) =>
-      expandInputPaths(transport, input.paths, IMAGE_IMPORT_RULES, {
-        knownDirectories: input.directories,
-        signal,
-        onProgress
-      })
-    )
+    void runImport(() => expandInputPaths(transport, input.paths, IMAGE_IMPORT_RULES, { knownDirectories: input.directories }))
   }
-
-  useEffect(() => {
-    let disposeDrop: (() => void) | undefined
-    if (!isDeclarativeFileInputSupported()) {
-      const w = typeof window !== 'undefined' ? (window as { ztools?: { events?: { on?: (event: string, cb: (env: unknown) => void) => (() => void) | void; off?: (event: string, cb: (env: unknown) => void) => void } } }) : null
-      const eventsApi = w?.ztools?.events
-      if (eventsApi && typeof eventsApi.on === 'function') {
-        const onDrop = (envelope: unknown) => {
-          const input = normalizeFileInput(envelope)
-          if (input.paths.length > 0) handleFileInput(input)
-        }
-        const off = eventsApi.on('plugin_files_dropped', onDrop)
-        disposeDrop = () => {
-          if (typeof off === 'function') off()
-          else if (typeof eventsApi.off === 'function') eventsApi.off('plugin_files_dropped', onDrop)
-        }
-      }
-    }
-    return () => {
-      importSeqRef.current += 1
-      importAbortRef.current?.abort()
-      disposeDrop?.()
-    }
-  }, [])
 
   function handleSelectPreset(presetId: string) {
     setActivePresetId(presetId)
@@ -219,552 +200,502 @@ export function BatchImageCommand() {
       setOutputFormat(found.defaultFormat)
       setQualityTier(found.defaultQuality)
       setResizePreset(found.defaultResize)
+      setStripExif(found.stripExif)
     }
   }
 
-  const activePreset = presets.find((p) => p.id === activePresetId) || presets[0]!
+  const activePreset = presets.find((p) => p.id === activePresetId) ?? presets[0]!
+  const selectedFiles = files.filter((f) => checkedIds.includes(f.id))
+  const isSingleMode = files.length === 1 || selectedFiles.length === 1
+  const singleTarget = selectedFiles.length === 1 ? selectedFiles[0]! : files.length === 1 ? files[0]! : null
 
-  async function executeBatchProcess(targetFiles: RealImageFileItem[]) {
-    if (runningRef.current) return
-    if (targetFiles.length === 0) {
-      await showToast({
-        style: Toast.Style.Failure,
-        title: t('selectAtLeastOne')
-      })
+  const processCap = findCapability(capabilities, 'image.process')
+  const needsProvision = processCap?.status === 'needs_provisioning'
+
+  async function handleBatchProcess(targets: RealImageFileItem[]) {
+    if (targets.length === 0) {
+      showToast({ style: Toast.Style.Failure, title: t('errSelectAtLeastOne') })
       return
     }
-
     const settings: ImageProcessSettings = {
-      method: activePreset.method,
       outputFormat,
       qualityTier,
       resizePreset,
-      grayscale: activePreset.grayscale,
+      stripExif,
+      rotate,
+      flip,
       sizeLimitBytes: activePreset.sizeLimitBytes
     }
-
-    runningRef.current = true
+    setIsBusy(true)
     setIsRunning(true)
-    let progressToast: { hide: () => Promise<void> } | null = null
-    const appliedOutcomes = new Map<string, ImageProcessOutcome>()
     try {
-      progressToast = await showToast({
-        style: Toast.Style.Animated,
-        title: t('processingBatchTitle', { count: targetFiles.length }),
-        message: activePreset.title
-      })
-
-      await processImageBatch(targetFiles, settings, {
-        shouldSkip: (id: string) => !filesRef.current.some((item) => item.id === id),
-        onStart: (id: string) => {
-          setRunningIds([id])
+      const outcomes = await processImageBatch(targets, settings, {
+        onStart: (id) => {
+          if (mountedRef.current) setProcessingId(id)
         },
-        onItem: (id: string, outcome: ImageProcessOutcome) => {
-          setRunningIds((prev) => prev.filter((item) => item !== id))
-          // 处理期间被用户移出列表的条目直接忽略，绝不重新写回列表
-          if (!filesRef.current.some((item) => item.id === id)) return
-          appliedOutcomes.set(id, outcome)
-          const next = filesRef.current.map((item) => {
-            if (item.id !== id) return item
-            const knownSize =
-              item.sizeBytes ?? (outcome.status === 'done' ? outcome.originalBytes : null)
-            return { ...item, sizeBytes: knownSize, result: outcome }
-          })
-          filesRef.current = next
-          setFiles(next)
+        onItem: (id, outcome) => {
+          if (!mountedRef.current) return
+          setProcessingId((curr) => (curr === id ? null : curr))
+          setFiles((prev) => prev.map((item) => (item.id === id ? { ...item, result: outcome } : item)))
         }
       })
+      if (!mountedRef.current) return
+      let done = 0
+      let failed = 0
+      let overLimit = 0
+      for (const o of outcomes.values()) {
+        if (o.status === 'done') {
+          done += 1
+          if (o.overLimitBytes !== null) overLimit += 1
+        } else {
+          failed += 1
+        }
+      }
+      if (overLimit > 0) {
+        showToast({ style: Toast.Style.Failure, title: t('toastBatchOverLimit', { done, overLimit }) })
+      } else {
+        showToast({
+          style: failed === 0 ? Toast.Style.Success : Toast.Style.Failure,
+          title: t('toastBatchDone', { done, failed })
+        })
+      }
+    } finally {
+      if (mountedRef.current) {
+        setProcessingId(null)
+        setIsRunning(false)
+        setIsBusy(false)
+      }
+    }
+  }
 
-      await progressToast?.hide()
-      if (appliedOutcomes.size === 0) return
-      const summary = summarizeOutcomes(appliedOutcomes.values())
-
-      if (summary.done === 0) {
-        await showToast({
-          style: Toast.Style.Failure,
-          title: summary.total > 1 ? t('batchAllFailedTitle', { total: summary.total }) : t('batchSingleFailedTitle'),
-          message: summary.firstError || t('errHostReturnFailed')
-        })
-        return
-      }
-      if (summary.failed > 0) {
-        await showToast({
-          style: Toast.Style.Failure,
-          title: t('batchPartialTitle', { done: summary.done, failed: summary.failed }),
-          message: summary.firstError
-        })
-        return
-      }
-      if (summary.overLimit > 0 && settings.sizeLimitBytes) {
-        await showToast({
-          style: Toast.Style.Failure,
-          title: t('batchOverLimitTitle', {
-            done: summary.done,
-            overLimit: summary.overLimit,
-            limit: formatBytes(settings.sizeLimitBytes)
-          }),
-          message: t('batchOverLimitMsg')
-        })
-        return
-      }
-      const savedText =
-        summary.comparableOriginalBytes > 0
-          ? t('batchSavedPart', { size: formatBytes(summary.savedBytes), pct: summary.savePercent })
-          : ''
-      const notSmallerText = summary.notSmaller > 0 ? t('batchNotSmallerPart', { count: summary.notSmaller }) : ''
-      await showToast({
-        style: Toast.Style.Success,
-        title: t('batchSuccessTitle', { done: summary.done }),
-        message: t('batchSuccessMsg', {
-          size: formatBytes(summary.outputBytes),
-          saved: savedText,
-          notSmaller: notSmallerText
-        })
-      })
-    } catch (err) {
-      await progressToast?.hide()
-      await showToast({
-        style: Toast.Style.Failure,
-        title: t('processErrorTitle'),
-        message: friendlyFileError(err)
+  async function handleStripExif(target: RealImageFileItem) {
+    setIsBusy(true)
+    setProcessingId(target.id)
+    try {
+      const outcome = await stripImageExif(target)
+      if (!mountedRef.current) return
+      setFiles((prev) => prev.map((item) => (item.id === target.id ? { ...item, result: outcome } : item)))
+      showToast({
+        style: outcome.status === 'done' ? Toast.Style.Success : Toast.Style.Failure,
+        title: outcome.status === 'done' ? t('toastStripExifOk') : t('toastStripExifFail'),
+        message: outcome.status === 'done' ? outcome.outputPath : outcome.error
       })
     } finally {
-      await progressToast?.hide()
-      setRunningIds([])
-      runningRef.current = false
-      setIsRunning(false)
+      if (mountedRef.current) {
+        setProcessingId(null)
+        setIsBusy(false)
+      }
     }
   }
 
-  async function handleAddFromClipboard() {
-    let clipText = ''
+  async function handleCopyBase64(target: RealImageFileItem) {
+    setIsBusy(true)
     try {
-      clipText = await Clipboard.readText()
-    } catch (err) {
-      await showToast({
-        style: Toast.Style.Failure,
-        title: t('readClipboardFailed'),
-        message: errorText(err)
+      const res = await convertImageToBase64(target)
+      if (!mountedRef.current) return
+      if (!res.ok || !res.dataUrl) {
+        showToast({ style: Toast.Style.Failure, title: t('toastBase64Fail'), message: res.error })
+      } else {
+        await Clipboard.copy(res.dataUrl)
+        showToast({ style: Toast.Style.Success, title: t('toastBase64Ok') })
+      }
+    } finally {
+      if (mountedRef.current) setIsBusy(false)
+    }
+  }
+
+  async function handleGenerateIco(target: RealImageFileItem) {
+    setIsBusy(true)
+    setProcessingId(target.id)
+    try {
+      const outcome = await generateImageIco(target)
+      if (!mountedRef.current) return
+      setFiles((prev) => prev.map((item) => (item.id === target.id ? { ...item, result: outcome } : item)))
+      showToast({
+        style: outcome.status === 'done' ? Toast.Style.Success : Toast.Style.Failure,
+        title: outcome.status === 'done' ? t('toastIcoOk') : t('toastIcoFail'),
+        message: outcome.status === 'done' ? outcome.outputPath : outcome.error
       })
+    } finally {
+      if (mountedRef.current) {
+        setProcessingId(null)
+        setIsBusy(false)
+      }
+    }
+  }
+
+  async function handleMergePdf(targets: RealImageFileItem[]) {
+    if (targets.length === 0) {
+      showToast({ style: Toast.Style.Failure, title: t('errSelectAtLeastOne') })
       return
     }
-    let paths = parseClipboardImagePaths(clipText)
-    if (paths.length === 0) {
-      paths = await readClipboardImageFilePaths()
-    }
-    if (paths.length === 0) {
-      await showToast({
-        style: Toast.Style.Failure,
-        title: t('noClipImagePathsTitle'),
-        message: t('noClipImagePathsMsg', { supported: IMAGE_IMPORT_SUPPORTED_TEXT })
+    setIsBusy(true)
+    try {
+      const res = await mergeImagesToPdf(targets)
+      if (!mountedRef.current) return
+      showToast({
+        style: res.ok ? Toast.Style.Success : Toast.Style.Failure,
+        title: res.ok ? t('toastMergePdfOk') : t('toastMergePdfFail'),
+        message: res.ok
+          ? t('toastMergePdfMsg', { pages: res.pageCount, size: formatBytes(res.outputBytes), path: res.outputPath })
+          : res.error
       })
-      return
+    } finally {
+      if (mountedRef.current) setIsBusy(false)
     }
-    void runImport((signal, onProgress) =>
-      expandInputPaths(transport, paths, IMAGE_IMPORT_RULES, { signal, onProgress })
-    )
   }
 
-  function handleRemoveFromList(file: RealImageFileItem) {
-    if (runningIds.includes(file.id)) {
-      void showToast({ style: Toast.Style.Failure, title: t('removeBusy') })
-      return
+  async function handleEnsureEngine() {
+    setIsBusy(true)
+    try {
+      const res = await ensureImageEngines()
+      if (!mountedRef.current) return
+      showToast({
+        style: res.ok ? Toast.Style.Success : Toast.Style.Failure,
+        title: res.ok ? t('toastEnsureOk') : t('toastEnsureFail'),
+        message: res.error
+      })
+      await refreshCapabilities()
+    } finally {
+      if (mountedRef.current) setIsBusy(false)
     }
-    const next = filesRef.current.filter((item) => item.id !== file.id)
-    filesRef.current = next
-    setFiles(next)
-    setCheckedIds((prev) => prev.filter((id) => id !== file.id))
   }
 
-  function handleClearList() {
-    if (runningRef.current) {
-      void showToast({ style: Toast.Style.Failure, title: t('clearBusy') })
-      return
-    }
-    importSeqRef.current += 1
-    importAbortRef.current?.abort()
-    importAbortRef.current = null
-    setIsImporting(false)
-    setImportProgress(null)
-    filesRef.current = []
-    setFiles([])
-    setCheckedIds([])
-  }
-
-  async function handleTrashOriginalImage(file: RealImageFileItem) {
-    if (runningIds.includes(file.id)) {
-      await showToast({ style: Toast.Style.Failure, title: t('trashBusy') })
-      return
-    }
-    const outputNote =
-      file.result?.status === 'done'
-        ? t('trashNoteHasOutput', { path: file.result.outputPath })
-        : t('trashNoteNoOutput')
-    const confirmed = await confirmAlert({
-      title: t('confirmTrashTitle'),
-      message: t('confirmTrashMsg', {
-        name: file.name,
-        size: file.sizeBytes === null ? t('sizeUnknownShort') : formatBytes(file.sizeBytes),
-        path: file.path,
-        note: outputNote
-      }),
-      primaryAction: { title: t('confirmTrashAction'), style: 'destructive' }
+  async function handleCancel() {
+    const res = await cancelActiveImageTask()
+    showToast({
+      style: res.ok ? Toast.Style.Success : Toast.Style.Failure,
+      title: res.ok ? t('toastCancelOk') : t('toastCancelFail'),
+      message: res.ok ? res.taskId : res.error
     })
-    if (!confirmed) return
-    const res = await trashImageFileItem(file.path)
-    if (!res.ok) {
-      await showToast({
-        style: Toast.Style.Failure,
-        title: t('trashFailedTitle'),
-        message: resolveErrorMessage(res, t('trashInUseMsg'))
-      })
-      return
-    }
-    const next = filesRef.current.filter((item) => item.id !== file.id)
-    filesRef.current = next
-    setFiles(next)
-    setCheckedIds((prev) => prev.filter((id) => id !== file.id))
-    await showToast({
-      style: Toast.Style.Success,
-      title: t('trashSuccessTitle'),
-      message: file.name
-    })
-  }
-
-  async function handleRevealInFolder(file: RealImageFileItem) {
-    const target = file.result?.status === 'done' ? file.result.outputPath : file.path
-    const ok = await openImageFileLocation(target)
-    if (!ok) {
-      await showToast({
-        style: Toast.Style.Failure,
-        title: t('revealFailedTitle'),
-        message: target
-      })
-    }
   }
 
   const q = searchText.trim().toLowerCase()
-  const filteredFiles = files.filter(
-    (f) =>
-      !q ||
-      f.name.toLowerCase().includes(q) ||
-      f.path.toLowerCase().includes(q) ||
-      f.extension.toLowerCase().includes(q)
-  )
+  const visibleFiles = files.filter((f) => !q || f.name.toLowerCase().includes(q) || f.path.toLowerCase().includes(q))
+  const allVisibleChecked = visibleFiles.length > 0 && visibleFiles.every((f) => checkedIds.includes(f.id))
+  const selectedBytes = selectedFiles.reduce((s, f) => s + (f.sizeBytes ?? 0), 0)
 
-  const selectedFiles = files.filter((f) => checkedIds.includes(f.id))
-  const selectedKnownBytes = selectedFiles.reduce((acc, f) => acc + (f.sizeBytes ?? 0), 0)
-  const selectedUnknown = selectedFiles.filter((f) => f.sizeBytes === null).length
-  const resultSummary = summarizeOutcomes(
-    files.map((f) => f.result).filter((r): r is ImageProcessOutcome => Boolean(r))
-  )
-  const hasResults = resultSummary.total > 0
-
-  const maxImageBytes = Math.max(1, ...files.map((f) => f.sizeBytes ?? 0))
-  const outExtLabel = outputFormat === 'keep' ? t('originalExtLabel') : outputFormat
-  const allFilteredChecked = filteredFiles.length > 0 && filteredFiles.every((item) => checkedIds.includes(item.id))
-
-  function toggleAllFiltered() {
-    const filteredIds = new Set(filteredFiles.map((item) => item.id))
-    setCheckedIds((prev) =>
-      allFilteredChecked
-        ? prev.filter((id) => !filteredIds.has(id))
-        : Array.from(new Set([...prev, ...filteredIds]))
-    )
+  function toggleAllVisible() {
+    const ids = visibleFiles.map((f) => f.id)
+    setCheckedIds((prev) => (allVisibleChecked ? prev.filter((id) => !ids.includes(id)) : Array.from(new Set([...prev, ...ids]))))
   }
 
-  const pickFilesAction = () =>
-    Action({
-      title: t('actionPickFilesEllipsis'),
-      icon: Icon.Plus,
-      shortcut: { modifiers: ['ctrl'], key: 'o' },
-      onAction: handlePickFiles
-    })
-  const pickFolderAction = () =>
-    Action({
-      title: t('actionPickFolderEllipsis'),
-      icon: Icon.Folder,
-      shortcut: { modifiers: ['ctrl', 'shift'], key: 'o' },
-      onAction: handlePickFolder
-    })
-  const clipboardAction = () =>
-    Action({
-      title: t('actionFromClipboard'),
-      icon: Icon.Clipboard,
-      onAction: handleAddFromClipboard
-    })
+  const activeMeta = singleTarget?.metadata || (inspectedMeta && singleTarget && inspectedMeta.filePath === singleTarget.path ? inspectedMeta : null)
+  const exifKeys = activeMeta ? Object.keys(activeMeta.exif) : []
 
-  const selectedSizeText = `${formatBytes(selectedKnownBytes)}${selectedUnknown > 0 ? t('selectedUnknownPart', { count: selectedUnknown }) : ''}`
-  const resultText = hasResults ? t('resultSummaryPart', { done: resultSummary.done, failed: resultSummary.failed }) : ''
-
-  const rightQueueItems = filteredFiles.map((f) => {
-    const isChecked = checkedIds.includes(f.id)
-    const isProcessingItem = runningIds.includes(f.id)
-    const accessories: Array<Record<string, unknown>> = []
-    if (f.sizeBytes !== null) {
-      accessories.push({
-        progress: { value: Math.max(8, Math.min(100, Math.round((f.sizeBytes / maxImageBytes) * 100))) }
-      })
-    }
-    accessories.push({ tag: { value: describeOutcomeTag(f.result) } })
-    accessories.push({ text: f.sizeBytes === null ? t('sizeUnknown') : formatBytes(f.sizeBytes) })
-
-    const doneResult = f.result?.status === 'done' ? f.result : null
-    const actionChildren: Array<ReturnType<typeof Action> | ReturnType<typeof ActionPanel.Section>> = [
-      Action({
-        title: t('actionRunSelected', { count: selectedFiles.length }),
-        icon: Icon.Bolt,
-        onAction: () => executeBatchProcess(selectedFiles)
-      }),
-      Action({
-        title: doneResult ? t('actionRevealOutput') : t('actionRevealSource'),
-        icon: Icon.Folder,
-        shortcut: { modifiers: ['ctrl'], key: 'enter' },
-        onAction: () => handleRevealInFolder(f)
-      }),
-      Action({
-        title: t('actionRunSingle'),
-        icon: Icon.Play,
-        shortcut: { modifiers: ['ctrl'], key: 's' },
-        onAction: () => executeBatchProcess([f])
-      })
-    ]
-    if (doneResult) {
-      actionChildren.push(
-        Action({
-          title: t('actionCopyOutputPath'),
-          icon: Icon.CopyClipboard,
-          shortcut: { modifiers: ['ctrl', 'shift'], key: 'c' },
-          onAction: async () => {
-            try {
-              await Clipboard.copy(doneResult.outputPath)
-              await showToast({ style: Toast.Style.Success, title: t('copiedOutputPathTitle'), message: doneResult.outputPath })
-            } catch (err) {
-              await showToast({ style: Toast.Style.Failure, title: t('copyFailedTitle'), message: errorText(err) })
-            }
-          }
-        })
-      )
-    }
-    actionChildren.push(
-      ActionPanel.Section({
-        title: t('sectionList'),
-        children: [
-          ...(isProcessingItem
-            ? []
-            : [
-                Action({
-                  title: t('actionRemove'),
-                  icon: Icon.Minus,
-                  shortcut: { modifiers: ['ctrl'], key: 'backspace' },
-                  onAction: () => handleRemoveFromList(f)
-                })
-              ]),
-          pickFilesAction(),
-          pickFolderAction(),
-          clipboardAction(),
-          Action({
-            title: allFilteredChecked ? t('actionDeselectAll') : t('actionSelectAll'),
-            icon: Icon.CheckCircle,
-            shortcut: { modifiers: ['ctrl'], key: 'a' },
-            onAction: toggleAllFiltered
-          }),
-          Action({
-            title: t('actionClearList'),
-            icon: Icon.Trash,
-            style: Action.Style.Destructive,
-            shortcut: { modifiers: ['ctrl', 'shift'], key: 'backspace' },
-            onAction: handleClearList
-          })
-        ]
-      })
-    )
-    if (!isProcessingItem) {
-      actionChildren.push(
-        ActionPanel.Section({
-          title: t('sectionFile'),
-          children: [
-            Action({
-              title: t('actionTrashSource'),
-              icon: Icon.Trash,
-              style: Action.Style.Destructive,
-              shortcut: { modifiers: [], key: 'delete' },
-              onAction: () => handleTrashOriginalImage(f)
-            })
-          ]
-        })
-      )
+  const items = visibleFiles.map((file) => {
+    const isChecked = checkedIds.includes(file.id)
+    const isProcessingItem = processingId === file.id
+    const outcome: ImageProcessOutcome | undefined = file.result
+    const accessories: Array<{ tag?: string; text?: string }> = []
+    if (isProcessingItem) {
+      accessories.push({ tag: t('tagProcessing') })
+      accessories.push({ text: file.sizeBytes === null ? t('sizeUnknown') : formatBytes(file.sizeBytes) })
+    } else if (outcome?.status === 'done') {
+      if (outcome.overLimitBytes !== null) accessories.push({ tag: t('tagOverLimit') })
+      else accessories.push({ tag: outcome.exifStripped ? t('tagExifStripped') : t('tagDone') })
+      accessories.push({ text: formatBytes(outcome.outputBytes) })
+    } else if (outcome?.status === 'failed') {
+      accessories.push({ tag: t('tagFailed') })
+    } else {
+      accessories.push({ tag: file.extension.replace('.', '').toUpperCase() })
+      accessories.push({ text: file.sizeBytes === null ? t('sizeUnknown') : formatBytes(file.sizeBytes) })
     }
 
     return List.Item({
-      id: f.id,
-      title: f.name,
-      subtitle: describeOutcomeDetail(f.result, f.parentDir),
+      id: file.id,
+      title: file.name,
+      subtitle: file.metadata ? `${file.metadata.width}x${file.metadata.height} · ${file.metadata.format}` : file.parentDir,
+      icon: { source: Icon.Image },
       checkable: true,
       checked: isChecked,
-      onCheckChange: (checked) => {
-        setCheckedIds((prev) =>
-          checked ? Array.from(new Set([...prev, f.id])) : prev.filter((id) => id !== f.id)
-        )
-      },
-      icon: {
-        source: Icon.Image,
-        tintColor: Color.SecondaryText
+      onCheckChange: () => {
+        setCheckedIds((prev) => (prev.includes(file.id) ? prev.filter((id) => id !== file.id) : [...prev, file.id]))
       },
       accessories,
       actions: ActionPanel({
-        title: f.name,
-        children: actionChildren
+        title: file.name,
+        children: [
+          Action({
+            title: t('actionRunBatch', { count: selectedFiles.length > 0 ? selectedFiles.length : 1 }),
+            icon: Icon.Play,
+            onAction: () => handleBatchProcess(selectedFiles.length > 0 ? selectedFiles : [file])
+          }),
+          Action({ title: t('actionInspectImage'), icon: Icon.Info, onAction: () => inspectSingleFile(file, true) }),
+          Action({ title: t('actionStripExif'), icon: Icon.Shield, onAction: () => handleStripExif(file) }),
+          Action({ title: t('actionCopyBase64'), icon: Icon.CopyClipboard, onAction: () => handleCopyBase64(file) }),
+          Action({ title: t('actionMakeIco'), icon: Icon.Image, onAction: () => handleGenerateIco(file) }),
+          Action({
+            title: t('actionMergePdf', { count: selectedFiles.length > 0 ? selectedFiles.length : 1 }),
+            icon: Icon.Document,
+            onAction: () => handleMergePdf(selectedFiles.length > 0 ? selectedFiles : [file])
+          }),
+          ...(outcome?.status === 'done'
+            ? [
+                Action({
+                  title: t('actionRevealOutput'),
+                  icon: Icon.Folder,
+                  onAction: async () => {
+                    if (!(await openImageFileLocation(outcome.outputPath))) {
+                      showToast({ style: Toast.Style.Failure, title: t('toastRevealFailed') })
+                    }
+                  }
+                })
+              ]
+            : []),
+          Action({
+            title: t('actionRevealOriginal'),
+            icon: Icon.Folder,
+            onAction: async () => {
+              if (!(await openImageFileLocation(file.path))) {
+                showToast({ style: Toast.Style.Failure, title: t('toastRevealFailed') })
+              }
+            }
+          }),
+          Action({
+            title: t('actionRemoveItem'),
+            icon: Icon.Trash,
+            onAction: () => {
+              const next = filesRef.current.filter((f) => f.id !== file.id)
+              filesRef.current = next
+              setFiles(next)
+              setCheckedIds((prev) => prev.filter((id) => id !== file.id))
+            }
+          }),
+          Action({
+            title: t('actionTrashItem'),
+            icon: Icon.Trash,
+            style: Action.Style.Destructive,
+            shortcut: { modifiers: ['ctrl', 'shift'], key: 'delete' },
+            onAction: async () => {
+              await trashImageFileItem(file.path)
+            }
+          })
+        ]
       })
     })
   })
 
+  const previewCard = isSingleMode && activeMeta
+    ? {
+        title: t('wbCardInspectorTitle'),
+        badge: activeMeta.hasExif ? t('badgeExifYes') : t('badgeExifNo'),
+        subtitle: activeMeta.hasExif
+          ? t('inspectorExifSummary', {
+              count: exifKeys.length,
+              preview: exifKeys
+                .slice(0, 3)
+                .map((k) => `${k}: ${String(activeMeta.exif[k])}`)
+                .join(', ')
+            })
+          : t('inspectorNoExifNote'),
+        metrics: [
+          { label: t('metricResolution'), value: `${activeMeta.width}x${activeMeta.height}` },
+          { label: t('metricFormatColor'), value: `${activeMeta.format}${activeMeta.colorSpace ? ` / ${activeMeta.colorSpace}` : ''}` },
+          { label: t('metricSize'), value: formatBytes(activeMeta.sizeBytes) },
+          { label: t('metricExifTags'), value: String(exifKeys.length) }
+        ]
+      }
+    : {
+        title: t('wbCardBatchTitle'),
+        badge: isBusy ? t('badgeRunning') : needsProvision ? t('badgeProvision') : t('badgeReady'),
+        subtitle: needsProvision ? t('batchNoteProvision') : files.length === 0 ? t('inspectorEmptyNote') : t('batchNoteReady'),
+        metrics: [
+          { label: t('metricSelected'), value: String(selectedFiles.length) },
+          { label: t('metricSize'), value: formatBytes(selectedBytes) }
+        ]
+      }
+
   const fileInputProps = createImportInputProps(handleFileInput, {
-    allowClipboardImage: true,
     dropTitle: t('dropTitle'),
     dropSubtitle: t('dropSubtitle')
   })
 
-  const inClient = isRealElectronHost()
-  const summaryText = isImporting
-    ? t('summaryImporting', { dirs: importProgress?.visitedDirs ?? 0, files: importProgress?.matchedFiles ?? 0 })
-    : files.length === 0
-      ? inClient
-        ? t('summaryEmptyClient')
-        : t('hostRequired')
-      : t('summaryNormal', {
-          selected: selectedFiles.length,
-          total: files.length,
-          size: selectedSizeText,
-          result: resultText
-        })
-
-  const emptyText = !inClient
-    ? t('hostRequired')
-    : q && files.length > 0
-      ? t('emptyNoMatch')
-      : t('summaryEmptyClient')
-
   return List({
-    ...fileInputProps,
-    searchBarPlaceholder: t('searchPlaceholder', { supported: IMAGE_IMPORT_SUPPORTED_TEXT }),
+    searchBarPlaceholder: t('searchPlaceholder'),
     onSearchTextChange: setSearchText,
     isShowingDetail: false,
-    isLoading: isImporting || isRunning,
-    actions: ActionPanel({
-      title: t('queueActionsTitle'),
-      children: [pickFilesAction(), pickFolderAction(), clipboardAction()]
-    }),
-    searchBarAccessory: List.Dropdown({
-      tooltip: t('dropdownTooltip'),
-      value: activePresetId,
-      onChange: (val) => handleSelectPreset(val),
-      children: presets.map((p) =>
-        List.Dropdown.Item({
-          title: t('dropdownItemTitle', { tag: p.tag }),
-          value: p.id
-        })
-      )
-    }),
+    isLoading: isBusy,
+    ...fileInputProps,
     filterBar: FilterBar({
-      summaryText,
-      actions: [
-        {
-          id: 'pick-files',
-          label: t('btnPickFiles'),
-          title: t('btnPickFiles'),
-          style: 'secondary',
-          onAction: handlePickFiles
-        },
-        {
-          id: 'pick-folder',
-          label: t('btnPickFolder'),
-          title: t('btnPickFolder'),
-          style: 'secondary',
-          onAction: handlePickFolder
-        }
-      ]
+      summaryText: isRunning
+        ? t('summaryProcessing', { count: selectedFiles.length })
+        : t('summaryText', {
+            mode: isSingleMode ? t('modeSingle') : t('modeBatch'),
+            selected: selectedFiles.length,
+            total: files.length
+          }),
+      actions: needsProvision
+        ? [
+            {
+              id: 'img-primary',
+              label: t('actionEnsureEngine'),
+              title: t('actionEnsureEngine'),
+              style: 'primary',
+              onAction: () => {
+                void handleEnsureEngine()
+              }
+            },
+            {
+              id: 'pick-files',
+              label: t('actionPickFiles'),
+              title: t('actionPickFiles'),
+              style: 'secondary',
+              onAction: handlePickFiles
+            }
+          ]
+        : selectedFiles.length > 0
+          ? [
+              {
+                id: 'pick-files',
+                label: t('actionPickFiles'),
+                title: t('actionPickFiles'),
+                style: 'secondary',
+                onAction: handlePickFiles
+              },
+              {
+                id: 'run-batch',
+                label: isRunning ? t('btnProcessing') : t('btnRunBatch', { count: selectedFiles.length }),
+                title: isRunning ? t('btnProcessing') : t('btnRunBatch', { count: selectedFiles.length }),
+                style: 'primary',
+                disabled: isRunning || isBusy,
+                onAction: () => {
+                  void handleBatchProcess(selectedFiles)
+                }
+              }
+            ]
+          : [
+              {
+                id: 'pick-files',
+                label: t('actionPickFiles'),
+                title: t('actionPickFiles'),
+                style: 'secondary',
+                onAction: handlePickFiles
+              },
+              {
+                id: 'pick-folder',
+                label: t('actionPickFolder'),
+                title: t('actionPickFolder'),
+                style: 'secondary',
+                onAction: handlePickFolder
+              }
+            ]
     }),
     workbenchPanel: {
       title: t('wbTitle'),
-      subtitle: activePreset.subtitle,
+      subtitle: isSingleMode ? t('wbSubtitleSingle') : t('wbSubtitleBatch'),
       fields: [
         {
-          id: 'wb-format',
+          id: 'img-preset',
+          label: t('wbPresetLabel'),
+          type: 'select',
+          value: activePresetId,
+          onChange: handleSelectPreset,
+          options: presets.map((p) => ({ label: p.title, value: p.id }))
+        },
+        {
+          id: 'img-format',
           label: t('wbFormatLabel'),
           type: 'select',
           value: outputFormat,
-          onChange: (val) => setOutputFormat(val as OutputFormat),
-          options: formatOptions
+          onChange: (val: string) => setOutputFormat(val as TargetFormatOption),
+          options: getFormatOptions()
         },
         {
-          id: 'wb-quality',
+          id: 'img-quality',
           label: t('wbQualityLabel'),
           type: 'select',
           value: qualityTier,
-          onChange: (val) => setQualityTier(val as QualityTier),
-          options: qualityOptions
+          onChange: (val: string) => setQualityTier(val as QualityTier),
+          options: getQualityOptions()
         },
         {
-          id: 'wb-scale',
-          label: t('wbScaleLabel'),
+          id: 'img-resize',
+          label: t('wbResizeLabel'),
           type: 'select',
           value: resizePreset,
-          onChange: (val) => setResizePreset(val as ResizePreset),
-          options: resizeOptions
+          onChange: (val: string) => setResizePreset(val as ResizePreset),
+          options: getResizeOptions()
         },
         {
-          id: 'wb-outdir',
-          label: t('wbOutdirLabel'),
-          type: 'info',
-          value: t('wbOutdirValue', { ext: outExtLabel })
+          id: 'img-strip-exif',
+          label: t('wbStripExifLabel'),
+          type: 'select',
+          value: stripExif ? 'on' : 'off',
+          onChange: (val: string) => setStripExif(val === 'on'),
+          options: [
+            { label: t('stripExifOn'), value: 'on' },
+            { label: t('stripExifOff'), value: 'off' }
+          ]
         },
         {
-          id: 'wb-limits',
-          label: t('wbLimitsLabel'),
-          type: 'info',
-          value: t('wbLimitsValue')
+          id: 'img-rotate',
+          label: t('wbRotateLabel'),
+          type: 'select',
+          value: String(rotate),
+          onChange: (val: string) => {
+            const n = Number(val)
+            if (n === 0 || n === 90 || n === 180 || n === 270) setRotate(n)
+          },
+          options: [
+            { label: t('rotateNone'), value: '0' },
+            { label: t('rotate90'), value: '90' },
+            { label: t('rotate180'), value: '180' },
+            { label: t('rotate270'), value: '270' }
+          ]
+        },
+        {
+          id: 'img-flip',
+          label: t('wbFlipLabel'),
+          type: 'select',
+          value: flip,
+          onChange: (val: string) => {
+            if (val === 'none' || val === 'horizontal' || val === 'vertical' || val === 'both') setFlip(val)
+          },
+          options: [
+            { label: t('flipNone'), value: 'none' },
+            { label: t('flipHorizontal'), value: 'horizontal' },
+            { label: t('flipVertical'), value: 'vertical' }
+          ]
         }
       ],
-      previewCard: {
-        title: t('previewTitle'),
-        badge: hasResults ? t('previewBadgeDone', { done: resultSummary.done }) : t('previewBadgePending'),
-        subtitle: t('previewSubtitle', { title: activePreset.title }),
-        metrics: [
-          { label: t('metricSelected'), value: t('metricSelectedVal', { selected: selectedFiles.length, total: files.length }) },
-          { label: t('metricSelectedSize'), value: selectedSizeText },
-          {
-            label: t('metricOutSize'),
-            value: hasResults && resultSummary.done > 0 ? formatBytes(resultSummary.outputBytes) : '—'
-          },
-          {
-            label: t('metricSaved'),
-            value:
-              resultSummary.comparableOriginalBytes > 0
-                ? `${formatBytes(resultSummary.savedBytes)} (-${resultSummary.savePercent}%)`
-                : '—'
-          },
-          { label: t('metricFailed'), value: hasResults ? t('metricFailedVal', { count: resultSummary.failed }) : '—' }
-        ]
-      }
+      previewCard
     },
     subList: {
-      title: t('subListTitle'),
-      subtitle: t('subListSubtitle', { count: filteredFiles.length }),
-      checkable: filteredFiles.length > 0,
-      checked: allFilteredChecked
-        ? true
-        : filteredFiles.some((f) => checkedIds.includes(f.id))
-          ? 'indeterminate'
-          : false,
-      onCheckChange: () => toggleAllFiltered(),
-      emptyText,
-      items: rightQueueItems
+      title: t('subListTitle', { count: visibleFiles.length }),
+      subtitle: t('subListSubtitle', { selected: selectedFiles.length, size: formatBytes(selectedBytes) }),
+      emptyText: q && files.length > 0 ? t('emptyNoMatch') : t('emptyQueue'),
+      checkable: visibleFiles.length > 0,
+      checked: allVisibleChecked ? true : selectedFiles.length > 0 ? 'indeterminate' : false,
+      onCheckChange: toggleAllVisible,
+      items
     },
+    actions: ActionPanel({
+      title: t('panelTitle'),
+      children: [
+        Action({ title: t('actionRunBatch', { count: selectedFiles.length }), icon: Icon.Play, onAction: () => handleBatchProcess(selectedFiles) }),
+        Action({ title: t('actionMergePdf', { count: selectedFiles.length }), icon: Icon.Document, onAction: () => handleMergePdf(selectedFiles) }),
+        Action({ title: t('actionEnsureEngine'), icon: Icon.Download, onAction: handleEnsureEngine }),
+        Action({ title: t('actionCancelTask'), icon: Icon.XMarkCircle, onAction: handleCancel }),
+        Action({ title: t('actionPickFiles'), icon: Icon.Plus, onAction: handlePickFiles }),
+        Action({ title: t('actionPickFolder'), icon: Icon.Folder, onAction: handlePickFolder }),
+        Action({ title: t('actionToggleAll'), icon: Icon.CheckCircle, onAction: toggleAllVisible }),
+        Action({
+          title: t('actionClearList'),
+          icon: Icon.Trash,
+          onAction: () => {
+            filesRef.current = []
+            setFiles([])
+            setCheckedIds([])
+            setInspectedMeta(null)
+          }
+        })
+      ]
+    }),
     children: [
       List.Section({
-        title: t('sectionQueueTitle', { count: filteredFiles.length }),
-        children: rightQueueItems
+        title: t('sectionTitle', { count: visibleFiles.length }),
+        children: items
       })
     ]
   })

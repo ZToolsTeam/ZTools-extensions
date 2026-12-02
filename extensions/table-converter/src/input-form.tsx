@@ -25,7 +25,7 @@ export function TableInputForm({ initial, hasHeader, onApply }: { initial: Table
     }
   }
   return <Form navigationTitle={t('formNavTitle')} actions={<ActionPanel><Action.SubmitForm title={t('formSubmitTitle')} onSubmit={apply} /></ActionPanel>}>
-    <Form.TextArea id="text" title={t('formFieldText')} value={text} onChange={setText} info={t('formFieldTextInfo')} />
+    <Form.TextArea id="text" title={t('formFieldText')} value={text} onChange={setText} info={t('formFieldTextInfo')} autoFocus={true} />
     <Form.Dropdown id="source" title={t('formFieldSource')} value={source} onChange={value => setSource(value as SourceFormat)}>
       <Form.Dropdown.Item value="auto" title={t('sourceAuto')} />
       <Form.Dropdown.Item value="csv" title="CSV" /><Form.Dropdown.Item value="tsv" title={t('sourceTsv')} />

@@ -75,6 +75,8 @@ async function mountList(host) {
   return view
 }
 
+const resultItems = (view) => view.items().filter((i) => !String(i.props.id || '').startsWith('nav:'))
+
 // ---------------- -1 打开 / 定位 ----------------
 
 test('-1 打开文件：宿主 filesearch_open 返回 success:false 时提示失败并带上真实原因，不再调 shell_open_path', async () => {
@@ -388,7 +390,7 @@ test('-13 慢的旧请求晚返回时不覆盖新关键词的结果', async () =
   await waitSearch() // 防抖结束，d 的请求已发出（400ms 才返回）
   await view.search('dtv')
   await waitSearch(600) // d 与 dtv 都已返回，d 最后返回
-  assert.deepEqual(view.items().map((i) => i.props.title), ['hit-dtv.txt'])
+  assert.deepEqual(resultItems(view).map((i) => i.props.title), ['hit-dtv.txt'])
   assert.equal(view.tree().props.isLoading, false)
   assert.ok(queriesSent(host).includes('d') && queriesSent(host).includes('dtv'))
   view.unmount()
@@ -407,7 +409,7 @@ test('-13 连续快速输入只在停顿后检索最后一个关键词；最新�
   assert.equal(view.tree().props.isLoading, true)
   await waitSearch(250)
   assert.deepEqual(queriesSent(host), ['auth.j'])
-  assert.deepEqual(view.items().map((i) => i.props.title), ['hit-auth.j.txt'])
+  assert.deepEqual(resultItems(view).map((i) => i.props.title), ['hit-auth.j.txt'])
 
   host.ipc.filesearch_query = async () => {
     throw new Error('indexer crashed')
@@ -490,13 +492,13 @@ test('不在客户端里运行：列表为空并提示「需要在 ZTools 客户
   try {
     const view = await mount(Command, host)
     await waitSearch(20)
-    const items = view.items()
+    const items = resultItems(view)
     assert.deepEqual(items.map((i) => i.props.id), ['search-error'])
     assert.equal(items[0].props.title, '需要在 ZTools 客户端中使用')
     assert.match(view.tree().props.filterBar.summaryText, /需要在 ZTools 客户端中使用/)
     await view.search('md')
     await waitSearch()
-    assert.deepEqual(view.items().map((i) => i.props.id), ['search-error'])
+    assert.deepEqual(resultItems(view).map((i) => i.props.id), ['search-error'])
     view.unmount()
   } finally {
     globalThis.__ztoolsElectron = saved
@@ -531,7 +533,7 @@ test('下拉筛选与动作分组标题不带英文括注', async () => {
     }
     walk(view.tree().props.searchBarAccessory)
     walk(view.item(notesTxt).props.actions)
-    assert.ok(titles.includes('全部文件与文件夹'), titles.join('|'))
+    assert.ok(titles.includes('相关性优先'), titles.join('|'))
     assert.ok(titles.includes('快捷复制'), titles.join('|'))
     for (const title of titles) assert.doesNotMatch(title, /[(（](All|Documents|Images|Videos|Audio|Archives|Code|Folders|Clipboard|Operations)[)）]/, title)
   } finally { view.unmount() }

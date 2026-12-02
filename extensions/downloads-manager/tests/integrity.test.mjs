@@ -130,3 +130,33 @@ test('同时保存保护项与自定义目录不会互相覆盖',async()=>{
  await Promise.all([togglePinEntry([installer],installer.id),addCustomDownloadDirectory(source,{downloads_manager:async()=>({ok:true,path:source})})])
  assert.deepEqual(await readDownloadPreferences(),{pins:[installer.id],directories:[source]})
 })
+
+test('目录扫描传 sortBy:mtime-desc，degraded 降级响应记录单条错误不刷屏越界告警，拖放校验拦截普通文件',async()=>{
+ const {checkDroppedDirectoryPath}=await import('../dist/downloads-service.js')
+ createHost()
+ const calls=[]
+ const degradedHost={transport:{call:async(method,params)=>{
+  calls.push([method,params])
+  if(method==='system_search_files'){
+   return{success:true,degraded:true,files:[
+    {name:'out1.pdf',path:'/other/dir/out1.pdf',size:100,mtime:1700000000000,is_dir:false},
+    {name:'out2.pdf',path:'/other/dir/out2.pdf',size:200,mtime:1700000000000,is_dir:false}
+   ],total_matches:2}
+  }
+  throw new Error('不支持'+method)
+ }}}
+ const res=await scanDownloadsDirectory(source,degradedHost)
+ assert.equal(calls[0][1].sortBy,'mtime-desc')
+ assert.equal(res.entries.length,0)
+ assert.equal(res.partial,true)
+ assert.equal(res.scanIssues.length,1)
+ assert.match(res.scanIssues[0].message,/降级/)
+
+ // 拖放普通文件拦截（宿主返回 exists:false 以及未提供检测时的扩展名兜底）
+ const fileHost={filesystem_directory_exists:async()=>({exists:false})}
+ const dirHost={filesystem_directory_exists:async()=>({exists:true})}
+ assert.equal((await checkDroppedDirectoryPath('/tmp/setup.exe',fileHost)).ok,false)
+ assert.equal((await checkDroppedDirectoryPath('/tmp/my-folder',dirHost)).ok,true)
+ assert.equal((await checkDroppedDirectoryPath('/tmp/report.pdf',{})).ok,false)
+ assert.equal((await checkDroppedDirectoryPath('/tmp/plain-folder',{})).ok,true)
+})

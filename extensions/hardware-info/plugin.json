@@ -2,7 +2,8 @@
   "id": "hardware-info",
   "name": "硬件信息",
   "description": "查看电脑 CPU、内存、磁盘容量、显示器与电源状态，支持导出硬件配置报告",
-  "version": "2.0.13",
+  "version": "2.0.14",
+  "minAppVersion": "1.1.8.0",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -41,7 +42,10 @@
         "ram",
         "disk",
         "system info",
-        "specs"
+        "specs",
+        "gpu",
+        "motherboard",
+        "pc specs"
       ],
       "screenshots": [
         {
@@ -54,5 +58,17 @@
     {
       "path": "screenshots/01.png"
     }
+  ],
+  "keywords": [
+    "硬件信息",
+    "看配置",
+    "电脑配置",
+    "显卡",
+    "cpu",
+    "内存型号",
+    "硬盘信息",
+    "主板",
+    "系统配置",
+    "鲁大师"
   ]
 }

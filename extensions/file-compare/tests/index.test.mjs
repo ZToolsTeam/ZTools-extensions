@@ -70,7 +70,7 @@ test('[边界] 换行符差异、忽略空白、空文本、超大文本', () =>
 test('界面：空状态无示例数据；填写两段文本后列出差异并可复制报告', async () => {
   const view = await mount(FileCompareCommand)
   assert.equal(view.items()[0].props.id, 'start-edit')
-  await view.run(view.item('start-edit'), '编辑两段文本…')
+  await view.run(view.item('start-edit'), '编辑对比文本')
   const form = await mountPushed(host)
   await form.fill('left', 'a\nb\nc')
   await form.fill('right', 'a\nB\nc')

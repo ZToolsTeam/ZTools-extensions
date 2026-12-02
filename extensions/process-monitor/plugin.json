@@ -2,7 +2,8 @@
   "id": "process-monitor",
   "name": "进程监控",
   "description": "查看本机进程的 CPU 与内存占用、查询本地端口被哪个进程占用，可定位程序文件，确认后结束进程",
-  "version": "2.0.12",
+  "version": "2.0.13",
+  "minAppVersion": "1.1.8.0",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -15,13 +16,22 @@
     "任务管理器",
     "结束进程",
     "杀进程",
+    "强杀",
+    "软件卡死",
+    "强制关闭",
+    "关不掉",
+    "杀掉程序",
     "端口占用",
     "查端口",
     "port",
     "process",
     "kill",
     "cpu",
-    "内存占用"
+    "内存占用",
+    "谁占了端口",
+    "cpu高",
+    "内存高",
+    "杀端口"
   ],
   "features": [
     {
@@ -31,10 +41,16 @@
         "进程监控",
         "结束进程",
         "杀进程",
+        "强杀",
+        "强制关闭",
+        "软件卡死",
+        "关不掉",
+        "杀掉程序",
         "任务管理器",
         "卡死",
         "高cpu",
-        "内存占用"
+        "内存占用",
+        "kill"
       ]
     },
     {
@@ -83,10 +99,23 @@
         "process",
         "port",
         "kill",
+        "terminate",
+        "kill process",
+        "end task",
+        "force quit",
+        "frozen app",
+        "kill app",
+        "stop process",
         "cpu",
         "memory",
         "netstat",
-        "task manager"
+        "task manager",
+        "process monitor",
+        "port lookup",
+        "kill port",
+        "top",
+        "pid",
+        "activity monitor"
       ],
       "features": {
         "kill-high-cpu": {
@@ -94,6 +123,11 @@
           "cmds": [
             "process monitor",
             "kill process",
+            "end task",
+            "force quit",
+            "terminate",
+            "frozen app",
+            "stop process",
             "task manager",
             "high cpu"
           ]

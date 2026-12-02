@@ -97,10 +97,12 @@ test('跨窗口CAS冲突不覆盖另一窗口数据，已粘贴但无法保存�
   assert.match(view.tree().props.filterBar.summaryText,/另一窗口/);assert.equal(handlers.size,0)
 })
 
-test('筛选后移动只交换选中ID，不误动其他行；LIFO位置以显示顺序为准', async () => {
+test('搜索过滤状态下隐藏上移/下移防索引错乱；未过滤时 LIFO 位置以显示顺序为准', async () => {
   const value=storageValue(['match-a','untouched','match-b']);write(value);const view=await open(commands['paste-stack-lifo'])
-  await view.search('match');await view.run(view.item(value.items[2].id),'下移一位')
-  assert.deepEqual(read().items.map(item=>item.text),['match-b','untouched','match-a'])
+  await view.search('match')
+  assert.equal(view.actions(view.item(value.items[2].id)).some(a=>/上移|下移/.test(a.props.title)),false)
+  await view.search('');await view.run(view.item(value.items[2].id),'下移一位')
+  assert.deepEqual(read().items.map(item=>item.text),['match-a','match-b','untouched'])
 })
 
 test('保存失败时保留队列与监听错误，过期订阅回执会注销', async () => {
@@ -156,7 +158,7 @@ test('空队列显示引导条目，回车主动作是切换监听，清除格�
   assert.match(view.item('empty-state').props.title, /复制文字后会自动加入队列/)
   const titles = view.actions(null).map(action => action.props.title)
   assert.deepEqual(titles, ['暂停监听', '清除剪贴板格式'])
-  assert.deepEqual(view.tree().props.filterBar.actions.map(action => action.id), ['clear'], '空状态底栏已有监听开关，工具栏不重复')
+  assert.deepEqual(view.tree().props.filterBar.actions.map(action => action.id), [], '空状态隐藏清空按钮且工具栏不重复监听开关')
   await view.run(null, '暂停监听'); await tick()
   assert.equal(read().isListening, false)
   assert.match(view.item('empty-state').props.title, /监听已暂停/)

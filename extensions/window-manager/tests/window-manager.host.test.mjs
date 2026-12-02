@@ -83,15 +83,16 @@ test('窗口动作：旧四角 ID 统一提交规范名，宿主缺回执不成�
   }
 })
 
-test('窗口动作按真实平台能力取交集：Windows 20项，Mac保留还原、四角与合理尺寸', async () => {
+test('窗口动作按真实平台能力取交集：Windows 全量 21 项（含还原），Mac 19 项（保留还原、四角与合理尺寸）', async () => {
   const { loadSupportedWindowActions, WINDOW_ACTIONS } = await import('../dist/window-actions.js')
   const names = WINDOW_ACTIONS.map(action => action.id)
-  const windowsNames = names.filter(name => name !== 'restore')
+  const windowsNames = [...names]
   const macNames = names.filter(name => name !== 'next-display' && name !== 'previous-display')
   const windows = await loadSupportedWindowActions({ window_manage_list_actions: async () => windowsNames.map(name => ({ name })) })
   const mac = await loadSupportedWindowActions({ window_manage_list_actions: async () => macNames.map(name => ({ name })) })
-  assert.equal(windows.length, 20)
+  assert.equal(windows.length, 21)
   assert.deepEqual(windows.map(action => action.id), windowsNames)
+  assert.ok(windows.some(action => action.id === 'restore'))
   assert.equal(mac.length, 19)
   assert.deepEqual(mac.map(action => action.id), macNames)
   assert.ok(['restore', 'top-left', 'top-right', 'bottom-left', 'bottom-right', 'reasonable-size'].every(name => mac.some(action => action.id === name)))

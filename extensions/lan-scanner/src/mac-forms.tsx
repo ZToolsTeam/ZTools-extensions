@@ -8,7 +8,7 @@ export function RangeForm({ address, saved }: { address: string; saved: (value: 
     if (!/^(0|[1-9]\d{0,2})(\.(0|[1-9]\d{0,2})){3}$/.test(value.trim()) || value.trim().split('.').some(v => Number(v) > 255)) { setError(t('rangeErrInvalidIp')); return }
     saved(value.trim()); pop()
   }} /></ActionPanel>}>
-    <Form.TextField id="address" title={t('rangeFieldTitle')} value={value} onChange={setValue} error={error} />
+    <Form.TextField id="address" title={t('rangeFieldTitle')} value={value} autoFocus onChange={setValue} error={error} />
     <Form.Description text={t('rangeDesc')} />
   </Form>
 }
@@ -46,7 +46,7 @@ export function WakeForm({ initialMac = '' }: { initialMac?: string } = {}) {
     <Action title={t('wakeReloadNicsAction')} onAction={load} />
   </ActionPanel>}>
     <Form.Dropdown id="interface" title={t('wakeFieldNic')} value={selected} onChange={setSelected}>{interfaces.map(v => <Form.Dropdown.Item key={v.id} value={v.id} title={`${v.name} · ${v.subnet}`} />)}</Form.Dropdown>
-    <Form.TextField id="mac" title={t('wakeFieldMac')} value={mac} onChange={setMac} placeholder={t('wakeFieldMacPlaceholder')} />
+    <Form.TextField id="mac" title={t('wakeFieldMac')} value={mac} autoFocus onChange={setMac} placeholder={t('wakeFieldMacPlaceholder')} />
     {saved.length > 0 && <Form.Dropdown id="saved" title={t('wakeFieldSaved')} value="" onChange={value => { if (value) setMac(value) }}><Form.Dropdown.Item value="" title={t('wakeSavedPlaceholder')} />{saved.map(v => <Form.Dropdown.Item key={v} value={v} title={v} />)}</Form.Dropdown>}
     <Form.Description text={status} />
   </Form>

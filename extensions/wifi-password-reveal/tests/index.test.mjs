@@ -311,6 +311,43 @@ test('系统给出连接状态时保留“当前连接”筛选，未连接的�
   assert.deepEqual(view.items().map(item => item.props.title), ['home'])
 })
 
+test('“当前连接”筛选不把连接状态未知（undefined）当成未连接隐藏，并给出明确状态标注与提示', async () => {
+  const { filterAndSortWifiProfiles } = await import('../dist/wifi-service.js')
+  // 全未知列表直接筛选时不被清空
+  const allUnknownList = [
+    { id: '1', ssid: 'alpha', password: '', authType: 'WPA2-Personal' },
+    { id: '2', ssid: 'beta', password: '', authType: 'WPA2-Personal' }
+  ]
+  assert.deepEqual(
+    filterAndSortWifiProfiles(allUnknownList, { securityFilter: 'connected' }).map(p => p.ssid),
+    ['alpha', 'beta']
+  )
+
+  // 混合列表：明确未连接被筛掉；已连接排最前；未知状态保留并标注「连接状态未知」与状态条提示
+  host.ipc.wifi_get_profiles = async () => [
+    { ssid: 'unknown-net', security: 'WPA2-Personal' },
+    { ssid: 'offline-net', current: false, security: 'WPA2-Personal' },
+    { ssid: 'home', current: true, security: 'WPA2-Personal' }
+  ]
+  const view = await open()
+  await view.dropdown('connected')
+  assert.deepEqual(view.items().map(item => item.props.title), ['home', 'unknown-net'])
+  const unknownItem = view.items().find(item => item.props.title === 'unknown-net')
+  assert.ok(unknownItem.props.accessories.some(a => a.text === '连接状态未知'))
+  assert.match(view.tree().props.filterBar.summaryText, /其中 1 个连接状态未知/)
+
+  try {
+    setRuntimeLocale('en-US')
+    await tick()
+    const unknownEn = view.items().find(item => item.props.title === 'unknown-net')
+    assert.ok(unknownEn.props.accessories.some(a => a.text === 'Connection Unknown'))
+    assert.match(view.tree().props.filterBar.summaryText, /1 with unknown connection status/)
+    assert.ok(!/[\u4e00-\u9fa5]/.test(view.text()))
+  } finally {
+    setRuntimeLocale('zh-CN')
+  }
+})
+
 test('[macOS] 全部网络都没有加密方式时只在状态条说明一次，不逐行重复，也不提供无依据的开放/企业筛选', async () => {
   host.ipc.wifi_get_profiles = async () => Array.from({ length: 20 }, (_, index) => ({ ssid: `net-${index}` }))
   const view = await open()

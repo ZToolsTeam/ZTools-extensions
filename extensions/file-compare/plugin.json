@@ -1,7 +1,8 @@
 {
   "id": "file-compare",
   "name": "文本对比",
-  "version": "2.0.13",
+  "version": "2.0.14",
+  "minAppVersion": "1.1.8.0",
   "description": "逐行对比两段文本、代码或配置文件，逐处列出增删的行，支持忽略空白与复制 unified diff 差异报告",
   "author": "ZTools Team",
   "entry": "dist/index.js",
@@ -31,7 +32,14 @@
     "对比",
     "比较",
     "compare",
-    "差异"
+    "差异",
+    "文本对比",
+    "文件对比",
+    "找不同",
+    "比对文本",
+    "对比差异",
+    "代码对比",
+    "文档对比"
   ],
   "category": [
     "开发工具"
@@ -47,7 +55,12 @@
         "compare",
         "text diff",
         "patch",
-        "unified diff"
+        "unified diff",
+        "file compare",
+        "compare text",
+        "differences",
+        "compare files",
+        "merge"
       ],
       "screenshots": [
         {

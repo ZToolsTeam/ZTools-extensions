@@ -73,22 +73,22 @@ test('color-picker: 结合 screen_get_cursor_pos 与 ColorPickerPlugin.pickScree
     }
   )
 
-  // 3. 异常边界测试：真实宿主下取色失败或无权限时必须抛出异常，严禁静默降级返回随机颜色
+  // 3. 异常边界测试：真实宿主下取色失败或无权限时必须抛出真实异常，且不再调用不存在的 screen_pick_color 或非法参数的 screen_capture
   await withRealElectronWindow(
     {
       screen_get_cursor_pos: () => ({ x: 100, y: 100 }),
-      dllplugin_call: () => {
-        throw new Error('GDI_GETPIXEL_FAILED')
-      },
-      screen_pick_color: () => {
-        throw new Error('GDI_GETPIXEL_FAILED')
-      },
-      screen_capture: () => {
+      dllplugin_call: ({ plugin, func, params }) => {
+        assert.equal(plugin, 'ColorPickerPlugin')
+        assert.equal(func, 'pickScreenPixel')
+        assert.equal(params.x, 100)
+        assert.equal(params.y, 100)
         throw new Error('GDI_GETPIXEL_FAILED')
       }
     },
-    async () => {
+    async calls => {
       await assert.rejects(() => colorConverter.pickScreenColor(), /GDI_GETPIXEL_FAILED/)
+      assert.equal(calls.some(c => c.channel === 'screen_pick_color'), false)
+      assert.equal(calls.some(c => c.channel === 'screen_capture'), false)
     }
   )
 })

@@ -60,7 +60,7 @@ export function SqlSourceForm({ tab, source, save }: { tab: SqlHelperTab; source
       <Form.Dropdown.Item value="postgresql" title={t('dialectPg')} />
       <Form.Dropdown.Item value="sqlite" title={t('dialectSqlite')} />
     </Form.Dropdown>
-    <Form.TextArea id="source" title={tab === 'mybatis' ? t('sourceMybatisLabel') : tab === 'ddl' ? t('sourceDdlLabel') : t('sourceSqlLabel')} value={text} onChange={setText} />
+    <Form.TextArea id="source" title={tab === 'mybatis' ? t('sourceMybatisLabel') : tab === 'ddl' ? t('sourceDdlLabel') : t('sourceSqlLabel')} value={text} autoFocus onChange={setText} />
     <Form.Description text={t('localOnlyHint')} />
   </Form>
 }
@@ -97,11 +97,17 @@ export function SqlHelperCommand({ initialTab = 'formatter' }: { initialTab?: Sq
     searchBarAccessory={<List.Dropdown value={tab} onChange={value => { revision.current++; setTab(value as SqlHelperTab); setQuery('') }} tooltip={t('switchToolTooltip')}>
       {Object.entries(modes).map(([value, title]) => <List.Dropdown.Item key={value} value={value} title={title} />)}
     </List.Dropdown>}
-    filterBar={output ? { summaryText: `${modes[tab]} · ${source.dialect}`, actions: [{ id: 'clipboard', title: t('loadClipboard'), onAction: () => void clipboard() }, { id: 'edit', title: t('editSource'), onAction: edit }] } : undefined}
+    filterBar={{
+      summaryText: output ? `${modes[tab]} · ${source.dialect}` : state.kind === 'error' ? t('inputErrorTitle') : guides[tab].title,
+      actions: [
+        { id: 'clipboard', title: t('loadClipboard'), ...(output ? {} : { style: 'primary' as const }), onAction: () => void clipboard() },
+        { id: 'edit', title: t('editSource'), onAction: edit }
+      ]
+    }}
   >
     {!output && <List.Item id="input" title={state.kind === 'error' ? t('inputErrorTitle') : guides[tab].title} subtitle={state.kind === 'error' ? state.message : t('emptyGuideSubtitle')} icon={Icon.Code}
       detail={<List.Item.Detail markdown={state.kind === 'error' ? fenced(state.message) : guides[tab].detail} />}
-      actions={<ActionPanel><Action title={t('loadClipboard')} onAction={() => void clipboard()} /><Action title={t('editSource')} onAction={edit} shortcut={{ modifiers: ['cmd'], key: 'enter' }} /></ActionPanel>}
+      actions={<ActionPanel><Action title={t('loadClipboard')} onAction={() => void clipboard()} /><Action title={t('editSource')} onAction={edit} shortcut={{ modifiers: ['ctrl'], key: 'enter' }} /></ActionPanel>}
     />}
     {output?.outputs.filter(item => `${item.title} ${item.language}`.toLowerCase().includes(query.trim().toLowerCase())).map(item => <List.Item key={item.id} id={item.id} title={item.title} icon={Icon.Code}
       detail={<List.Item.Detail markdown={`${fenced(item.content, item.language)}\n\n${noticeMarkdown(output.notice)}`} />}

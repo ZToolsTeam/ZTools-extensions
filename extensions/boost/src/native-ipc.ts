@@ -174,11 +174,13 @@ function normalizeMethodResult(method: string, payload: DynamicBridge): DynamicB
 
   if (method === 'system_get_battery_status') {
     // 宿主约定 percent 超出 0-100（如 255）表示无电池或电量未知，不能改写成 100%
+    // 若宿主明确给出 hasBattery 布尔值，必须原样保留，仅在缺失时按合法电量推算
     const rawPct = payload.percent
-    const hasBattery = typeof rawPct === 'number' && Number.isFinite(rawPct) && rawPct >= 0 && rawPct <= 100
+    const validPct = typeof rawPct === 'number' && Number.isFinite(rawPct) && rawPct >= 0 && rawPct <= 100
+    const hasBattery = typeof payload.hasBattery === 'boolean' ? payload.hasBattery : validPct
     return {
       ...payload,
-      percent: hasBattery ? rawPct : null,
+      percent: validPct ? rawPct : null,
       hasBattery
     }
   }
@@ -1817,8 +1819,6 @@ export async function writeRealClipboardText(text: string, hostOverride?: Dynami
   const payload = { text: String(text || '') }
   const res = await callHostTransport('clipboard_copy_text', payload, hostOverride)
   if (res.ok) return true
-  const fallbackRes = await callHostTransport('clipboard_write_text', payload, hostOverride)
-  if (fallbackRes.ok) return true
   try {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(String(text || ''))

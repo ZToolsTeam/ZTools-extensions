@@ -476,10 +476,16 @@ export async function fetchWechatCleanSnapshot(hostOverride?: Record<string, unk
     localAppData ? `${localAppData}\\Tencent\\WeChat` : ''
   ].filter(Boolean)
 
-  // 1. 先探测本机微信号账号目录
+  const isWechatAccountRootDir = (dir: string): boolean => {
+    const lower = dir.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+    return lower.endsWith('\\wechat files') || lower.endsWith('\\xwechat_files')
+  }
+
+  // 1. 先探测本机微信号账号目录，并记录真实账号根目录路径
   const detectedAccountSet = new Set<string>()
+  const accountRootDirs = new Map<string, string>()
   if (hostOverride || !isRealElectronHost()) {
-    for (const root of candidateRoots.slice(0, 2)) {
+    for (const root of candidateRoots.filter(isWechatAccountRootDir)) {
       const subDirs = await listRealDirectoryContents(root, hostOverride)
       for (const sub of subDirs) {
         const name = sub.split(/[\\/]/).pop() || ''
@@ -489,6 +495,9 @@ export async function fetchWechatCleanSnapshot(hostOverride?: Record<string, unk
           !/^(?:All Users|all_users|Applet|WMPF|Backup|config)$/i.test(name)
         ) {
           detectedAccountSet.add(name)
+          if (!accountRootDirs.has(name)) {
+            accountRootDirs.set(name, sub.replace(/\//g, '\\'))
+          }
         }
       }
     }
@@ -518,10 +527,13 @@ export async function fetchWechatCleanSnapshot(hostOverride?: Record<string, unk
     const name = lastSep >= 0 ? cleanPath.slice(lastSep + 1) : cleanPath
     const parentDir = lastSep > 0 ? cleanPath.slice(0, lastSep) : cleanPath
 
-    // 从路径中补充识别账号
-    const xwAcc = cleanPath.match(/xwechat_files\\([^\\]+)\\/i)
-    if (xwAcc && xwAcc[1] && !/^(?:all_users|wmpf|applet|backup)$/i.test(xwAcc[1])) {
-      detectedAccountSet.add(xwAcc[1])
+    // 从路径中补充识别账号（兼容 xwechat_files 与 WeChat Files）并记录真实账号根目录
+    const accMatch = cleanPath.match(/^(.*?(?:xwechat_files|WeChat Files)\\([^\\]+))\\/i)
+    if (accMatch && accMatch[2] && !/^(?:All Users|all_users|wmpf|applet|backup|config)$/i.test(accMatch[2])) {
+      detectedAccountSet.add(accMatch[2])
+      if (!accountRootDirs.has(accMatch[2])) {
+        accountRootDirs.set(accMatch[2], accMatch[1])
+      }
     }
 
     const knownAccounts = Array.from(detectedAccountSet)
@@ -582,10 +594,14 @@ export async function fetchWechatCleanSnapshot(hostOverride?: Record<string, unk
     ]
 
     const seenSubdirTotals = new Set<string>()
-    const scanResults = await Promise.all(deepTargets.map(t => scanner.scan(t.dir, 150)))
+    const scanResults = await Promise.all(
+      deepTargets.map(t => scanner.scan(t.dir, { maxFiles: 150, ignoreMissing: true }))
+    )
 
-    // 先从 xwechat_files / WeChat Files 子目录提取本机微信号账号目录 (如 geek_user_xxxx)
-    for (let i = 0; i < Math.min(2, deepTargets.length); i++) {
+    // 遍历所有 xwechat_files / WeChat Files 根候选目录（含 C:~G: 盘），提取本机微信号账号目录并记录真实 rootDir
+    for (let i = 0; i < deepTargets.length; i++) {
+      const target = deepTargets[i]
+      if (!isWechatAccountRootDir(target.dir)) continue
       const res = scanResults[i]
       if (!res) continue
       for (const sub of res.subdirs) {
@@ -595,6 +611,10 @@ export async function fetchWechatCleanSnapshot(hostOverride?: Record<string, unk
           !/^(?:All Users|all_users|Applet|WMPF|Backup|config)$/i.test(sub.name)
         ) {
           detectedAccountSet.add(sub.name)
+          if (!accountRootDirs.has(sub.name)) {
+            const realRoot = sub.path ? sub.path.replace(/\//g, '\\') : `${target.dir}\\${sub.name}`
+            accountRootDirs.set(sub.name, realRoot)
+          }
         }
       }
     }
@@ -608,7 +628,7 @@ export async function fetchWechatCleanSnapshot(hostOverride?: Record<string, unk
       if (target.dir.toLowerCase().endsWith('\\radium')) {
         for (const sub of res.subdirs) {
           if (sub.name.toLowerCase() === 'users') {
-            const usersScan = await scanner.scan(sub.path, 40)
+            const usersScan = await scanner.scan(sub.path, { maxFiles: 40, ignoreMissing: true })
             for (const u of usersScan.subdirs) {
               if (/^[0-9a-f]{16,64}$/i.test(u.name)) {
                 const hash = u.name.toLowerCase()
@@ -617,7 +637,11 @@ export async function fetchWechatCleanSnapshot(hostOverride?: Record<string, unk
                   return suf.length >= 4 && hash.startsWith(suf)
                 })
                 if (!matched) {
-                  detectedAccountSet.add(`wx_${hash.slice(0, 8)}`)
+                  const hashAcc = `wx_${hash.slice(0, 8)}`
+                  detectedAccountSet.add(hashAcc)
+                  if (!accountRootDirs.has(hashAcc) && u.path) {
+                    accountRootDirs.set(hashAcc, u.path.replace(/\//g, '\\'))
+                  }
                 }
               }
             }
@@ -629,12 +653,10 @@ export async function fetchWechatCleanSnapshot(hostOverride?: Record<string, unk
       let sampledCount = 0
       for (const f of res.files) {
         if (!f.isDir && f.size > 0) {
-          const beforeLen = allFiles.length
           registerScannedFile(f.path, f.size, f.mtime)
-          if (allFiles.length > beforeLen) {
-            sampledBytes += f.size
-            sampledCount += 1
-          }
+          // 本目录返回列表里所有普通文件体积都计入 sampledBytes，避免已去重文件被 res.totalBytes - sampledBytes 重复加回
+          sampledBytes += f.size
+          sampledCount += 1
         }
       }
 
@@ -722,13 +744,13 @@ export async function fetchWechatCleanSnapshot(hostOverride?: Record<string, unk
     return b.totalSizeBytes - a.totalSizeBytes
   })
 
-  // 4. 汇总各微信账号统计
+  // 4. 汇总各微信账号统计（优先使用真实扫描到的账号根目录路径）
   const accountMap = new Map<string, { fileCount: number; totalBytes: number; rootDir: string }>()
   for (const acc of detectedAccountSet) {
     accountMap.set(acc, {
       fileCount: 0,
       totalBytes: 0,
-      rootDir: documentsDir ? `${documentsDir}\\xwechat_files\\${acc}` : acc
+      rootDir: accountRootDirs.get(acc) || (documentsDir ? `${documentsDir}\\xwechat_files\\${acc}` : acc)
     })
   }
   for (const f of allFiles) {

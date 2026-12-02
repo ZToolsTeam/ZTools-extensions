@@ -22,6 +22,7 @@ import {
 } from './host-compat.js'
 import {
   addCustomDownloadDirectory,
+  checkDroppedDirectoryPath,
   cleanExpiredDownloads,
   cleanRedundantInstallers,
   computeDashboardSummary,
@@ -248,10 +249,20 @@ export default function DownloadsManagerCommand(props?: {
     if (busy.current) return
     const target = (rawDir || '').trim()
     if (!target) return
+    const checked = await checkDroppedDirectoryPath(target)
+    if (!alive.current) return
+    if (!checked.ok || !checked.normalizedPath) {
+      await showToast({
+        style: Toast.Style.Failure,
+        title: t('toastDropDirOnlyTitle'),
+        message: resolveErrorMessage(checked, t('errDropNotDirectory'))
+      })
+      return
+    }
     const request = ++generation.current
     setIsLoading(true); setLoadError('')
     try {
-      const result = await scanDownloadsDirectory(target)
+      const result = await scanDownloadsDirectory(checked.normalizedPath)
       if (!alive.current || request !== generation.current) return
       setCustomDirs(prev => prev.includes(result.downloadDir) ? prev : [result.downloadDir, ...prev])
       setSummary(result)
@@ -395,7 +406,7 @@ export default function DownloadsManagerCommand(props?: {
         key="reveal"
         title={t('actionRevealFolder')}
         icon={Icon.Folder}
-        shortcut={{ modifiers: ['ctrl'], key: 'enter' }}
+        shortcut={{ modifiers: ['ctrl'], key: 'return' }}
         onAction={async () => {
           const ok = await revealDownloadItem(item.path)
           await showToast({
@@ -527,7 +538,38 @@ export default function DownloadsManagerCommand(props?: {
       searchText={searchQuery}
       onSearchTextChange={(q: string) => setSearchQuery(q)}
       filterBar={{
-        summaryText: loadError ? t('summaryLoadError') : filteredSummaryText(filteredEntries.length, summary.totalCount, summary.sources.length, summary.partial, summary.scanIssues.length)
+        summaryText: loadError ? t('summaryLoadError') : filteredSummaryText(filteredEntries.length, summary.totalCount, summary.sources.length, summary.partial, summary.scanIssues.length),
+        actions: [
+          {
+            id: 'open-download-dir',
+            label: t('btnOpenDownloadDir'),
+            title: t('btnOpenDownloadDir'),
+            icon: Icon.Folder,
+            style: 'primary',
+            onAction: () => {
+              const targetDir = summary.downloadDir || summary.sources[0]?.path || ''
+              if (!targetDir) {
+                void showToast({ style: Toast.Style.Failure, title: t('toastNoDownloadDir') })
+                return
+              }
+              void openDownloadItem(targetDir).then((ok) => {
+                if (!ok) {
+                  void showToast({ style: Toast.Style.Failure, title: t('toastOpenFailed'), message: targetDir })
+                }
+              })
+            }
+          },
+          {
+            id: 'refresh-downloads',
+            label: t('btnRefresh'),
+            title: t('actionRefreshAll'),
+            icon: Icon.ArrowClockwise,
+            style: 'secondary',
+            onAction: () => {
+              void reloadDownloads(customDirs)
+            }
+          }
+        ]
       }}
       searchBarAccessory={
         <List.Dropdown

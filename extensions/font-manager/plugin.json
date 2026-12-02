@@ -1,7 +1,7 @@
 {
   "id": "font-manager",
   "name": "字体管理",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "description": "检索本机已安装字体，输入文字查看真实字形，查看字体文件附带的许可与版权说明。",
   "author": "ZTools Team",
   "category": [
@@ -71,7 +71,12 @@
         "typography",
         "font preview",
         "system fonts",
-        "license"
+        "license",
+        "font",
+        "font manager",
+        "typeface",
+        "preview font",
+        "installed fonts"
       ],
       "features": {
         "font-manager-all": {
@@ -117,5 +122,15 @@
     {
       "path": "screenshots/03-interactive.png"
     }
+  ],
+  "keywords": [
+    "字体管理",
+    "看字体",
+    "预览字体",
+    "已装字体",
+    "找字体",
+    "字体预览",
+    "系统字体",
+    "fonts"
   ]
 }

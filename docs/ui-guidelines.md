@@ -113,9 +113,8 @@ ZTools 是「呼出即用、用完即走」的效率工具：用户按下快捷�
 
 | 插件 | 平台 | 看点 |
 | --- | --- | --- |
-| [`process-monitor`](../extensions/process-monitor/src/index.ts) | 跨平台 | 全宽列表 + 单行状态条 |
+| [`process-monitor`](../extensions/process-monitor/src/index.ts) | 跨平台 | 全宽列表 + 下拉筛选 + 单行状态条 + 结束进程动作 |
 | [`clipboard-manager`](../extensions/clipboard-manager/src/index.tsx) | 跨平台 | 右侧预览剪贴板内容本身 |
-| [`kill-process`](../extensions/kill-process/src/index.tsx) | 仅 Windows | 下拉筛选 + 状态条 + 结束进程动作 |
 
 ### 布局二：左侧导航 + 右侧可勾选明细
 

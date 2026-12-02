@@ -2,7 +2,8 @@
   "id": "batch-text-convert",
   "name": "编码转换",
   "description": "把文本实时转为 Unicode 转义（\\uXXXX）、UTF-8 十六进制（Hex）、Base64 与 URL 编码，可读取剪贴板里的多行文本",
-  "version": "1.0.2",
+  "version": "1.0.5",
+  "minAppVersion": "1.1.8.0",
   "revoked": true,
   "revokedReason": "已合并至内置「编码与加密」插件，请改用编码与加密",
   "author": "ZTools Team",
@@ -41,5 +42,14 @@
     "百分号编码",
     "转义",
     "编码"
-  ]
+  ],
+  "categoryId": "developer",
+  "defaultLocale": "zh-CN",
+  "i18n": {
+    "en-US": {
+      "name": "Text Encoding Converter",
+      "description": "Convert text in real time to Unicode escapes (\\uXXXX), UTF-8 Hex, Base64, and URL encoding, with multi-line clipboard support.",
+      "revokedReason": "Merged into the built-in \"Codec\" plugin. Please use Codec instead."
+    }
+  }
 }

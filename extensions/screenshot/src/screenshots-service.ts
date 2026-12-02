@@ -10,8 +10,6 @@ import {
   callHostTransport,
   invokePluginService,
   isRealElectronHost,
-  getRealSystemPath,
-  readRealDirectory,
   writeRealClipboardText
 } from "./native-ipc.js";
 import { extractErrorCode, extractHostCode, resolveErrorMessage } from './error-i18n.js'
@@ -344,14 +342,7 @@ export function buildScreenshotDetailMarkdown(
     ocrEnabled && item.ocrText
       ? t("detailOcrSection", { text: item.ocrText })
       : "";
-  return `${previewBlock}
-
----
-${ocrBlock}
-${t("detailPathLine", { path: inlineCode(item.path) })}
-${t("detailResLine", { dims: item.dimensions })}
-${t("detailSizeLine", { size: item.formattedSize, bytes: item.sizeBytes === null ? "" : ` (${item.sizeBytes.toLocaleString(getLocale())} ${item.sizeBytes === 1 ? "byte" : "bytes"})` })}
-${t("detailTimeLine", { date: item.formattedDate })}`;
+  return ocrBlock ? `${previewBlock}\n\n---\n${ocrBlock}` : previewBlock;
 }
 
 /**
@@ -874,8 +865,8 @@ export class ScreenshotsManager {
 
   /**
    * 提取指定截图的真实 OCR 文字并写入剪贴板
-   * 调用文字识别服务 invokePluginService('OcrPlugin', 'recognizeImage', { path: item.path }, hostBridge)；
-   * 该服务只有 Windows 实现，其他平台直接报不支持，不再发出注定失败的 dllplugin_call
+   * 优先调用宿主 image_ocr 接口（不受跨插件 dllplugin_call 归属拦截）；
+   * 仅当 image_ocr 不可用（METHOD_NOT_AVAILABLE 或测试桩仅 mock 了 dllplugin_call/invokeNative）时回退 invokePluginService('OcrPlugin', 'recognizeImage')。
    */
   public async extractOcr(item: ScreenshotItem, hostOverride?: unknown): Promise<string> {
     if (!item || !item.path) {
@@ -887,22 +878,51 @@ export class ScreenshotsManager {
       throw new Error(t("errOcrUnsupported"));
     }
 
-    // 1. 优先调用文字识别服务的 recognizeImage
-    const pluginRes = await invokePluginService<string | { text?: unknown; content?: unknown; result?: unknown }>(
-      "OcrPlugin",
-      "recognizeImage",
-      { path: item.path },
+    type OcrPayload = string | { text?: unknown; content?: unknown; result?: unknown };
+    const extractOcrText = (data: OcrPayload | undefined | null): string => {
+      if (data === undefined || data === null) return "";
+      if (typeof data === "string") return data.trim();
+      if (typeof data === "object") {
+        return String(data.text ?? data.content ?? data.result ?? "").trim();
+      }
+      return "";
+    };
+    const isMethodUnavailable = (res: { ok: boolean; error?: string; errorCode?: string; errorDetails?: Record<string, unknown> }): boolean => {
+      if (res.ok) return false;
+      const code = extractErrorCode(res).toUpperCase();
+      const hostCode = extractHostCode(res).toUpperCase();
+      if (
+        code === "METHOD_NOT_AVAILABLE" ||
+        code === "METHOD_NOT_FOUND" ||
+        hostCode === "METHOD_NOT_AVAILABLE" ||
+        hostCode === "METHOD_NOT_FOUND"
+      ) {
+        return true;
+      }
+      const raw = String(res.error || "");
+      // i18n-allow: legacy host fallback
+      return /\b(?:METHOD_NOT_AVAILABLE|METHOD_NOT_FOUND|CHANNEL_NOT_IMPLEMENTED)\b|unknown method|未知方法/i.test(raw);
+    };
+
+    // 1. 优先调用宿主统一 image_ocr 接口
+    let finalRes = await callHostTransport<OcrPayload>(
+      "image_ocr",
+      { action: "recognizeImage", path: item.path },
       hostOverride
     );
 
-    if (pluginRes.ok && pluginRes.data !== undefined && pluginRes.data !== null) {
-      const data = pluginRes.data;
-      const text =
-        typeof data === "string"
-          ? data.trim()
-          : typeof data === "object"
-            ? String(data.text ?? data.content ?? data.result ?? "").trim()
-            : "";
+    // 2. 仅当宿主未实现 image_ocr（旧客户端或仅 mock 了 dllplugin_call / invokeNative 的测试桩）时回退
+    if (isMethodUnavailable(finalRes)) {
+      finalRes = await invokePluginService<OcrPayload>(
+        "OcrPlugin",
+        "recognizeImage",
+        { path: item.path },
+        hostOverride
+      );
+    }
+
+    if (finalRes.ok) {
+      const text = extractOcrText(finalRes.data);
       if (text) {
         ;(item as { ocrText?: string; ocrStatus?: string }).ocrText = text;
         ;(item as { ocrText?: string; ocrStatus?: string }).ocrStatus = "ready";
@@ -915,7 +935,7 @@ export class ScreenshotsManager {
     if (strictReal) {
       ;(item as { ocrStatus?: string }).ocrStatus = "failed";
       throw new Error(
-        resolveErrorMessage(pluginRes, t("errOcrFailed", { name: item.filename }))
+        resolveErrorMessage(finalRes, t("errOcrFailed", { name: item.filename }))
       );
     }
 

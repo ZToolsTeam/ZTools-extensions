@@ -3,6 +3,7 @@
   "name": "Hosts 管理器",
   "description": "系统 Hosts 规则查看与切换",
   "version": "1.0.0",
+  "minAppVersion": "1.1.8.0",
   "revoked": true,
   "revokedReason": "功能未完成（只有示例数据）",
   "author": "ZTools Team",
@@ -18,5 +19,14 @@
       "arch": "any"
     }
   ],
-  "nativeComponents": []
+  "nativeComponents": [],
+  "categoryId": "system",
+  "defaultLocale": "zh-CN",
+  "i18n": {
+    "en-US": {
+      "name": "Hosts Manager",
+      "description": "View and switch system Hosts rules.",
+      "revokedReason": "Feature incomplete (contains sample data only)."
+    }
+  }
 }

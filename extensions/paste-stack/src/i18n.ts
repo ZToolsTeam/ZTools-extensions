@@ -54,7 +54,14 @@ const rawT = createTranslator({
     actionMoveUp: '上移一位',
     actionMoveDown: '下移一位',
     actionRemoveSent: '移除发送记录',
-    actionRemoveQueue: '从栈中移除'
+    actionRemoveQueue: '从栈中移除',
+    confirmClearQueueTitle: '清空待发送队列？',
+    confirmClearQueueMsg: '将移除队列中的全部 {count} 条待发送文本，操作无法撤销。',
+    confirmClearSentTitle: '清空已发送记录？',
+    confirmClearSentMsg: '将移除全部 {count} 条已发送记录，移除后无法再恢复。',
+    cancelBtn: '取消',
+    metaStatus: '状态',
+    metaCharCount: '字符数'
   },
   'en-US': {
     errInvalidStateFormat: 'Invalid paste stack storage format; original data preserved',
@@ -109,7 +116,14 @@ const rawT = createTranslator({
     actionMoveUp: 'Move Up',
     actionMoveDown: 'Move Down',
     actionRemoveSent: 'Remove Sent Record',
-    actionRemoveQueue: 'Remove from Stack'
+    actionRemoveQueue: 'Remove from Stack',
+    confirmClearQueueTitle: 'Clear pending queue?',
+    confirmClearQueueMsg: 'Removes all {count} pending [[count:item|items]] from the queue. This cannot be undone.',
+    confirmClearSentTitle: 'Clear sent history?',
+    confirmClearSentMsg: 'Removes all {count} sent [[count:record|records]]. They can no longer be restored.',
+    cancelBtn: 'Cancel',
+    metaStatus: 'Status',
+    metaCharCount: 'Characters'
   }
 })
 export const t: typeof rawT = (key, params) => {

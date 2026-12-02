@@ -1,10 +1,8 @@
 {
   "id": "data-recovery",
   "name": "数据恢复",
-  "description": "列出 Windows 回收站里的文件，把勾选的文件复制到桌面的恢复文件夹",
-  "version": "2.0.10",
-  "draft": true,
-  "draftReason": "客户端目前只能列出 C、D、E 盘回收站里的文件，且只给出回收站内部的 $R 文件名，没有原始文件名、原路径和删除时间，用户难以辨认要找回的文件；也不能扫描已清空回收站、格式化或被覆盖的数据。等客户端能读出回收站文件的原始名称与路径、提供磁盘级的已删除文件扫描能力，并在 Windows 上实测通过后再发布",
+  "description": "提供快速回收站恢复（解析 $Recycle.Bin $I 元数据还原原始文件名、原路径与删除时间）与管理员级磁盘深度恢复（对接 DataRecoveryPlugin 扫描物理磁盘与分区）",
+  "version": "2.1.0",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -21,26 +19,40 @@
     "system",
     "shell"
   ],
-  "requireAdmin": false,
-  "nativeComponents": [],
+  "requireAdmin": true,
+  "dllloader": "lib/DataRecoveryPlugin.dll",
+  "minAppVersion": "1.3.0.0",
+  "nativeComponents": [
+    {
+      "id": "data-recovery-dll",
+      "kind": "dll",
+      "targetId": "windows-electron-any",
+      "arch": "ia32",
+      "abi": "ztools-native-host/v1",
+      "protocolVersion": 1,
+      "entry": "lib/DataRecoveryPlugin.dll"
+    }
+  ],
   "targets": [
     {
       "id": "windows-electron-any",
       "platform": "windows",
       "runtime": "electron",
-      "arch": "any"
+      "arch": "x64"
     }
   ],
   "defaultLocale": "zh-CN",
   "i18n": {
     "en-US": {
-      "name": "Recycle Bin Recovery",
-      "description": "List files in the Windows Recycle Bin and copy selected items safely to a recovery folder on your Desktop.",
+      "name": "Data Recovery",
+      "description": "Two-tier Windows data recovery: fast Recycle Bin recovery ($I v1/v2 metadata parser restoring original names, paths, and deletion times) and elevated deep disk recovery via DataRecoveryPlugin.",
       "keywords": [
         "recovery",
+        "data recovery",
         "recycle bin",
         "restore",
         "undelete",
+        "disk scan",
         "files",
         "windows"
       ]

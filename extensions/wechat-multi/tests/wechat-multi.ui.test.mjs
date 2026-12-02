@@ -1,5 +1,3 @@
-// 界面集成测试：真实声明式运行时 + 模拟客户端（preload IPC 可注入结果或故障）
-// 覆盖：不显示 CPU 与互斥锁说法；读取失败显示原因；启动成功提示限制、失败提示原因；没有结束进程的入口
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { Toast } from '@ztools/declarative-ui'
@@ -15,76 +13,100 @@ test.beforeEach(() => {
   rejections.length = 0
 })
 
-function installWechatHost({ status, launch }) {
-  host.ipc.dllplugin_call = async ({ func }) => {
-    if (func === 'getStatus') {
-      if (status instanceof Error) throw status
-      return status
+function installWechatHost({ installed = true, instances = [], accounts = [], launchRes, showRes } = {}) {
+  host.ipc.dllplugin_call = async ({ plugin, func, params }) => {
+    assert.equal(plugin, 'WeChatMultiPlugin')
+    if (func === 'IsWeChatInstalled') {
+      return installed
+        ? { installed: true, path: 'C:\\Program Files\\Tencent\\Weixin\\Weixin.exe', version: 4, versionName: '4.0.3.22' }
+        : { installed: false }
     }
-    if (func === 'launchInstance') {
-      if (launch instanceof Error) throw launch
-      return launch
+    if (func === 'GetInstances') {
+      return { success: true, instances }
     }
-    throw new Error(`未模拟 ${func}`)
+    if (func === 'GetAccounts') {
+      return { success: true, accounts }
+    }
+    if (func === 'LaunchWeChat') {
+      if (typeof launchRes === 'function') return launchRes(params)
+      return launchRes || { success: true, action: 'launched', pid: 5555 }
+    }
+    if (func === 'ShowInstance') {
+      return showRes || { success: true, pid: params.pid, activated: true }
+    }
+    if (func === 'DeleteAccount') {
+      return { success: true }
+    }
+    throw new Error(`未模拟方法 ${func}`)
   }
 }
 
-const RUNNING = {
-  ok: true,
-  success: true,
-  installed: true,
-  installPath: 'C:\\Program Files\\Tencent\\WeChat\\WeChat.exe',
-  instances: [{ pid: 4321, name: 'WeChat', memoryBytes: 314572800, workingSetBytes: 314572800, startTime: '09:15:02' }]
-}
-
-test('列出客户端返回的微信进程，不显示 CPU、互斥锁或结束进程入口', async () => {
-  installWechatHost({ status: RUNNING })
-  const view = await mount(WechatMultiCommand)
+test('wechat-multi UI: 展示运行实例与激活窗口操作，严禁出现结束微信进程入口', async () => {
+  installWechatHost({
+    instances: [
+      { pid: 4321, wxid: 'wxid_work01', state: 'logged_in', displayName: '工作微信号', remark: '工作微信号', nickname: '' }
+    ],
+    accounts: [
+      { index: 1, wxid: 'wxid_work01', nickname: '', remark: '工作微信号', avatarPath: '', running: true }
+    ]
+  })
+  const view = await mount(WechatMultiCommand, host)
   await tick(20)
+
   const text = view.text()
-  assert.equal(/CPU|互斥|突破|破解|解锁/.test(text), false)
-  assert.equal(/结束/.test(text), false)
+  assert.equal(/结束进程|杀掉|强制关闭/.test(text), false)
+  assert.match(view.tree().props.filterBar.summaryText, /微信 4\.0\.3\.22 · 运行实例 1 个 · 已记录账号 1 个/)
+
   const row = view.item('wx-proc-4321')
-  assert.equal(row.props.subtitle, 'PID 4321 · 启动于 09:15:02')
-  assert.deepEqual(view.actions(row).map((a) => a.props.title), ['复制 PID'])
-  assert.match(view.tree().props.filterBar.summaryText, /运行中的 WeChat \/ Weixin 进程 1 个/)
+  assert.equal(row.props.title, '工作微信号')
+  await view.run(row, '切换到此窗口')
+  await tick(10)
+  assert.equal(host.lastToast().style, Toast.Style.Success)
+  assert.match(host.lastToast().title, /已激活微信窗口 \(PID 4321\)/)
   view.unmount()
 })
 
-test('[故障] 读取进程失败：显示失败原因，不显示示例进程', async () => {
-  installWechatHost({ status: { ok: false, success: false, error: 'DETECT_FAILED: 读取微信进程失败，不能判断运行实例数' } })
-  const view = await mount(WechatMultiCommand)
+test('wechat-multi UI: 微信未安装时清晰提示并阻止无效启动', async () => {
+  installWechatHost({ installed: false })
+  const view = await mount(WechatMultiCommand, host)
   await tick(20)
-  const status = view.item('wx-status')
-  assert.match(status.props.subtitle, /不能判断运行实例数/)
-  assert.equal(view.items().some((i) => String(i.props.id).startsWith('wx-proc-')), false)
-  assert.equal(view.items().some((i) => i.props.id === 'wx-launch'), false)
-  view.unmount()
-})
 
-test('再运行一次微信：成功提示限制说明并刷新列表', async () => {
-  installWechatHost({ status: RUNNING, launch: { ok: true, success: true, launchedCount: 1, pids: [5555] } })
-  const view = await mount(WechatMultiCommand)
-  await tick(20)
-  await view.run(view.item('wx-launch'), '再运行一次微信')
-  await tick(20)
-  const toast = host.toasts.find((t) => t.title === '已再次运行微信程序')
-  assert.ok(toast, '应提示已再次运行')
-  assert.match(toast.message, /通常只会切换到已有窗口/)
-  assert.equal(host.ipcCalls.filter(([m, p]) => m === 'dllplugin_call' && p.func === 'getStatus').length, 2)
-  assert.deepEqual(rejections, [])
-  view.unmount()
-})
-
-test('[故障] 再运行一次微信：客户端未找到微信时提示原因，不提示成功', async () => {
-  installWechatHost({ status: RUNNING, launch: { ok: false, success: false, error: '未检测到本地微信安装路径 (WeChat.exe)' } })
-  const view = await mount(WechatMultiCommand)
-  await tick(20)
-  await view.run(view.item('wx-launch'), '再运行一次微信')
+  assert.match(view.tree().props.filterBar.summaryText, /未检测到本地微信安装/)
+  await view.run(view.item('wx-launch'), '启动新的微信实例')
   await tick(10)
   assert.equal(host.lastToast().style, Toast.Style.Failure)
-  assert.equal(host.lastToast().title, '启动微信失败')
-  assert.match(host.lastToast().message, /未检测到本地微信安装路径/)
-  assert.equal(host.toasts.some((t) => t.style === Toast.Style.Success), false)
+  assert.match(host.lastToast().message, /未检测到本地微信/)
+  assert.equal(host.ipcCalls.some(([m, p]) => m === 'dllplugin_call' && p.func === 'LaunchWeChat'), false)
+  view.unmount()
+})
+
+test('wechat-multi UI: 启动已运行账号自动激活已有实例窗口；未知版本报错清晰提示', async () => {
+  installWechatHost({
+    installed: true,
+    instances: [{ pid: 4321, wxid: 'wxid_work01', state: 'logged_in', displayName: '主号', remark: '主号', nickname: '' }],
+    accounts: [{ index: 1, wxid: 'wxid_work01', nickname: '', remark: '主号', avatarPath: '', running: true }],
+    launchRes: (params) => {
+      if (params.wxid === 'wxid_work01') {
+        return { success: true, action: 'already_running', pid: 4321 }
+      }
+      return { success: false, errorCode: 'UNSUPPORTED_OPTION', launchErrorCode: -8, error: 'Unsupported WeChat version' }
+    }
+  })
+
+  const view = await mount(WechatMultiCommand, host)
+  await tick(20)
+
+  // 点击已运行账号应触发 LaunchWeChat -> ShowInstance
+  await view.run(view.item('wx-acc-1'), '启动此账号')
+  await tick(20)
+  assert.equal(host.ipcCalls.some(([m, p]) => m === 'dllplugin_call' && p.func === 'ShowInstance' && p.params.pid === 4321), true)
+  assert.equal(host.lastToast().style, Toast.Style.Success)
+
+  // 点击新建多开遇到未知版本互斥体应清晰报错
+  await view.run(view.item('wx-launch'), '启动新的微信实例')
+  await tick(20)
+  assert.equal(host.lastToast().style, Toast.Style.Failure)
+  assert.match(host.lastToast().message, /白名单/)
+  assert.deepEqual(rejections, [])
   view.unmount()
 })

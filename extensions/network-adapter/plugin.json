@@ -2,7 +2,8 @@
   "id": "network-adapter",
   "name": "网卡管理",
   "description": "查看本机网卡的 IPv4 地址、子网掩码、MAC 地址、网关与 DNS，可刷新 DNS 缓存，或把网卡 DNS 设为 223.5.5.5、恢复自动获取（修改 DNS 需要管理员权限）",
-  "version": "2.0.10",
+  "version": "2.0.11",
+  "minAppVersion": "1.3.0.2",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -15,8 +16,9 @@
     "system"
   ],
   "permissions": [
-    "shell",
-    "child_process"
+    "network",
+    "system",
+    "clipboard"
   ],
   "targets": [
     {
@@ -39,7 +41,14 @@
         "ip",
         "mac",
         "dns",
-        "gateway"
+        "gateway",
+        "network adapter",
+        "ip address",
+        "mac address",
+        "ethernet",
+        "wifi adapter",
+        "network interface",
+        "my ip"
       ],
       "screenshots": [
         {
@@ -55,5 +64,16 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "网卡管理",
+    "看ip",
+    "本机ip",
+    "mac地址",
+    "禁用网卡",
+    "重启网卡",
+    "以太网",
+    "wifi网卡",
+    "网络适配器"
   ]
 }

@@ -255,3 +255,103 @@ test('安全红线：文件行 Enter 主动作定位文件，不误触全局批�
   const topClean = view.tree().props.filterBar.actions.find(a => a.id === 'qq-act-clean')
   assert.ok(topClean && topClean.disabled === false)
 })
+
+test('回归：可选目录 ENOENT 不误报 error、documentsDir 为空不扫描 Default 假路径、PERMISSION_DENIED 仍报错', async () => {
+  const host = createHost()
+  const queriedDirs = []
+  host.ipc.system_get_path = async ({ name }) => {
+    if (name === 'documents') return { path: '' }
+    if (name === 'home') return { path: '' }
+    if (name === 'appData') return { path: `${HOME}\\AppData\\Roaming` }
+    return { path: '' }
+  }
+  host.ipc.system_search_files = async ({ query }) => {
+    const dir = String(query).slice(4)
+    queriedDirs.push(dir)
+    if (dir === 'D:\\Tencent Files') {
+      const f = fileEntry('D:\\Tencent Files\\10002\\AppWebCache\\a.bin', 2048)
+      return {
+        files: [f],
+        subdirs: [{ name: '10002', path: 'D:\\Tencent Files\\10002', file_count: 1, total_bytes: 2048 }],
+        total_matches: 1,
+        total_bytes: 2048
+      }
+    }
+    throw Object.assign(new Error('Directory does not exist'), { code: 'ENOENT' })
+  }
+  const snap = await logic.fetchQQCleanSnapshot()
+  assert.equal(snap.error, undefined, '不存在盘符与可选目录 ENOENT 不应报错')
+  assert.equal(queriedDirs.some(d => /Users\\Default\\Documents\\Tencent Files/i.test(d)), false, 'documentsDir 为空时不能扫描 Default 假路径')
+  assert.deepEqual(snap.detectedAccounts, ['10002'])
+  assert.equal(snap.accountStats.find(a => a.accountId === '10002')?.rootDir, 'D:\\Tencent Files\\10002')
+
+  // 权限拒绝仍必须报错
+  host.ipc.system_search_files = async ({ query }) => {
+    const dir = String(query).slice(4)
+    if (dir.endsWith('\\Tencent\\Logs')) {
+      throw Object.assign(new Error('PERMISSION_DENIED: logs'), { code: 'PERMISSION_DENIED' })
+    }
+    throw Object.assign(new Error('Directory does not exist'), { code: 'ENOENT' })
+  }
+  host.ipc.filesystem_get_directory_contents = async () => {
+    throw Object.assign(new Error('PERMISSION_DENIED: logs'), { code: 'PERMISSION_DENIED' })
+  }
+  const denied = await logic.fetchQQCleanSnapshot()
+  assert.match(denied.error || '', /PERMISSION_DENIED/)
+})
+
+test('回归：Roaming 与 Local 下同名 Tencent 相对路径不误去重，且 extraGroupTotals 不重复累加已去重体积', async () => {
+  const host = createHost()
+  const ROAMING = `${HOME}\\AppData\\Roaming`
+  const LOCAL = `${HOME}\\AppData\\Local`
+  host.ipc.system_get_path = async ({ name }) => {
+    const map = { home: HOME, documents: DOCS, appData: ROAMING }
+    return { path: map[name] || '' }
+  }
+  const roamingMiscFile = fileEntry(`${ROAMING}\\Tencent\\QQ\\Misc\\shared.bin`, 3000)
+  const localMiscFile = fileEntry(`${LOCAL}\\Tencent\\Misc\\shared.bin`, 4000)
+  // 模拟同一文件同时被 AppData\Roaming\Tencent\QQ 和 AppData\Roaming\Tencent\QQTempSys（符号链接/重叠返回）返回，
+  // 且 QQTempSys 目录下还有 1 个未在样本中返回的额外文件（1000 字节）
+  const dupFile = fileEntry(`${ROAMING}\\Tencent\\QQ\\dup.tmp`, 5000)
+  host.ipc.system_search_files = async ({ query }) => {
+    const dir = String(query).slice(4)
+    if (dir === `${ROAMING}\\Tencent\\QQ`) {
+      return {
+        files: [roamingMiscFile, dupFile],
+        subdirs: [],
+        total_matches: 2,
+        total_bytes: 8000
+      }
+    }
+    if (dir === `${ROAMING}\\Tencent\\QQTempSys`) {
+      return {
+        files: [dupFile],
+        subdirs: [],
+        total_matches: 2,
+        total_bytes: 6000
+      }
+    }
+    if (dir === `${LOCAL}\\Tencent\\Misc`) {
+      return {
+        files: [localMiscFile],
+        subdirs: [],
+        total_matches: 1,
+        total_bytes: 4000
+      }
+    }
+    throw Object.assign(new Error('Directory does not exist'), { code: 'ENOENT' })
+  }
+
+  const snap = await logic.fetchQQCleanSnapshot()
+  assert.equal(snap.error, undefined)
+  const paths = snap.allFiles.map(f => f.path)
+  assert.ok(paths.includes(roamingMiscFile.path), '应保留 Roaming\\Tencent 文件')
+  assert.ok(paths.includes(localMiscFile.path), '应保留 Local\\Tencent 文件，不能因截断到 \\tencent\\ 而误去重')
+
+  const g209 = snap.categories.find(c => c.groupId === 209)
+  assert.ok(g209)
+  // 209 分类总计应为：roamingMiscFile(3000) + dupFile(5000) + QQTempSys 未采样差值(6000-5000=1000) = 9000（不含已被去重的 dupFile 再次累加）
+  // 注意 localMiscFile 路径为 AppData\Local\Tencent\Misc\shared.bin，分类落在 202（未识别）
+  assert.equal(g209.totalSizeBytes, 9000, 'extraGroupTotals 不应把已去重的 dupFile(5000) 重复加回 209 分组')
+  assert.equal(g209.fileCount, 3, '209 分组文件数应为 2 个已入列 + 1 个未采样文件 = 3')
+})

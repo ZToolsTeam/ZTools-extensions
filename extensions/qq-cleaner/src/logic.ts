@@ -548,9 +548,7 @@ export async function fetchQQCleanSnapshot(hostOverride?: Record<string, unknown
   ])
 
   const localAppData = homeDir ? `${homeDir}\\AppData\\Local` : ''
-  const tencentFilesDir = documentsDir
-    ? `${documentsDir}\\Tencent Files`
-    : 'C:\\Users\\Default\\Documents\\Tencent Files'
+  const tencentFilesDir = documentsDir ? `${documentsDir}\\Tencent Files` : ''
 
   // 系统默认路径之外，再查 C 到 G 盘根目录下的 Tencent Files（盘符或目录不存在时扫描结果为空）
   const driveTencentRoots = DRIVE_LETTERS.map(letter => `${letter}:\\Tencent Files`)
@@ -567,14 +565,17 @@ export async function fetchQQCleanSnapshot(hostOverride?: Record<string, unknown
   ].filter(Boolean)
 
   const detectedAccountSet = new Set<string>()
+  const accountRootDirs = new Map<string, string>()
   const allFiles: QQScannedFileEntry[] = []
   const seenPaths = new Set<string>()
 
-  // 归一化 AppData\Roaming\Tencent 与符号链接路径，严防重复计数
+  // 归一化 AppData\Roaming\Tencent 与 AppData\Local\Tencent 符号链接路径，保留 Roaming/Local 区分严防跨目录误去重
   const canonicalizeQQKey = (p: string): string => {
     const lower = p.replace(/\//g, '\\').toLowerCase()
-    const idx = lower.indexOf('\\tencent\\')
-    if (idx >= 0) return lower.slice(idx)
+    const roamingIdx = lower.indexOf('\\roaming\\tencent\\')
+    if (roamingIdx >= 0) return lower.slice(roamingIdx)
+    const localIdx = lower.indexOf('\\local\\tencent\\')
+    if (localIdx >= 0) return lower.slice(localIdx)
     return lower
   }
 
@@ -622,7 +623,7 @@ export async function fetchQQCleanSnapshot(hostOverride?: Record<string, unknown
 
   if (supportsDeepScan) {
     const deepTargets: Array<{ dir: string; defaultGroup?: QQGroupId }> = [
-      { dir: tencentFilesDir },
+      ...(tencentFilesDir ? [{ dir: tencentFilesDir }] : []),
       ...driveTencentRoots.map(dir => ({ dir })),
       ...(appDataDir
         ? [
@@ -644,7 +645,9 @@ export async function fetchQQCleanSnapshot(hostOverride?: Record<string, unknown
     ]
 
     const seenSubdirTotals = new Set<string>()
-    const scanResults = await Promise.all(deepTargets.map(t => scanner.scan(t.dir, 140)))
+    const scanResults = await Promise.all(
+      deepTargets.map(t => scanner.scan(t.dir, { maxFiles: 140, ignoreMissing: true }))
+    )
 
     // 从 Tencent Files 与 Tencent\Users 一级子目录提取全部本机登录 QQ 号 (UIN)
     for (let i = 0; i < deepTargets.length; i++) {
@@ -656,6 +659,10 @@ export async function fetchQQCleanSnapshot(hostOverride?: Record<string, unknown
         for (const sub of res.subdirs) {
           if (/^\d{5,12}$/.test(sub.name) || /^nt_qq/i.test(sub.name)) {
             detectedAccountSet.add(sub.name)
+            if (!accountRootDirs.has(sub.name)) {
+              const realRoot = sub.path ? sub.path.replace(/\//g, '\\') : `${target.dir}\\${sub.name}`
+              accountRootDirs.set(sub.name, realRoot)
+            }
           }
         }
       }
@@ -670,12 +677,10 @@ export async function fetchQQCleanSnapshot(hostOverride?: Record<string, unknown
       let sampledCount = 0
       for (const f of res.files) {
         if (!f.isDir && f.size > 0) {
-          const beforeLen = allFiles.length
           registerScannedFile(f.path, f.size, f.mtime)
-          if (allFiles.length > beforeLen) {
-            sampledBytes += f.size
-            sampledCount += 1
-          }
+          // 本目录返回列表里的全部普通文件体积都计入 sampledBytes，防止已去重文件被 res.totalBytes - sampledBytes 重复加回
+          sampledBytes += f.size
+          sampledCount += 1
         }
       }
 
@@ -693,11 +698,14 @@ export async function fetchQQCleanSnapshot(hostOverride?: Record<string, unknown
     }
   } else {
     // 兼容自定义 hostOverride (filesystem_get_directory_contents) 测试链路
-    const subDirs = await listRealDirectoryContents(tencentFilesDir, hostOverride)
+    const subDirs = tencentFilesDir ? await listRealDirectoryContents(tencentFilesDir, hostOverride) : []
     for (const sub of subDirs) {
       const name = sub.split(/[\\/]/).pop() || ''
       if (/^\d{5,12}$/.test(name) || /^nt_qq/i.test(name)) {
         detectedAccountSet.add(name)
+        if (!accountRootDirs.has(name)) {
+          accountRootDirs.set(name, sub.replace(/\//g, '\\'))
+        }
       }
     }
 
@@ -706,7 +714,7 @@ export async function fetchQQCleanSnapshot(hostOverride?: Record<string, unknown
       appDataDir ? `${appDataDir}\\Tencent\\QQ` : 'C:\\Users\\Default\\AppData\\Roaming\\Tencent\\QQ',
       appDataDir ? `${appDataDir}\\Tencent\\Logs` : 'C:\\Users\\Default\\AppData\\Roaming\\Tencent\\Logs',
       appDataDir ? `${appDataDir}\\Tencent` : 'C:\\Users\\Default\\AppData\\Roaming\\Tencent',
-      tencentFilesDir,
+      ...(tencentFilesDir ? [tencentFilesDir] : []),
       localAppData ? `${localAppData}\\Tencent` : 'C:\\Users\\Default\\AppData\\Local\\Tencent'
     ]
     for (const d of fallbackDirs) {
@@ -783,7 +791,7 @@ export async function fetchQQCleanSnapshot(hostOverride?: Record<string, unknown
     accountMap.set(acc, {
       fileCount: 0,
       totalBytes: 0,
-      rootDir: `${tencentFilesDir}\\${acc}`,
+      rootDir: accountRootDirs.get(acc) || (tencentFilesDir ? `${tencentFilesDir}\\${acc}` : acc),
       clientType: 'ClassicQQ / TIM'
     })
   }

@@ -1,7 +1,7 @@
 {
   "id": "audio-device",
   "name": "音频设备切换",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "description": "秒级切换系统默认扬声器、耳机与麦克风，支持音量调节、快速静音，可按蓝牙、USB、显示器等连接方式搜索设备",
   "author": "ZTools Team",
   "entry": "dist/index.js",
@@ -59,6 +59,12 @@
       "platform": "macos",
       "runtime": "electron",
       "arch": "any"
+    },
+    {
+      "id": "windows-electron-any",
+      "platform": "windows",
+      "runtime": "electron",
+      "arch": "any"
     }
   ],
   "minAppVersion": "1.1.8.5",
@@ -74,7 +80,13 @@
         "microphone",
         "volume",
         "mute",
-        "sound"
+        "sound",
+        "headphones",
+        "mic",
+        "output",
+        "input",
+        "switch audio",
+        "playback"
       ],
       "features": {
         "audio-switch": {
@@ -117,5 +129,19 @@
     {
       "path": "screenshots/01.png"
     }
+  ],
+  "keywords": [
+    "音频",
+    "耳机",
+    "扬声器",
+    "音箱",
+    "麦克风",
+    "切耳机",
+    "声音输出",
+    "声音设备",
+    "切换声音",
+    "话筒",
+    "audio",
+    "speaker"
   ]
 }

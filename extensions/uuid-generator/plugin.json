@@ -1,7 +1,8 @@
 {
   "id": "uuid-generator",
   "name": "UUID 生成",
-  "version": "1.2.1",
+  "version": "1.2.3",
+  "minAppVersion": "1.1.8.0",
   "revoked": true,
   "revokedReason": "已合并至内置「编码与加密」插件，请改用编码与加密里的 UUID 生成",
   "description": "UUID 生成器，支持 v1/v4/v7 随机与时间戳算法、多种格式化标准、单条与批量生成、一键复制，纯声明式零CSS架构",
@@ -25,5 +26,14 @@
       "arch": "any"
     }
   ],
-  "nativeComponents": []
+  "nativeComponents": [],
+  "categoryId": "developer",
+  "defaultLocale": "zh-CN",
+  "i18n": {
+    "en-US": {
+      "name": "UUID Generator",
+      "description": "Generate v1/v4/v7 UUIDs with multiple formatting options, single or batch output, and one-click copy.",
+      "revokedReason": "Merged into the built-in \"Codec\" plugin. Please use the UUID generator inside Codec instead."
+    }
+  }
 }

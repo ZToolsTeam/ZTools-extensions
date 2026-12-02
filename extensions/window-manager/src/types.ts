@@ -2,7 +2,6 @@ export type WindowActionCategory =
   | "halves"
   | "thirds"
   | "quarters"
-  | "sixths"
   | "center-max"
   | "displays"
   | "resize";

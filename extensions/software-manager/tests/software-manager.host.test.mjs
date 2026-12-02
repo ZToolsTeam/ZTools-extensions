@@ -71,6 +71,9 @@ test('software-manager: 不在客户端里运行时不返回示例软件，也�
   assert.equal(list.error, notInClient)
   assert.equal(typeof softwareManager.getMockSoftwareList, 'undefined')
   assert.equal(typeof softwareManager.invokeNativeCapability, 'undefined')
+  const hostIpc = await import('../dist/host-ipc.js')
+  assert.equal(typeof hostIpc.invokeDllPluginCapability, 'undefined')
+  assert.equal(typeof hostIpc.invokePluginService, 'undefined')
   const un = await softwareManager.uninstallSoftware(softwareManager.mapRecordToSoftwareItem(APP_RECORDS[0], 0))
   assert.equal(un.ok, false)
   assert.equal(un.error, notInClient)
@@ -174,4 +177,57 @@ test('software-manager: AppData 目录只读列出，名称相近只作提示，
   const noPath = await softwareManager.probeAppDataDirs([], createRealHostStub({ system_get_path: () => '' }))
   assert.equal(noPath.ok, false)
   assert.match(noPath.error, /无法获取 AppData 路径/)
+})
+
+test('software-manager: probeAppDataDirs 不重复二次扫描子目录，并透传 approximate 与扫描 error', async () => {
+  const roaming = 'C:\\Users\\RealUser\\AppData\\Roaming'
+  const local = 'C:\\Users\\RealUser\\AppData\\Local'
+  const searchQueries = []
+  const host = createRealHostStub({
+    system_get_path: ({ name }) => (name === 'appData' ? roaming : name === 'home' ? 'C:\\Users\\RealUser' : ''),
+    system_search_files: ({ query }) => {
+      searchQueries.push(query)
+      if (query === `dir:${roaming}`) {
+        return {
+          files: [],
+          subdirs: [
+            { name: 'Google', path: `${roaming}\\Google`, file_count: 15, total_bytes: 900000, approximate: true },
+            { name: 'TinyDir', path: `${roaming}\\TinyDir`, file_count: 1, total_bytes: 1024 }
+          ],
+          truncated: true,
+          approximate: true,
+          total_matches: 16
+        }
+      }
+      if (query === `dir:${local}`) {
+        return {
+          files: [],
+          subdirs: [],
+          scan_error: '部分目录权限受限'
+        }
+      }
+      throw new Error(`不应发起二次子目录扫描: ${query}`)
+    }
+  })
+
+  const res = await softwareManager.probeAppDataDirs([], host)
+  assert.deepEqual(searchQueries.sort(), [`dir:${local}`, `dir:${roaming}`].sort())
+  assert.equal(res.ok, true)
+  assert.equal(res.approximate, true)
+  assert.equal(res.items.length, 1)
+  assert.equal(res.items[0].folderName, 'Google')
+  assert.equal(res.items[0].fileCount, 15)
+  assert.equal(res.items[0].approximate, true)
+  assert.match(res.error, /部分目录权限受限/)
+
+  // 两个根目录全部报错时返回 ok:false 且不吞掉错误
+  const allFailHost = createRealHostStub({
+    system_get_path: ({ name }) => (name === 'appData' ? roaming : name === 'home' ? 'C:\\Users\\RealUser' : ''),
+    system_search_files: () => {
+      throw new Error('磁盘拒绝访问')
+    }
+  })
+  const failRes = await softwareManager.probeAppDataDirs([], allFailHost)
+  assert.equal(failRes.ok, false)
+  assert.match(failRes.error, /磁盘拒绝访问/)
 })

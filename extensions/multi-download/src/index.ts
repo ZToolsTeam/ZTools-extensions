@@ -1,9 +1,9 @@
 /**
- * 多线程下载界面（布局二：左侧当前链接与下载文件分类 + 右侧本次下载与手动导入的文件列表）
+ * 多线程下载界面（标准布局三：左侧参数工作台 + 右侧传输队列与下载历史）
  *
- * - 搜索框右侧下拉框选择 aria2 线程档位（16 / 8 / 4 / 1 线程，只在连接到本机 aria2 时生效）
- * - 顶栏固定「选择文件」「选择文件夹」2 个按钮，支持拖入/粘贴文件夹展开并按类型归类
- * - 移入回收站只处理已勾选的文件，执行前必须确认；从列表移除/清空列表不删除磁盘文件
+ * - 严格基于宿主 download.transfer 薄原语（支持 Windows 与 macOS）
+ * - 活跃任务进度与续传状态以 tool_download_transfer_status 为唯一真相源，同时接收 tool_runtime_progress 实时推送
+ * - LocalStorage 持久化保存下载历史与输出目录偏好
  */
 
 import {
@@ -13,787 +13,808 @@ import {
   Icon,
   List,
   Toast,
-  confirmAlert,
   showToast,
   useEffect,
   useLocale,
   useRef,
-  useState,
-  getLocale
-} from "@ztools/declarative-ui";
-import { isRealElectronHost } from "./native-ipc.js";
-import { t } from "./i18n.js";
-import {
-  ARIA2_ENDPOINT,
-  MULTI_DOWNLOAD_IMPORT_RULES,
-  computeDownloadStats,
-  copyAria2cCommand,
-  createClientDownloadedItem,
-  createMultiDownloadImportTransport,
-  deleteDownloadedFiles,
-  detectDownloadUrlFromText,
-  fetchMultiDownloadSnapshot,
-  formatBytes,
-  getDownloadCategories,
-  getThreadSplitPresets,
-  isDriveLowOnSpace,
-  openDownloadedFile,
-  openDownloadedFileLocation,
-  startMultiThreadDownloadTask,
-  toDownloadedFileItem,
-  type DownloadFileCategory,
-  type DownloadedFileItem,
-  type MultiDownloadSnapshot,
-  type NativeInvocationResult,
-  type ThreadSplitPresetId
-} from "./logic.js";
-import {
-  collectFolderFiles,
-  createImportInputProps,
-  expandInputPaths,
-  friendlyFileError,
-  isVolumeRoot,
-  mergeByPath,
-  normalizeFileInput,
-  pathKey,
-  pickFiles,
-  pickFolder,
-  summarizeImport,
-  type FileImportResult,
-  type NormalizedFileInput
-} from "./file-import.js";
+  useState
+} from '@ztools/declarative-ui'
+import { t } from './i18n.js'
 import { resolveErrorMessage } from './error-i18n.js'
+import {
+  STATUS_POLL_INTERVAL_MS,
+  addDownloadTransfer,
+  buildHistoryEntryFromTask,
+  cancelDownloadTransfer,
+  copyDownloadUrl,
+  ensureDownloadTransferEngine,
+  fetchDownloadTransferStatus,
+  fetchInitialDownloadContext,
+  formatBytes,
+  inspectDownloadUrl,
+  isActiveTransferState,
+  isRealElectronHost,
+  loadDownloadHistory,
+  loadSavedOutputDir,
+  mergeHistoryEntry,
+  openDownloadItem,
+  pauseDownloadTransfer,
+  probeDownloadTransferCapability,
+  resumeDownloadTransfer,
+  revealDownloadItem,
+  saveDownloadHistory,
+  saveOutputDirPreference,
+  selectDownloadOutputDir,
+  type ConnectionPresetValue,
+  type DownloadHistoryEntry,
+  type DownloadTransferRecord,
+  type DownloadTransferState,
+  type TransferCapabilityState
+} from './logic.js'
+import { subscribeRuntimeProgress } from './tool-runtime.js'
 
-export function getOutsideClientText(): string {
-  return t("outsideClient");
+export * from './logic.js'
+
+const RATE_LIMIT_MAP: Readonly<Record<string, number>> = {
+  unlimited: 0,
+  '2m': 2 * 1024 * 1024,
+  '5m': 5 * 1024 * 1024,
+  '10m': 10 * 1024 * 1024,
+  '20m': 20 * 1024 * 1024
 }
-const LINK_PATTERN = /^(https?|ftp|magnet):/i;
 
-function createEmptySnapshot(): MultiDownloadSnapshot {
-  return {
-    downloadDir: "",
-    driveLetter: "",
-    driveInfoAvailable: false,
-    driveFreeBytes: 0,
-    driveTotalBytes: 0,
-    aria2RpcOnline: false,
-    aria2Status: { online: false },
-    aria2Endpoint: ARIA2_ENDPOINT,
-    sniffedClipboardUrl: "",
-    sniffedProtocol: "",
-    files: [],
-    totalSizeBytes: 0,
-    categoryStats: [],
-    updatedAt: ""
-  };
+function getStateLabel(state: DownloadTransferState): string {
+  switch (state) {
+    case 'queued':
+      return t('stateQueued')
+    case 'running':
+      return t('stateRunning')
+    case 'paused':
+      return t('statePaused')
+    case 'completed':
+      return t('stateCompleted')
+    case 'cancelled':
+      return t('stateCancelled')
+    case 'failed':
+      return t('stateFailed')
+  }
 }
 
-function baseName(p: string): string {
-  return p.split(/[\\/]/).pop() || p;
-}
-
-function formatItemSize(bytes: number | null): string {
-  return bytes === null ? t("sizeUnknown") : formatBytes(bytes);
+function getStateIcon(state: DownloadTransferState): Icon {
+  switch (state) {
+    case 'queued':
+      return Icon.Clock
+    case 'running':
+      return Icon.Download
+    case 'paused':
+      return Icon.Pause
+    case 'completed':
+      return Icon.CheckCircle
+    case 'cancelled':
+      return Icon.Stop
+    case 'failed':
+      return Icon.XMarkCircle
+  }
 }
 
 export function MultiDownloadCommand() {
-  useLocale();
-  const inClient = isRealElectronHost();
-  const transport = createMultiDownloadImportTransport();
-  const [snapshot, setSnapshot] = useState<MultiDownloadSnapshot>(() => createEmptySnapshot());
-  const [files, setFiles] = useState<DownloadedFileItem[]>([]);
-  const [selectedCategory, setSelectedCategory] = useState<DownloadFileCategory>("all");
-  const [selectedPresetId, setSelectedPresetId] = useState<ThreadSplitPresetId>("threads_16");
-  const [checkedIds, setCheckedIds] = useState<string[]>([]);
-  const [searchText, setSearchText] = useState<string>("");
-  const [statusBanner, setStatusBanner] = useState<string>("");
-  const [isLoading, setIsLoading] = useState<boolean>(false);
-  const [isImporting, setIsImporting] = useState<boolean>(false);
-  const [importProgress, setImportProgress] = useState<{ visitedDirs: number; matchedFiles: number } | null>(null);
-  const [trashingIds, setTrashingIds] = useState<string[]>([]);
+  useLocale()
+  const inClient = isRealElectronHost()
 
-  const mountedRef = useRef(true);
-  const busyRef = useRef(false);
-  const importBatchRef = useRef(0);
-  const importAbortRef = useRef<AbortController | null>(null);
-  const filesRef = useRef<DownloadedFileItem[]>([]);
-  filesRef.current = files;
+  const [capability, setCapability] = useState<TransferCapabilityState>({
+    status: inClient ? 'needs_provisioning' : 'unsupported',
+    resumablePersist: false,
+    platform: 'other'
+  })
+  const [capChecked, setCapChecked] = useState<boolean>(!inClient)
+  const [searchText, setSearchText] = useState<string>('')
+  const [outputDir, setOutputDir] = useState<string>('')
+  const [connections, setConnections] = useState<ConnectionPresetValue>('8')
+  const [rateLimitKey, setRateLimitKey] = useState<string>('unlimited')
+  const [overwrite, setOverwrite] = useState<boolean>(false)
+  const [expectedSha256, setExpectedSha256] = useState<string>('')
+  const [tasks, setTasks] = useState<DownloadTransferRecord[]>([])
+  const [history, setHistory] = useState<DownloadHistoryEntry[]>([])
+  const [isBusy, setIsBusy] = useState<boolean>(false)
 
-  const reportResult = async (res: NativeInvocationResult) => {
-    if (!mountedRef.current) return;
-    setStatusBanner(res.message);
-    if (res.error === "CANCELED") return;
-    await showToast({ style: res.ok ? Toast.Style.Success : Toast.Style.Failure, title: res.message });
-  };
+  const mountedRef = useRef<boolean>(true)
+  const pollTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const outputDirByTaskRef = useRef<Map<string, string>>(new Map())
+  const historyRef = useRef<DownloadHistoryEntry[]>([])
+  historyRef.current = history
+  const outputDirRef = useRef<string>('')
+  outputDirRef.current = outputDir
 
-  const refreshHostMeta = async () => {
-    if (!inClient) {
-      setStatusBanner("");
-      return;
+  const clearPollTimer = () => {
+    if (pollTimerRef.current !== null) {
+      clearTimeout(pollTimerRef.current)
+      pollTimerRef.current = null
     }
-    setIsLoading(true);
-    try {
-      const data = await fetchMultiDownloadSnapshot();
-      if (!mountedRef.current) return;
-      setSnapshot(data);
-    } catch (err) {
-      if (!mountedRef.current) return;
-      setStatusBanner(t("errRefreshFailed", { error: err instanceof Error ? err.message : String(err) }));
-    } finally {
-      if (mountedRef.current) setIsLoading(false);
-    }
-  };
+  }
 
-  const requireClient = (): boolean => {
-    if (inClient) return true;
-    const msg = t("outsideClient");
-    setStatusBanner("");
-    void showToast({ style: Toast.Style.Failure, title: msg });
-    return false;
-  };
-
-  const applyImportedFiles = (result: FileImportResult) => {
-    const incoming = result.files.map(toDownloadedFileItem);
-    const { merged, added, duplicates } = mergeByPath(filesRef.current, incoming, (item) => item.path);
-    if (added.length > 0) {
-      filesRef.current = merged;
-      setFiles(merged);
-      setStatusBanner("");
-    }
-    const summary = summarizeImport(result, { added: added.length, duplicates }, t("importSupportedText"));
-    if (summary) {
-      void showToast({
-        style: summary.ok ? Toast.Style.Success : Toast.Style.Failure,
-        title: summary.title,
-        message: summary.message
-      });
-    }
-  };
-
-  const executeImport = async (
-    loader: (signal: AbortSignal, notify: (p: { visitedDirs: number; matchedFiles: number }) => void) => Promise<FileImportResult>
-  ) => {
-    if (!requireClient()) return;
-    importAbortRef.current?.abort();
-    const controller = new AbortController();
-    importAbortRef.current = controller;
-    const batch = ++importBatchRef.current;
-    setIsImporting(true);
-    setImportProgress(null);
-    try {
-      const res = await loader(controller.signal, (progress) => {
-        if (mountedRef.current && batch === importBatchRef.current) {
-          setImportProgress(progress);
+  const syncTerminalTasksToHistory = async (list: readonly DownloadTransferRecord[]) => {
+    let nextHistory = historyRef.current
+    let changed = false
+    for (const task of list) {
+      if (task.state === 'completed' || task.state === 'failed' || task.state === 'cancelled') {
+        const dir = outputDirByTaskRef.current.get(task.taskId) || outputDirRef.current
+        const entry = buildHistoryEntryFromTask(task, dir)
+        const prev = nextHistory.find((h) => h.taskId === task.taskId)
+        if (!prev || prev.state !== entry.state || prev.updatedAt !== entry.updatedAt) {
+          nextHistory = mergeHistoryEntry(nextHistory, entry)
+          changed = true
         }
-      });
-      if (!mountedRef.current || batch !== importBatchRef.current) return;
-      applyImportedFiles(res);
-    } catch (err) {
-      if (!mountedRef.current || batch !== importBatchRef.current) return;
-      void showToast({ style: Toast.Style.Failure, title: t("errImportFailed"), message: friendlyFileError(err) });
-    } finally {
-      if (mountedRef.current && batch === importBatchRef.current) {
-        importAbortRef.current = null;
-        setIsImporting(false);
-        setImportProgress(null);
       }
     }
-  };
+    if (changed && mountedRef.current) {
+      historyRef.current = nextHistory
+      setHistory(nextHistory)
+      await saveDownloadHistory(nextHistory)
+    }
+  }
 
-  const handlePickFiles = () => {
-    void executeImport(() => pickFiles(transport, MULTI_DOWNLOAD_IMPORT_RULES, { title: t("pickFilesTitle") }));
-  };
-
-  const handlePickFolder = () => {
-    void executeImport(async (signal, notify) => {
-      const picked = await pickFolder(transport, { title: t("pickFolderTitle"), defaultPath: snapshot.downloadDir || undefined });
-      if (picked.canceled) return { files: [], ignored: 0, truncated: false, failedDirs: [], canceled: true };
-      if (picked.error || !picked.folderPath) {
-        return { files: [], ignored: 0, truncated: false, failedDirs: [], canceled: false, error: resolveErrorMessage(picked, t("errNoFolderPicked")) };
+  const refreshTransferStatus = async (scheduleNext = true) => {
+    if (!inClient || !mountedRef.current) return
+    const res = await fetchDownloadTransferStatus()
+    if (!mountedRef.current) return
+    if (res.ok && res.data) {
+      setTasks(res.data)
+      await syncTerminalTasksToHistory(res.data)
+      if (scheduleNext && res.data.some((task) => isActiveTransferState(task.state))) {
+        clearPollTimer()
+        pollTimerRef.current = setTimeout(() => {
+          pollTimerRef.current = null
+          void refreshTransferStatus(true)
+        }, STATUS_POLL_INTERVAL_MS)
       }
-      if (isVolumeRoot(picked.folderPath)) {
-        const accepted = await confirmAlert({
-          title: t("confirmVolumeTitle", { path: picked.folderPath }),
-          message: t("confirmVolumeMessage"),
-          primaryAction: { title: t("confirmVolumePrimary"), style: "default" }
-        });
-        if (!accepted) return { files: [], ignored: 0, truncated: false, failedDirs: [], canceled: true };
-      }
-      return collectFolderFiles(transport, picked.folderPath, MULTI_DOWNLOAD_IMPORT_RULES, { signal, onProgress: notify });
-    });
-  };
+    }
+  }
 
-  const handleFileInput = (input: NormalizedFileInput) => {
-    void executeImport((signal, notify) =>
-      expandInputPaths(transport, input.paths, MULTI_DOWNLOAD_IMPORT_RULES, {
-        knownDirectories: input.directories,
-        signal,
-        onProgress: notify
-      })
-    );
-  };
+  const initializePlugin = async () => {
+    const storedHistory = await loadDownloadHistory()
+    const savedDir = await loadSavedOutputDir()
+    if (!mountedRef.current) return
+    historyRef.current = storedHistory
+    setHistory(storedHistory)
+    if (savedDir) {
+      outputDirRef.current = savedDir
+      setOutputDir(savedDir)
+    }
+    if (!inClient) {
+      setCapChecked(true)
+      return
+    }
+    setIsBusy(true)
+    try {
+      const [cap, ctx] = await Promise.all([
+        probeDownloadTransferCapability(),
+        fetchInitialDownloadContext()
+      ])
+      if (!mountedRef.current) return
+      setCapability(cap)
+      setCapChecked(true)
+      if (!savedDir && ctx.defaultDownloadDir) {
+        outputDirRef.current = ctx.defaultDownloadDir
+        setOutputDir(ctx.defaultDownloadDir)
+      }
+      if (ctx.clipboardUrl && !searchText.trim()) {
+        setSearchText(ctx.clipboardUrl)
+      }
+      if (cap.status === 'ready') {
+        await refreshTransferStatus(true)
+      }
+    } finally {
+      if (mountedRef.current) setIsBusy(false)
+    }
+  }
 
   useEffect(() => {
-    mountedRef.current = true;
-    if (inClient) void refreshHostMeta();
-
-    const w =
-      typeof window !== "undefined"
-        ? (window as unknown as {
-            __ztoolsDeclarativeFeatures?: { fileInput?: boolean };
-            ztools?: {
-              events?: {
-                on?: (event: string, cb: (payload: unknown) => void) => (() => void) | void;
-                off?: (event: string, cb: (payload: unknown) => void) => void;
-              };
-            };
-          })
-        : undefined;
-    const supportsNativeInput = w?.__ztoolsDeclarativeFeatures?.fileInput === true;
-    let disposeDrop: (() => void) | undefined;
-    if (!supportsNativeInput && typeof w?.ztools?.events?.on === "function") {
-      const listener = (raw: unknown) => {
-        const parsed = normalizeFileInput(raw);
-        if (parsed.paths.length > 0) handleFileInput(parsed);
-      };
-      const off = w.ztools.events.on("plugin_files_dropped", listener);
-      disposeDrop = () => {
-        if (typeof off === "function") off();
-        else w.ztools?.events?.off?.("plugin_files_dropped", listener);
-      };
-    }
-
+    mountedRef.current = true
+    void initializePlugin()
+    const unsub = subscribeRuntimeProgress((event) => {
+      if (!mountedRef.current) return
+      if (event.primitiveId && event.primitiveId !== 'download.transfer') return
+      setTasks((prev) =>
+        prev.map((task) => {
+          if (task.taskId !== event.taskId) return task
+          return {
+            ...task,
+            ...(typeof event.transferredBytes === 'number' ? { downloadedBytes: event.transferredBytes } : {}),
+            ...(typeof event.totalBytes === 'number' ? { totalBytes: event.totalBytes } : {}),
+            ...(typeof event.speedBytesPerSec === 'number' ? { speedBytesPerSec: event.speedBytesPerSec } : {}),
+            updatedAt: event.timestamp ?? Date.now()
+          }
+        })
+      )
+      if (event.phase === 'completed' || event.phase === 'failed' || event.phase === 'cancelled') {
+        void refreshTransferStatus(true)
+      }
+    })
     return () => {
-      mountedRef.current = false;
-      importBatchRef.current += 1;
-      importAbortRef.current?.abort();
-      disposeDrop?.();
-    };
-  }, []);
-
-  const fileInputProps = createImportInputProps(handleFileInput, {
-    dropTitle: t("dropTitle"),
-    dropSubtitle: t("dropSubtitle")
-  });
-
-  const presets = getThreadSplitPresets();
-  const categories = getDownloadCategories();
-  const currentPreset = presets.find((p) => p.id === selectedPresetId) || presets[0];
-
-  const trimmedSearch = searchText.trim();
-  const searchHasLink = LINK_PATTERN.test(trimmedSearch);
-  const keyword = searchHasLink ? "" : trimmedSearch.toLowerCase();
-  const activeLink = searchHasLink ? detectDownloadUrlFromText(trimmedSearch) : null;
-  const activeDownloadUrl = activeLink?.url || snapshot.sniffedClipboardUrl;
-  const activeProtocol = activeLink?.url ? activeLink.protocol : snapshot.sniffedProtocol;
-
-  const { totalSizeBytes, categoryStats } = computeDownloadStats(files);
-
-  const filteredFiles = files.filter((file) => {
-    if (selectedCategory !== "all" && file.category !== selectedCategory) return false;
-    if (keyword) {
-      const hay = `${file.name} ${file.path} ${file.categoryName}`.toLowerCase();
-      if (!hay.includes(keyword)) return false;
+      mountedRef.current = false
+      clearPollTimer()
+      unsub()
     }
-    return true;
-  });
+  }, [])
 
-  const checkedSet = new Set(checkedIds);
-  const selectedFiles = files.filter((file) => checkedSet.has(file.id));
-  const selectedTotalBytes = selectedFiles.reduce((acc, item) => acc + (item.sizeBytes ?? 0), 0);
+  const requireClient = (): boolean => {
+    if (inClient) return true
+    void showToast({ style: Toast.Style.Failure, title: t('errHostRequired') })
+    return false
+  }
 
-  const toggleFileCheck = (id: string) => {
-    setCheckedIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
-  };
-
-  const toggleAllVisible = () => {
-    const visibleIds = filteredFiles.map((f) => f.id);
-    const allChecked = visibleIds.length > 0 && visibleIds.every((id) => checkedSet.has(id));
-    if (allChecked) {
-      const removeSet = new Set(visibleIds);
-      setCheckedIds((prev) => prev.filter((id) => !removeSet.has(id)));
-    } else {
-      setCheckedIds((prev) => Array.from(new Set([...prev, ...visibleIds])));
+  const handlePrepareEngine = async () => {
+    if (!requireClient()) return
+    setIsBusy(true)
+    try {
+      const res = await ensureDownloadTransferEngine()
+      if (!mountedRef.current) return
+      await showToast({ style: res.ok ? Toast.Style.Success : Toast.Style.Failure, title: res.message })
+      const nextCap = await probeDownloadTransferCapability()
+      if (!mountedRef.current) return
+      setCapability(nextCap)
+      if (nextCap.status === 'ready') {
+        await refreshTransferStatus(true)
+      }
+    } finally {
+      if (mountedRef.current) setIsBusy(false)
     }
-  };
+  }
 
-  const handleRemoveFile = (file: DownloadedFileItem) => {
-    if (trashingIds.includes(file.id)) {
-      void showToast({ style: Toast.Style.Failure, title: t("errTrashingRemove") });
-      return;
+  const handleChooseOutputDir = async (): Promise<string> => {
+    if (!requireClient()) return ''
+    const res = await selectDownloadOutputDir(outputDirRef.current || undefined)
+    if (!mountedRef.current) return ''
+    if (!res.ok || !res.data) {
+      if (res.errorCode !== 'CANCELED') {
+        await showToast({ style: Toast.Style.Failure, title: res.message })
+      }
+      return ''
     }
-    const next = filesRef.current.filter((item) => item.id !== file.id);
-    filesRef.current = next;
-    setFiles(next);
-    setCheckedIds((prev) => prev.filter((id) => id !== file.id));
-    setStatusBanner("");
-  };
+    outputDirRef.current = res.data.directoryPath
+    setOutputDir(res.data.directoryPath)
+    await saveOutputDirPreference(res.data.directoryPath)
+    await showToast({ style: Toast.Style.Success, title: res.message })
+    return res.data.directoryPath
+  }
 
-  const handleClearFiles = () => {
-    if (busyRef.current) {
-      void showToast({ style: Toast.Style.Failure, title: t("errBusyClear") });
-      return;
+  const startDownloadForUrl = async (targetUrl: string) => {
+    if (!requireClient()) return
+    const inspected = inspectDownloadUrl(targetUrl)
+    if (inspected.kind === 'magnet' || inspected.kind === 'ftp') {
+      await showToast({ style: Toast.Style.Failure, title: inspected.unsupportedReason || t('errInvalidUrl') })
+      return
     }
-    importBatchRef.current += 1;
-    importAbortRef.current?.abort();
-    importAbortRef.current = null;
-    setIsImporting(false);
-    setImportProgress(null);
-    filesRef.current = [];
-    setFiles([]);
-    setCheckedIds([]);
-    setStatusBanner("");
-  };
+    if (inspected.kind !== 'http') {
+      await showToast({ style: Toast.Style.Failure, title: t('errInvalidUrl') })
+      return
+    }
+    if (capability.status === 'unsupported') {
+      await showToast({ style: Toast.Style.Failure, title: resolveErrorMessage(capability, t('errCapabilityUnsupported')) })
+      return
+    }
+    if (capability.status === 'needs_provisioning') {
+      await handlePrepareEngine()
+      return
+    }
 
-  const upsertDownloadedFile = (filePath: string, sizeBytes?: number) => {
-    const entry = createClientDownloadedItem(filePath, sizeBytes);
-    const key = pathKey(entry.path);
-    const existingIndex = filesRef.current.findIndex((item) => pathKey(item.path) === key);
-    const next =
-      existingIndex >= 0
-        ? filesRef.current.map((item, idx) => (idx === existingIndex ? { ...entry, id: item.id } : item))
-        : [...filesRef.current, entry];
-    filesRef.current = next;
-    setFiles(next);
-  };
+    let targetDir = outputDirRef.current
+    if (!targetDir) {
+      targetDir = await handleChooseOutputDir()
+      if (!targetDir) return
+    }
 
-  const executeDownloadTask = async (
-    runner: () => Promise<NativeInvocationResult>,
-    trackClientFile = false
+    setIsBusy(true)
+    try {
+      const maxRate = RATE_LIMIT_MAP[rateLimitKey] ?? 0
+      const res = await addDownloadTransfer({
+        url: inspected.rawUrl,
+        outputDir: targetDir,
+        fileName: inspected.suggestedFileName || undefined,
+        maxConnections: Number(connections),
+        ...(maxRate > 0 ? { maxRateBytesPerSec: maxRate } : {}),
+        overwrite,
+        ...(expectedSha256.trim() ? { expectedSha256: expectedSha256.trim() } : {})
+      })
+      if (!mountedRef.current) return
+      await showToast({ style: res.ok ? Toast.Style.Success : Toast.Style.Failure, title: res.message })
+      if (res.ok && res.data) {
+        outputDirByTaskRef.current.set(res.data.taskId, targetDir)
+        setTasks((prev) => [res.data!, ...prev.filter((item) => item.taskId !== res.data!.taskId)])
+        await refreshTransferStatus(true)
+      }
+    } finally {
+      if (mountedRef.current) setIsBusy(false)
+    }
+  }
+
+  const handleTaskControl = async (
+    action: 'pause' | 'resume' | 'cancel',
+    taskId: string
   ) => {
-    busyRef.current = true;
-    setIsLoading(true);
-    try {
-      const outcome = await runner();
-      if (!mountedRef.current) return;
-      await reportResult(outcome);
-      if (trackClientFile && outcome.ok) {
-        const payload = outcome.data as { engine?: unknown; path?: unknown; size?: unknown } | undefined;
-        if (payload?.engine === "client" && typeof payload.path === "string" && payload.path) {
-          upsertDownloadedFile(payload.path, typeof payload.size === "number" ? payload.size : undefined);
+    if (!requireClient()) return
+    const res =
+      action === 'pause'
+        ? await pauseDownloadTransfer(taskId)
+        : action === 'resume'
+          ? await resumeDownloadTransfer(taskId)
+          : await cancelDownloadTransfer(taskId)
+    if (!mountedRef.current) return
+    await showToast({ style: res.ok ? Toast.Style.Success : Toast.Style.Failure, title: res.message })
+    await refreshTransferStatus(true)
+  }
+
+  const handleRemoveHistoryItem = async (taskId: string) => {
+    const next = historyRef.current.filter((item) => item.taskId !== taskId)
+    historyRef.current = next
+    setHistory(next)
+    await saveDownloadHistory(next)
+    await showToast({ style: Toast.Style.Success, title: t('msgHistoryRemoved') })
+  }
+
+  const handleClearHistory = async () => {
+    historyRef.current = []
+    setHistory([])
+    await saveDownloadHistory([])
+    await showToast({ style: Toast.Style.Success, title: t('msgHistoryCleared') })
+  }
+
+  const inspected = inspectDownloadUrl(searchText)
+  const isUrlInput = inspected.kind === 'http' || inspected.kind === 'magnet' || inspected.kind === 'ftp'
+  const keyword = isUrlInput ? '' : searchText.trim().toLowerCase()
+
+  const filteredTasks = tasks.filter((item) => {
+    if (!keyword) return true
+    return `${item.fileName} ${item.url} ${item.taskId}`.toLowerCase().includes(keyword)
+  })
+  const activeTaskIds = new Set(tasks.map((item) => item.taskId))
+  const filteredHistory = history.filter((item) => {
+    if (activeTaskIds.has(item.taskId)) return false
+    if (!keyword) return true
+    return `${item.fileName} ${item.url} ${item.outputDir}`.toLowerCase().includes(keyword)
+  })
+
+  const activeCount = tasks.filter((item) => isActiveTransferState(item.state)).length
+
+  const engineLabel = !capChecked
+    ? t('engineChecking')
+    : capability.status === 'ready'
+      ? capability.resumablePersist
+        ? t('engineReadyResumable')
+        : t('engineReady')
+      : capability.status === 'needs_provisioning'
+        ? t('engineNeedsProvision')
+        : t('engineUnsupported')
+
+  const summaryText = !inClient
+    ? t('summaryOutside')
+    : t('summaryNormal', {
+        engine: engineLabel,
+        active: activeCount,
+        history: history.length,
+        dir: outputDir || t('summaryDirUnset')
+      })
+
+  const primaryTopAction =
+    capability.status === 'needs_provisioning'
+      ? {
+          id: 'prepare-engine',
+          label: t('btnPrepareEngine'),
+          title: t('btnPrepareEngine'),
+          style: 'primary' as const,
+          onAction: () => {
+            void handlePrepareEngine()
+          }
         }
-      }
-    } catch (err) {
-      if (!mountedRef.current) return;
-      await reportResult({
-        ok: false,
-        code: -1,
-        error: "UNEXPECTED_ERROR",
-        message: t("errOperationFailed", { error: err instanceof Error ? err.message : String(err) })
-      });
-    } finally {
-      busyRef.current = false;
-      if (mountedRef.current) setIsLoading(false);
-    }
-  };
+      : {
+          id: 'start-download',
+          label: t('btnStartDownload'),
+          title: t('btnStartDownload'),
+          style: 'primary' as const,
+          onAction: () => {
+            void startDownloadForUrl(searchText)
+          }
+        }
 
-  const handleStartDownload = async () => {
-    if (!requireClient()) return;
-    if (!activeDownloadUrl) {
-      setStatusBanner("");
-      await refreshHostMeta();
-      return;
-    }
-    await executeDownloadTask(
-      () => startMultiThreadDownloadTask(activeDownloadUrl, snapshot.downloadDir, currentPreset),
-      true
-    );
-  };
-
-  const handleCopyCommand = async () => {
-    if (!requireClient()) return;
-    await executeDownloadTask(() => copyAria2cCommand(activeDownloadUrl, snapshot.downloadDir, currentPreset));
-  };
-
-  const handleOpenFolder = async () => {
-    if (!requireClient()) return;
-    const res = await openDownloadedFile(snapshot.downloadDir);
-    if (!res.ok) await reportResult(res);
-  };
-
-  const handleOpenFile = async (path: string) => {
-    const res = await openDownloadedFile(path);
-    if (!res.ok) await reportResult(res);
-  };
-
-  const handleShowFile = async (path: string) => {
-    const res = await openDownloadedFileLocation(path);
-    if (!res.ok) await reportResult(res);
-  };
-
-  const handleBatchTrashSelected = async () => {
-    const targetList = selectedFiles;
-    if (targetList.length === 0) {
-      setStatusBanner(t("promptSelectTrash"));
-      return;
-    }
-    const preview = targetList
-      .slice(0, 5)
-      .map((f) => f.name)
-      .join("\n");
-    const more = targetList.length > 5 ? t("confirmTrashMore", { count: targetList.length }) : "";
-    const confirmed = await confirmAlert({
-      title: t("confirmTrashTitle", { count: targetList.length }),
-      message: t("confirmTrashMessage", { size: formatBytes(selectedTotalBytes), preview, more }),
-      primaryAction: { title: t("confirmTrashPrimary"), style: "destructive" },
-      dismissAction: { title: t("confirmCancel") }
-    });
-    if (!confirmed) {
-      setStatusBanner(t("statusTrashCanceled"));
-      return;
-    }
-    busyRef.current = true;
-    setIsLoading(true);
-    setTrashingIds(targetList.map((f) => f.id));
-    try {
-      const res = await deleteDownloadedFiles(
-        targetList.map((f) => f.path),
-        targetList
-      );
-      if (!mountedRef.current) return;
-      const failedText =
-        res.failed.length > 0
-          ? t("trashFailedPrefix", {
-              count: res.failed.length,
-              details: res.failed
-                .slice(0, 3)
-                .map((f) => `${baseName(f.path)}（${f.reason}）`)
-                .join(t("trashFailedSep"))
-            })
-          : "";
-      const message =
-        res.deletedCount > 0
-          ? t("trashSuccessMsg", { count: res.deletedCount, size: formatBytes(res.freedBytes), failedText })
-          : t("trashNoneMsg", { failedText });
-      setStatusBanner(message);
-      await showToast({
-        style: res.failed.length === 0 ? Toast.Style.Success : Toast.Style.Failure,
-        title: message
-      });
-      const failedKeys = new Set(res.failed.map((f) => pathKey(f.path)));
-      const targetKeys = new Set(targetList.map((item) => pathKey(item.path)));
-      const remaining = filesRef.current.filter((f) => {
-        const key = pathKey(f.path);
-        return !targetKeys.has(key) || failedKeys.has(key);
-      });
-      filesRef.current = remaining;
-      setFiles(remaining);
-      const remainingIds = new Set(remaining.map((f) => f.id));
-      setCheckedIds((prev) => prev.filter((id) => remainingIds.has(id)));
-    } finally {
-      busyRef.current = false;
-      if (mountedRef.current) {
-        setIsLoading(false);
-        setTrashingIds([]);
-      }
-    }
-  };
-
-  const maxCategoryBytes = Math.max(1, ...categoryStats.map((c) => c.sizeBytes));
-  const maxFileBytes = Math.max(1, ...filteredFiles.map((f) => f.sizeBytes ?? 0));
-  const driveLowSpace = isDriveLowOnSpace(snapshot);
-
-  const aria2Text = snapshot.aria2Status.online
-    ? t("aria2Online", { name: currentPreset.name })
-    : t("aria2Offline");
-  const driveText = !snapshot.driveInfoAvailable
-    ? t("driveUnknown")
-    : t("driveFree", {
-        drive: snapshot.driveLetter,
-        free: formatBytes(snapshot.driveFreeBytes),
-        lowHint: driveLowSpace ? t("driveLowHint") : ""
-      });
-  const summaryText = isImporting
-    ? t("summaryImporting", { dirs: importProgress?.visitedDirs ?? 0, files: importProgress?.matchedFiles ?? 0 })
-    : !inClient
-      ? t("outsideClient")
-      : statusBanner
-        ? statusBanner
-        : files.length === 0
-          ? t("summaryEmpty", { aria2: aria2Text, drive: driveText })
-          : t("summaryFiles", {
-              aria2: aria2Text,
-              drive: driveText,
-              selected: selectedFiles.length,
-              total: filteredFiles.length,
-              size: formatBytes(selectedTotalBytes)
-            });
-
-  const createPickFilesAction = () =>
-    Action({ title: t("actionPickFiles"), icon: Icon.Plus, shortcut: { modifiers: ["ctrl"], key: "o" }, onAction: handlePickFiles });
-
-  const createPickFolderAction = () =>
-    Action({ title: t("actionPickFolder"), icon: Icon.Folder, shortcut: { modifiers: ["ctrl", "shift"], key: "o" }, onAction: handlePickFolder });
-
-  const createClearAction = () =>
-    Action({
-      title: t("actionClearList"),
-      icon: Icon.Trash,
-      style: Action.Style.Destructive,
-      shortcut: { modifiers: ["ctrl", "shift"], key: "backspace" },
-      onAction: handleClearFiles
-    });
-
-  const trashAction = () =>
-    Action({
-      title: t("actionTrashSelected", { count: selectedFiles.length, size: formatBytes(selectedTotalBytes) }),
-      icon: Icon.Trash,
-      style: Action.Style.Destructive,
-      onAction: handleBatchTrashSelected
-    });
-
-  const openFolderAction = () => Action({ title: t("actionOpenDownloadDir"), icon: Icon.Folder, onAction: handleOpenFolder });
-
-  const navListSection = () =>
+  const globalActions = () =>
     ActionPanel.Section({
-      title: t("sectionList"),
-      children: [createPickFilesAction(), createPickFolderAction(), ...(files.length > 0 ? [createClearAction()] : [])]
-    });
-
-  const linkItem = List.Item({
-    id: "nav-dl-link",
-    title: activeDownloadUrl ? t("linkTitleWithProtocol", { protocol: activeProtocol }) : t("linkTitleEmpty"),
-    subtitle: activeDownloadUrl || t("linkSubtitleEmpty"),
-    icon: Icon.Link,
-    accessories: [
-      ...(driveLowSpace ? [{ tag: { value: t("tagLowSpace"), color: Color.Red } }] : []),
-      { tag: { value: !activeDownloadUrl ? t("tagUnrecognized") : snapshot.aria2Status.online ? t("tagAria2Multi") : t("tagSingleConn") } }
-    ],
-    actions: ActionPanel({
+      title: t('sectionActions'),
       children: [
         Action({
-          title: activeDownloadUrl ? t("actionDownloadLink") : t("actionRefreshClipboard"),
-          icon: activeDownloadUrl ? Icon.Download : Icon.ArrowClockwise,
-          onAction: handleStartDownload
+          title: t('actionChooseDir'),
+          icon: Icon.Folder,
+          shortcut: { modifiers: ['ctrl'], key: 'o' },
+          onAction: () => {
+            void handleChooseOutputDir()
+          }
         }),
-        openFolderAction(),
-        ...(activeDownloadUrl
+        Action({
+          title: t('actionRefreshStatus'),
+          icon: Icon.ArrowClockwise,
+          shortcut: { modifiers: ['ctrl'], key: 'r' },
+          onAction: () => {
+            void initializePlugin()
+          }
+        }),
+        ...(outputDir
           ? [
               Action({
-                title: t("actionCopyAria2c", { name: currentPreset.name }),
-                icon: Icon.Clipboard,
-                onAction: handleCopyCommand
+                title: t('actionOpenDir'),
+                icon: Icon.ArrowRight,
+                onAction: async () => {
+                  const res = await openDownloadItem(outputDir)
+                  if (!res.ok) await showToast({ style: Toast.Style.Failure, title: res.message })
+                }
               })
             ]
           : []),
-        ...(selectedFiles.length > 0 ? [trashAction()] : []),
-        navListSection()
+        ...(history.length > 0
+          ? [
+              Action({
+                title: t('actionClearHistory'),
+                icon: Icon.Trash,
+                style: Action.Style.Destructive,
+                onAction: () => {
+                  void handleClearHistory()
+                }
+              })
+            ]
+          : [])
       ]
     })
-  });
 
-  const leftNavNodes = [
-    linkItem,
-    List.Item({
-      id: "nav-dl-all",
-      title: t("allFilesTitle"),
-      subtitle: snapshot.downloadDir ? `${snapshot.downloadDir} (${t("allFilesCount", { count: files.length })})` : t("allFilesCount", { count: files.length }),
-      icon: Icon.Folder,
-      onSelect: () => setSelectedCategory("all"),
-      accessories: [
-        { tag: { value: t("itemCountTag", { count: files.length }) } },
-        { text: formatBytes(totalSizeBytes) }
-      ],
-      actions: ActionPanel({
-        children: [
-          Action({
-            title: t("actionViewAllFiles"),
-            icon: Icon.Filter,
-            onAction: () => setSelectedCategory("all")
-          }),
-          openFolderAction(),
-          ...(selectedFiles.length > 0 ? [trashAction()] : []),
-          navListSection()
-        ]
-      })
-    }),
-    ...categories.map((cat) => {
-      const stat = categoryStats.find((s) => s.category === cat.id);
-      const catSize = stat?.sizeBytes || 0;
-      const catCount = stat?.count || 0;
-      const ratio = Math.min(1, catSize / maxCategoryBytes);
+  const activeListItems = filteredTasks.map((task) => {
+    const pct =
+      typeof task.totalBytes === 'number' && task.totalBytes > 0
+        ? Math.min(1, Math.max(0, task.downloadedBytes / task.totalBytes))
+        : task.state === 'completed'
+          ? 1
+          : 0
+    const subtitle =
+      task.state === 'failed' && task.errorMessage
+        ? t('taskSubError', { error: task.errorMessage })
+        : typeof task.totalBytes === 'number' && task.totalBytes > 0
+          ? t('taskSubRunning', {
+              state: getStateLabel(task.state),
+              downloaded: formatBytes(task.downloadedBytes),
+              total: formatBytes(task.totalBytes),
+              speed: formatBytes(task.speedBytesPerSec),
+              connections: task.connections
+            })
+          : t('taskSubRunningUnknownTotal', {
+              state: getStateLabel(task.state),
+              downloaded: formatBytes(task.downloadedBytes),
+              speed: formatBytes(task.speedBytesPerSec),
+              connections: task.connections
+            })
 
-      return List.Item({
-        id: `nav-dl-${cat.id}`,
-        title: cat.name,
-        subtitle: cat.exts.length > 0 ? t("catExtsSubtitle", { exts: cat.exts.slice(0, 5).join(" ") }) : t("catOtherSubtitle"),
-        icon: Icon.Document,
-        onSelect: () => setSelectedCategory(cat.id),
-        accessories: [
-          { progress: ratio },
-          { tag: { value: t("itemCountTag", { count: catCount }) } },
-          { text: formatBytes(catSize) }
-        ],
-        actions: ActionPanel({
-          children: [
-            Action({
-              title: t("actionFilterCat", { name: cat.name }),
-              icon: Icon.Filter,
-              onAction: () => setSelectedCategory(cat.id)
-            }),
-            openFolderAction(),
-            ...(selectedFiles.length > 0 ? [trashAction()] : []),
-            navListSection()
-          ]
-        })
-      });
+    const taskDir = outputDirByTaskRef.current.get(task.taskId) || outputDir
+    const taskOutputPath = taskDir ? `${taskDir.replace(/[\\/]+$/, '')}${taskDir.includes('\\') ? '\\' : '/'}${task.fileName}` : ''
+    const accessories: Array<Record<string, unknown>> = []
+    if (task.state === 'running' || task.state === 'paused' || task.state === 'completed') {
+      accessories.push({ progress: pct })
+    }
+    accessories.push({
+      tag: {
+        value: getStateLabel(task.state),
+        ...(task.state === 'failed' ? { color: Color.Red } : {})
+      }
     })
-  ];
+    if (typeof task.totalBytes === 'number' && task.totalBytes > 0) {
+      accessories.push({ text: formatBytes(task.totalBytes) })
+    }
 
-  const allChecked = filteredFiles.length > 0 && filteredFiles.every((f) => checkedSet.has(f.id));
-  const someChecked = filteredFiles.some((f) => checkedSet.has(f.id));
-
-  const subListItems = filteredFiles.map((file) => {
-    const isChecked = checkedSet.has(file.id);
-    const isTrashing = trashingIds.includes(file.id);
-    const dateStr = file.mtimeMs > 0 ? new Date(file.mtimeMs).toLocaleDateString(getLocale()) : "";
-
-    return List.Item({
-      id: `dl-file-${file.id}`,
-      title: file.name,
-      subtitle: dateStr ? `${file.path} · ${dateStr}` : file.path,
-      icon: Icon.Document,
-      checkable: true,
-      checked: isChecked,
-      onCheckChange: () => toggleFileCheck(file.id),
-      onToggleCheck: () => toggleFileCheck(file.id),
-      accessories: [
-        ...(file.sizeBytes !== null ? [{ progress: Math.min(1, file.sizeBytes / maxFileBytes) }] : []),
-        { tag: { value: file.categoryName } },
-        { text: formatItemSize(file.sizeBytes) }
-      ],
-      actions: ActionPanel({
-        children: [
-          Action({
-            title: t("actionOpenWithDefault"),
-            icon: Icon.ArrowRight,
-            onAction: () => handleOpenFile(file.path)
-          }),
-          Action({
-            title: t("actionRevealInExplorer"),
-            icon: Icon.Folder,
-            onAction: () => handleShowFile(file.path)
-          }),
-          Action({
-            title: isChecked ? t("actionUncheck") : t("actionCheck"),
-            icon: Icon.CheckCircle,
-            onAction: () => toggleFileCheck(file.id)
-          }),
-          ...(selectedFiles.length > 0 ? [trashAction()] : []),
-          ActionPanel.Section({
-            title: t("sectionList"),
-            children: [
-              ...(isTrashing
-                ? []
-                : [
-                    Action({
-                      title: t("actionRemoveFromList"),
-                      icon: Icon.Minus,
-                      shortcut: { modifiers: ["ctrl"], key: "backspace" },
-                      onAction: () => handleRemoveFile(file)
-                    })
-                  ]),
-              createPickFilesAction(),
-              createPickFolderAction(),
-              Action({
-                title: allChecked ? t("actionUnselectAll") : t("actionSelectAll"),
-                icon: Icon.CheckCircle,
-                shortcut: { modifiers: ["ctrl"], key: "a" },
-                onAction: toggleAllVisible
-              }),
-              createClearAction()
-            ]
-          })
-        ]
-      })
-    });
-  });
-
-  const activeCategoryName =
-    selectedCategory === "all"
-      ? t("allFilesTitle")
-      : categories.find((c) => c.id === selectedCategory)?.name || t("fileListFallbackTitle");
-
-  const emptyText = !inClient
-    ? t("outsideClient")
-    : keyword && files.length > 0
-      ? t("emptyNoMatch")
-      : selectedCategory !== "all" && files.length > 0
-        ? t("emptyCategory")
-        : t("emptyDefault");
-
-  return List({
-    ...fileInputProps,
-    isLoading: isLoading || isImporting,
-    searchBarPlaceholder: t("searchPlaceholder"),
-    onSearchTextChange: (text: string) => setSearchText(text),
-    isShowingDetail: false,
-    actions: ActionPanel({
-      children: [
-        createPickFilesAction(),
-        createPickFolderAction(),
-        openFolderAction(),
+    const actions: Array<ReturnType<typeof Action> | ReturnType<typeof ActionPanel.Section>> = []
+    if (task.state === 'running' || task.state === 'queued') {
+      actions.push(
         Action({
-          title: t("actionRefreshClipboard"),
-          icon: Icon.ArrowClockwise,
-          onAction: () => {
-            setStatusBanner("");
-            void refreshHostMeta();
+          title: t('actionPause'),
+          icon: Icon.Pause,
+          onAction: () => handleTaskControl('pause', task.taskId)
+        }),
+        Action({
+          title: t('actionCancel'),
+          icon: Icon.Stop,
+          style: Action.Style.Destructive,
+          onAction: () => handleTaskControl('cancel', task.taskId)
+        })
+      )
+    } else if (task.state === 'paused') {
+      actions.push(
+        Action({
+          title: t('actionResume'),
+          icon: Icon.Play,
+          onAction: () => handleTaskControl('resume', task.taskId)
+        }),
+        Action({
+          title: t('actionCancel'),
+          icon: Icon.Stop,
+          style: Action.Style.Destructive,
+          onAction: () => handleTaskControl('cancel', task.taskId)
+        })
+      )
+    } else if (task.state === 'completed' && taskOutputPath) {
+      actions.push(
+        Action({
+          title: t('actionOpenFile'),
+          icon: Icon.ArrowRight,
+          onAction: async () => {
+            const res = await openDownloadItem(taskOutputPath)
+            if (!res.ok) await showToast({ style: Toast.Style.Failure, title: res.message })
+          }
+        }),
+        Action({
+          title: t('actionRevealFile'),
+          icon: Icon.Folder,
+          onAction: async () => {
+            const res = await revealDownloadItem(taskOutputPath)
+            if (!res.ok) await showToast({ style: Toast.Style.Failure, title: res.message })
           }
         })
+      )
+    } else {
+      actions.push(
+        Action({
+          title: t('actionRedownload'),
+          icon: Icon.Download,
+          onAction: () => startDownloadForUrl(task.url)
+        })
+      )
+    }
+    actions.push(
+      Action({
+        title: t('actionCopyUrl'),
+        icon: Icon.Clipboard,
+        onAction: async () => {
+          const res = await copyDownloadUrl(task.url)
+          await showToast({ style: res.ok ? Toast.Style.Success : Toast.Style.Failure, title: res.message })
+        }
+      }),
+      globalActions()
+    )
+
+    return List.Item({
+      id: `transfer-task-${task.taskId}`,
+      title: task.fileName,
+      subtitle,
+      icon: getStateIcon(task.state),
+      accessories,
+      actions: ActionPanel({
+        title: task.fileName,
+        children: actions
+      })
+    })
+  })
+
+  const historyListItems = filteredHistory.map((item) => {
+    const sizeText = typeof item.totalBytes === 'number' && item.totalBytes > 0 ? formatBytes(item.totalBytes) : t('sizeUnknown')
+    return List.Item({
+      id: `transfer-history-${item.taskId}`,
+      title: item.fileName,
+      subtitle: t('historySub', {
+        state: getStateLabel(item.state),
+        size: sizeText,
+        dir: item.outputDir || item.outputPath
+      }),
+      icon: getStateIcon(item.state),
+      accessories: [
+        {
+          tag: {
+            value: getStateLabel(item.state),
+            ...(item.state === 'failed' ? { color: Color.Red } : {})
+          }
+        },
+        { text: sizeText }
+      ],
+      actions: ActionPanel({
+        title: item.fileName,
+        children: [
+          ...(item.outputPath
+            ? [
+                Action({
+                  title: t('actionOpenFile'),
+                  icon: Icon.ArrowRight,
+                  onAction: async () => {
+                    const res = await openDownloadItem(item.outputPath)
+                    if (!res.ok) await showToast({ style: Toast.Style.Failure, title: res.message })
+                  }
+                }),
+                Action({
+                  title: t('actionRevealFile'),
+                  icon: Icon.Folder,
+                  onAction: async () => {
+                    const res = await revealDownloadItem(item.outputPath)
+                    if (!res.ok) await showToast({ style: Toast.Style.Failure, title: res.message })
+                  }
+                })
+              ]
+            : []),
+          Action({
+            title: t('actionRedownload'),
+            icon: Icon.Download,
+            onAction: () => startDownloadForUrl(item.url)
+          }),
+          Action({
+            title: t('actionCopyUrl'),
+            icon: Icon.Clipboard,
+            onAction: async () => {
+              const res = await copyDownloadUrl(item.url)
+              await showToast({ style: res.ok ? Toast.Style.Success : Toast.Style.Failure, title: res.message })
+            }
+          }),
+          Action({
+            title: t('actionRemoveHistory'),
+            icon: Icon.Minus,
+            onAction: () => handleRemoveHistoryItem(item.taskId)
+          }),
+          globalActions()
+        ]
+      })
+    })
+  })
+
+  const combinedQueueItems = [...activeListItems, ...historyListItems]
+  const previewTitle =
+    inspected.kind === 'http'
+      ? inspected.suggestedFileName || t('previewTitleActive')
+      : inspected.kind === 'magnet' || inspected.kind === 'ftp'
+        ? inspected.protocolLabel
+        : t('previewTitleIdle')
+  const previewSubtitle =
+    inspected.kind === 'http'
+      ? inspected.rawUrl
+      : inspected.kind === 'magnet' || inspected.kind === 'ftp'
+        ? t('previewSubUnsupported', { reason: inspected.unsupportedReason || '' })
+        : t('previewSubIdle')
+  const previewBadge =
+    inspected.kind === 'http'
+      ? t('previewBadgeReady')
+      : inspected.kind === 'magnet' || inspected.kind === 'ftp'
+        ? t('previewBadgeUnsupported')
+        : t('previewBadgeIdle')
+
+  return List({
+    isLoading: isBusy,
+    isShowingDetail: false,
+    searchBarPlaceholder: t('searchPlaceholder'),
+    searchText,
+    onSearchTextChange: setSearchText,
+    actions: ActionPanel({
+      children: [
+        capability.status === 'needs_provisioning'
+          ? Action({
+              title: t('actionPrepareEngine'),
+              icon: Icon.Download,
+              onAction: handlePrepareEngine
+            })
+          : Action({
+              title: t('actionStartDownload'),
+              icon: Icon.Download,
+              onAction: () => startDownloadForUrl(searchText)
+            }),
+        globalActions()
       ]
     }),
     searchBarAccessory: List.Dropdown({
-      tooltip: t("presetTooltip"),
-      value: selectedPresetId,
-      onChange: (val) => setSelectedPresetId(val as ThreadSplitPresetId),
-      children: presets.map((preset) =>
-        List.Dropdown.Item({
-          title: t("presetItemTitle", { name: preset.name, splitSize: preset.splitSize }),
-          value: preset.id
-        })
-      )
+      tooltip: t('dropdownTooltip'),
+      value: connections,
+      onChange: (val) => setConnections(val as ConnectionPresetValue),
+      children: [
+        List.Dropdown.Item({ title: t('conn16'), value: '16' }),
+        List.Dropdown.Item({ title: t('conn8'), value: '8' }),
+        List.Dropdown.Item({ title: t('conn4'), value: '4' }),
+        List.Dropdown.Item({ title: t('conn1'), value: '1' })
+      ]
     }),
     filterBar: {
       summaryText,
       actions: [
+        primaryTopAction,
         {
-          id: "pick-files",
-          label: t("btnPickFiles"),
-          title: t("btnPickFiles"),
-          style: "secondary",
-          onAction: handlePickFiles
-        },
-        {
-          id: "pick-folder",
-          label: t("btnPickFolder"),
-          title: t("btnPickFolder"),
-          style: "secondary",
-          onAction: handlePickFolder
+          id: 'choose-dir',
+          label: t('btnChooseDir'),
+          title: t('btnChooseDir'),
+          style: 'secondary',
+          onAction: () => {
+            void handleChooseOutputDir()
+          }
         }
       ]
     },
+    workbenchPanel: {
+      title: t('wbTitle'),
+      subtitle: t('wbSubtitle'),
+      fields: [
+        {
+          id: 'wb-connections',
+          label: t('wbFieldConnections'),
+          type: 'select',
+          value: connections,
+          onChange: (val) => setConnections(String(val) as ConnectionPresetValue),
+          options: [
+            { label: t('conn16'), value: '16' },
+            { label: t('conn8'), value: '8' },
+            { label: t('conn4'), value: '4' },
+            { label: t('conn1'), value: '1' }
+          ]
+        },
+        {
+          id: 'wb-rate-limit',
+          label: t('wbFieldRateLimit'),
+          type: 'select',
+          value: rateLimitKey,
+          onChange: (val) => setRateLimitKey(String(val)),
+          options: [
+            { label: t('rateUnlimited'), value: 'unlimited' },
+            { label: t('rate2m'), value: '2m' },
+            { label: t('rate5m'), value: '5m' },
+            { label: t('rate10m'), value: '10m' },
+            { label: t('rate20m'), value: '20m' }
+          ]
+        },
+        {
+          id: 'wb-overwrite',
+          label: t('wbFieldOverwrite'),
+          type: 'toggle',
+          value: overwrite,
+          onChange: (val) => setOverwrite(Boolean(val))
+        },
+        {
+          id: 'wb-sha256',
+          label: t('wbFieldSha256'),
+          type: 'text',
+          value: expectedSha256,
+          onChange: (val) => setExpectedSha256(String(val))
+        },
+        {
+          id: 'wb-output-dir',
+          label: t('wbFieldOutputDir'),
+          type: 'info',
+          value: outputDir || t('wbOutputDirUnset')
+        },
+        {
+          id: 'wb-engine',
+          label: t('wbFieldEngine'),
+          type: 'info',
+          value: engineLabel
+        }
+      ],
+      previewCard: {
+        title: previewTitle,
+        badge: previewBadge,
+        subtitle: previewSubtitle,
+        metrics: [
+          { label: t('metricProtocol'), value: inspected.protocolLabel },
+          { label: t('metricFileName'), value: inspected.suggestedFileName || t('fileNameAuto') },
+          { label: t('metricConnections'), value: connections },
+          {
+            label: t('metricResume'),
+            value: capability.resumablePersist ? t('resumeSupported') : t('resumeNotReported')
+          }
+        ]
+      }
+    },
     subList: {
-      title: t("subListTitle", {
-        category: activeCategoryName,
-        count: filteredFiles.length,
-        size: formatBytes(selectedTotalBytes)
-      }),
-      subtitle: snapshot.downloadDir,
-      emptyText,
-      checkable: filteredFiles.length > 0,
-      checked: allChecked ? true : someChecked ? "indeterminate" : false,
-      onCheckChange: () => toggleAllVisible(),
-      items: subListItems
+      title: t('subListTitle', { active: filteredTasks.length, history: filteredHistory.length }),
+      subtitle: outputDir || t('summaryDirUnset'),
+      emptyText: !inClient
+        ? t('outsideClient')
+        : keyword
+          ? t('subListNoMatch')
+          : t('subListEmpty'),
+      items: combinedQueueItems
     },
     children: [
       List.Section({
-        title: t("leftSectionTitle"),
-        subtitle: t("allFilesCount", { count: files.length }),
-        children: leftNavNodes
+        title: t('sectionActiveTasks', { count: filteredTasks.length }),
+        children: activeListItems
+      }),
+      List.Section({
+        title: t('sectionHistory', { count: filteredHistory.length }),
+        children: historyListItems
       })
     ]
-  });
+  })
 }
 
-export default MultiDownloadCommand;
+export default MultiDownloadCommand

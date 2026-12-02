@@ -33,7 +33,7 @@ test('报告原样交给 git apply：空文件、末尾换行增删、无换行�
 test('真实复制动作保留结尾换行与 EOF 标记，不由测试补写报告内容', async () => {
   const host = createHost(), view = await mount(Command)
   try {
-    await view.run(null, '编辑两段文本…')
+    await view.run(null, '编辑对比文本')
     const form = await mountPushed(host)
     try {
       await form.fill('left', 'same'); await form.fill('right', 'same\n')

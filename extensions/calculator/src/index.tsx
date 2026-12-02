@@ -10,8 +10,9 @@ import {
   Clipboard
 } from "@ztools/declarative-ui";
 import { useState, useEffect, useMemo, useNavigation, useLocale } from "@ztools/declarative-ui";
-import { t } from "./i18n.js";
+import { t, getUnitCategoryName } from "./i18n.js";
 import RmbCommand from "./rmb.js";
+import UnitBoardCommand, { type UnitBoardProps } from "./unit-board.js";
 import CurrencyCommand, { useRates } from "./currency.js";
 export { default as calcRmb } from "./rmb.js";
 export { default as calcCurrency } from "./currency.js";
@@ -32,6 +33,8 @@ import {
   togglePinCalculatorHistory,
   deleteCalculatorHistory,
   clearCalculatorHistory,
+  getUnitName,
+  UNIT_CATEGORIES,
   CalculatorQueryResult,
   CalculatorHistoryItem,
   CalculatorColorResult,
@@ -53,24 +56,31 @@ const DEFAULT_CALC_EXAMPLES: ReadonlyArray<{
   categoryKey: ExampleCategoryKey;
   isUnit?: boolean;
 }> = [
+  { expr: "100 usd to cny", descKey: "eg16Desc", categoryKey: "catCurrency" },
   { expr: "1024 * 768", descKey: "eg0Desc", categoryKey: "catMath" },
+  { expr: "now + 2 weeks", descKey: "eg13Desc", categoryKey: "catDate" },
+  { expr: "5kg to lbs", descKey: "eg7Desc", categoryKey: "catUnit", isUnit: true },
+  { expr: "10km to miles", descKey: "eg6Desc", categoryKey: "catUnit", isUnit: true },
+  { expr: "100c to f", descKey: "eg8Desc", categoryKey: "catUnit", isUnit: true },
+  { expr: "1024mb to gb", descKey: "eg9Desc", categoryKey: "catUnit", isUnit: true },
   { expr: "sqrt(65536)", descKey: "eg1Desc", categoryKey: "catMath" },
   { expr: "2 ^ 16", descKey: "eg2Desc", categoryKey: "catMath" },
   { expr: "sin(pi / 2)", descKey: "eg3Desc", categoryKey: "catMath" },
   { expr: "32px to rem", descKey: "eg4Desc", categoryKey: "catUnit", isUnit: true },
   { expr: "2.5rem to px", descKey: "eg5Desc", categoryKey: "catUnit", isUnit: true },
-  { expr: "10km to miles", descKey: "eg6Desc", categoryKey: "catUnit", isUnit: true },
-  { expr: "5kg to lbs", descKey: "eg7Desc", categoryKey: "catUnit", isUnit: true },
-  { expr: "100c to f", descKey: "eg8Desc", categoryKey: "catUnit", isUnit: true },
-  { expr: "1024mb to gb", descKey: "eg9Desc", categoryKey: "catUnit", isUnit: true },
-  { expr: "0xFF to dec", descKey: "eg10Desc", categoryKey: "catRadix" },
-  { expr: "255 to hex", descKey: "eg11Desc", categoryKey: "catRadix" },
-  { expr: "255 to bin", descKey: "eg12Desc", categoryKey: "catRadix" },
-  { expr: "now + 2 weeks", descKey: "eg13Desc", categoryKey: "catDate" },
   { expr: "#3B82F6", descKey: "eg14Desc", categoryKey: "catColor" },
   { expr: "rgb(59, 130, 246)", descKey: "eg15Desc", categoryKey: "catColor" },
-  { expr: "100 usd to cny", descKey: "eg16Desc", categoryKey: "catCurrency" }
+  { expr: "0xFF to dec", descKey: "eg10Desc", categoryKey: "catRadix" },
+  { expr: "255 to hex", descKey: "eg11Desc", categoryKey: "catRadix" },
+  { expr: "255 to bin", descKey: "eg12Desc", categoryKey: "catRadix" }
 ];
+
+function exampleIconForCategory(categoryKey: ExampleCategoryKey) {
+  if (categoryKey === "catCurrency") return Icon.Globe;
+  if (categoryKey === "catDate") return Icon.Clock;
+  if (categoryKey === "catUnit") return Icon.ArrowRight;
+  return Icon.Pencil;
+}
 
 type HistoryTypeKey = "historyTypeMath" | "historyTypeUnit" | "historyTypeCurrency" | "historyTypeDate" | "historyTypeColor";
 
@@ -320,14 +330,84 @@ export default function CalculatorCommand(props?: CalculatorProps) {
     push(() => CurrencyCommand(initialQuery ? { initialQuery } : undefined));
   };
 
+  const openUnitBoard = (boardProps?: UnitBoardProps) => {
+    push(() => UnitBoardCommand(boardProps));
+  };
+
+  const openRmb = (initialQuery?: string) => {
+    push(() => RmbCommand(initialQuery ? { initialQuery } : undefined));
+  };
+
+  // 数学结果是普通十进制数（不是科学计数法）时，可直接带入人民币大写
+  const rmbCandidate =
+    queryResult.type === "math" && !queryResult.error && queryResult.fillText && /^-?\d+(?:\.\d+)?$/.test(queryResult.fillText)
+      ? queryResult.fillText
+      : undefined;
+
   const pinnedItems = history.filter((item) => item.pinned);
   const recentItems = history.filter((item) => !item.pinned);
+  const hasActiveResult = queryResult.type !== "none" && !queryResult.error && !queryResult.loadingCurrency;
+
+  const renderHistoryItem = (item: CalculatorHistoryItem, isPinned: boolean) => (
+    <List.Item
+      key={item.id}
+      id={item.id}
+      title={`= ${item.answer}`}
+      subtitle={item.expression}
+      icon={isPinned ? Icon.Pin : Icon.Clock}
+      accessories={[
+        { text: isPinned ? t("accessoryPinned") : t(HISTORY_TYPE_KEYS[item.type] ?? "historyTypeMath") }
+      ]}
+      actions={
+        <ActionPanel title={isPinned ? t("panelPinnedActions") : t("panelHistoryActions")}>
+          <Action
+            title={t("actionCopyShort")}
+            icon={Icon.CopyClipboard}
+            onAction={() => handleCopy(item.answer, isPinned ? t("labelPinnedResult") : t("labelHistoryResult"), false)}
+          />
+          <Action
+            title={t("actionPasteShort")}
+            icon={Icon.Checkmark}
+            shortcut={{ modifiers: ["ctrl", "shift"], key: "v" }}
+            onAction={() => handlePaste(item.answer, false)}
+          />
+          <Action
+            title={isPinned ? t("actionUnpin") : t("actionPinExpr")}
+            icon={Icon.Pin}
+            shortcut={{ modifiers: ["ctrl"], key: "p" }}
+            onAction={() => handleTogglePin(item.id)}
+          />
+          <Action
+            title={t("actionFillSearch")}
+            icon={Icon.Pencil}
+            onAction={() => fillSearch(item.expression, item.id)}
+          />
+          <Action
+            title={t("actionDeleteItem")}
+            icon={Icon.Trash}
+            style={Action.Style.Destructive}
+            shortcut={{ modifiers: ["ctrl"], key: "x" }}
+            onAction={() => handleDeleteHistory(item.id)}
+          />
+          {!isPinned && (
+            <Action
+              title={t("actionClearAllHistory")}
+              icon={Icon.Trash}
+              style={Action.Style.Destructive}
+              onAction={handleClearHistory}
+            />
+          )}
+        </ActionPanel>
+      }
+    />
+  );
 
   return (
     <List
       isLoading={Boolean(queryResult.loadingCurrency)}
       actions={ActionPanel({}, [
-        Action({ title: t("actionOpenRmb"), icon: Icon.Text, onAction: () => push(RmbCommand) }),
+        Action({ title: t("actionOpenRmb"), icon: Icon.Text, onAction: () => openRmb() }),
+        Action({ title: t("actionOpenUnitBoard"), icon: Icon.ArrowRight, onAction: () => openUnitBoard() }),
         Action({ title: t("actionOpenCurrency"), icon: Icon.Globe, onAction: () => openCurrencyBoard() })
       ])}
       searchBarPlaceholder={
@@ -377,6 +457,7 @@ export default function CalculatorCommand(props?: CalculatorProps) {
                 <Action
                   title={t("actionPasteToApp")}
                   icon={Icon.Checkmark}
+                  shortcut={{ modifiers: ["ctrl", "shift"], key: "v" }}
                   onAction={() => handlePaste(queryResult.colorResult!.hex)}
                 />
               </ActionPanel>
@@ -395,6 +476,12 @@ export default function CalculatorCommand(props?: CalculatorProps) {
                   icon={Icon.CopyClipboard}
                   onAction={() => handleCopy(queryResult.colorResult!.rgb, "RGB")}
                 />
+                <Action
+                  title={t("actionPasteToApp")}
+                  icon={Icon.Checkmark}
+                  shortcut={{ modifiers: ["ctrl", "shift"], key: "v" }}
+                  onAction={() => handlePaste(queryResult.colorResult!.rgb)}
+                />
               </ActionPanel>
             }
           />
@@ -411,6 +498,12 @@ export default function CalculatorCommand(props?: CalculatorProps) {
                   icon={Icon.CopyClipboard}
                   onAction={() => handleCopy(queryResult.colorResult!.hsl, "HSL")}
                 />
+                <Action
+                  title={t("actionPasteToApp")}
+                  icon={Icon.Checkmark}
+                  shortcut={{ modifiers: ["ctrl", "shift"], key: "v" }}
+                  onAction={() => handlePaste(queryResult.colorResult!.hsl)}
+                />
               </ActionPanel>
             }
           />
@@ -426,6 +519,12 @@ export default function CalculatorCommand(props?: CalculatorProps) {
                   title={t("actionCopyCmyk")}
                   icon={Icon.CopyClipboard}
                   onAction={() => handleCopy(queryResult.colorResult!.cmyk, "CMYK")}
+                />
+                <Action
+                  title={t("actionPasteToApp")}
+                  icon={Icon.Checkmark}
+                  shortcut={{ modifiers: ["ctrl", "shift"], key: "v" }}
+                  onAction={() => handlePaste(queryResult.colorResult!.cmyk)}
                 />
               </ActionPanel>
             }
@@ -475,7 +574,7 @@ export default function CalculatorCommand(props?: CalculatorProps) {
                   ? `${queryResult.expression} (${queryResult.details})`
                   : queryResult.expression
               }
-              icon={queryResult.type === "currency" ? Icon.Globe : Icon.Terminal}
+              icon={queryResult.type === "currency" ? Icon.Globe : queryResult.type === "date" ? Icon.Clock : Icon.Checkmark}
               accessories={[{ text: t("accessoryEnterCopy") }]}
               actions={
                 <ActionPanel title={t("panelCalcActions")}>
@@ -535,6 +634,28 @@ export default function CalculatorCommand(props?: CalculatorProps) {
                       }
                     />
                   )}
+                  {queryResult.unitSource !== undefined && (
+                    <Action
+                      title={t("actionViewAllUnits")}
+                      icon={Icon.ArrowRight}
+                      shortcut={{ modifiers: ["ctrl"], key: "r" }}
+                      onAction={() =>
+                        openUnitBoard({
+                          categoryId: queryResult.unitSource!.categoryId,
+                          unitId: queryResult.unitSource!.unitId,
+                          initialValue: String(queryResult.unitSource!.value)
+                        })
+                      }
+                    />
+                  )}
+                  {rmbCandidate !== undefined && (
+                    <Action
+                      title={t("actionToRmb")}
+                      icon={Icon.Text}
+                      shortcut={{ modifiers: ["ctrl"], key: "u" }}
+                      onAction={() => openRmb(rmbCandidate)}
+                    />
+                  )}
                 </ActionPanel>
               }
             />
@@ -545,92 +666,40 @@ export default function CalculatorCommand(props?: CalculatorProps) {
       {/* 3. 已置顶算式 */}
       {pinnedItems.length > 0 && (
         <List.Section title={t("sectionPinned")}>
-          {pinnedItems.map((item) => (
-            <List.Item
-              key={item.id}
-              id={item.id}
-              title={`= ${item.answer}`}
-              subtitle={item.expression}
-              icon={Icon.Pin}
-              accessories={[{ text: t("accessoryPinned") }]}
-              actions={
-                <ActionPanel title={t("panelPinnedActions")}>
-                  <Action
-                    title={t("actionCopyShort")}
-                    icon={Icon.CopyClipboard}
-                    onAction={() => handleCopy(item.answer, t("labelPinnedResult"), false)}
-                  />
-                  <Action
-                    title={t("actionPasteShort")}
-                    icon={Icon.Checkmark}
-                    onAction={() => handlePaste(item.answer, false)}
-                  />
-                  <Action
-                    title={t("actionUnpin")}
-                    icon={Icon.Pin}
-                    onAction={() => handleTogglePin(item.id)}
-                  />
-                  <Action
-                    title={t("actionFillSearch")}
-                    icon={Icon.Pencil}
-                    onAction={() => fillSearch(item.expression, item.id)}
-                  />
-                  <Action
-                    title={t("actionDeleteItem")}
-                    icon={Icon.Trash}
-                    onAction={() => handleDeleteHistory(item.id)}
-                  />
-                </ActionPanel>
-              }
-            />
-          ))}
+          {pinnedItems.map((item) => renderHistoryItem(item, true))}
         </List.Section>
       )}
 
       {/* 4. 最近计算历史 */}
       {recentItems.length > 0 && (
         <List.Section title={t("sectionRecent")}>
-          {recentItems.slice(0, 15).map((item) => (
+          {recentItems.slice(0, 15).map((item) => renderHistoryItem(item, false))}
+        </List.Section>
+      )}
+
+      {/* 5. 快速计算、换算与语法示例（用户输入有效算式产出结果时自动收起减少视觉干扰） */}
+      {!hasActiveResult && (
+        <List.Section title={unitOnly ? t("sectionExamplesUnit") : t("sectionExamplesAll")}>
+          {examples.map(({ idx, ...eg }) => (
             <List.Item
-              key={item.id}
-              id={item.id}
-              title={`= ${item.answer}`}
-              subtitle={item.expression}
-              icon={Icon.Clock}
-              accessories={[{ text: t(HISTORY_TYPE_KEYS[item.type] ?? "historyTypeMath") }]}
+              key={idx}
+              id={`eg-${idx}`}
+              title={eg.expr}
+              subtitle={t(eg.descKey)}
+              icon={exampleIconForCategory(eg.categoryKey)}
+              // 单位换算入口里每一行都是“换算”，标签不提供区分信息，只在混合示例里显示分类
+              accessories={unitOnly ? [] : [{ text: t(eg.categoryKey) }]}
               actions={
-                <ActionPanel title={t("panelHistoryActions")}>
+                <ActionPanel title={t("panelExamples")}>
                   <Action
-                    title={t("actionCopyShort")}
-                    icon={Icon.CopyClipboard}
-                    onAction={() => handleCopy(item.answer, t("labelHistoryResult"), false)}
-                  />
-                  <Action
-                    title={t("actionPasteShort")}
-                    icon={Icon.Checkmark}
-                    onAction={() => handlePaste(item.answer, false)}
-                  />
-                  <Action
-                    title={t("actionPinExpr")}
-                    icon={Icon.Pin}
-                    shortcut={{ modifiers: ["ctrl"], key: "p" }}
-                    onAction={() => handleTogglePin(item.id)}
-                  />
-                  <Action
-                    title={t("actionFillSearch")}
+                    title={t("actionFillAndCalc")}
                     icon={Icon.Pencil}
-                    onAction={() => fillSearch(item.expression, item.id)}
+                    onAction={() => fillSearch(eg.expr, `eg-${idx}`)}
                   />
                   <Action
-                    title={t("actionDeleteItem")}
-                    icon={Icon.Trash}
-                    shortcut={{ modifiers: ["ctrl"], key: "x" }}
-                    onAction={() => handleDeleteHistory(item.id)}
-                  />
-                  <Action
-                    title={t("actionClearAllHistory")}
-                    icon={Icon.Trash}
-                    onAction={handleClearHistory}
+                    title={t("actionCopyExpr")}
+                    icon={Icon.CopyClipboard}
+                    onAction={() => handleCopy(eg.expr, t("labelExpr"), false)}
                   />
                 </ActionPanel>
               }
@@ -639,34 +708,35 @@ export default function CalculatorCommand(props?: CalculatorProps) {
         </List.Section>
       )}
 
-      {/* 5. 快速计算、换算与语法示例 */}
-      <List.Section title={unitOnly ? t("sectionExamplesUnit") : t("sectionExamplesAll")}>
-        {examples.map(({ idx, ...eg }) => (
-          <List.Item
-            key={idx}
-            id={`eg-${idx}`}
-            title={eg.expr}
-            subtitle={t(eg.descKey)}
-            icon={Icon.Terminal}
-            // 单位换算入口里每一行都是“换算”，标签不提供区分信息，只在混合示例里显示分类
-            accessories={unitOnly ? [] : [{ text: t(eg.categoryKey) }]}
-            actions={
-              <ActionPanel title={t("panelExamples")}>
-                <Action
-                  title={t("actionFillAndCalc")}
-                  icon={Icon.Pencil}
-                  onAction={() => fillSearch(eg.expr, `eg-${idx}`)}
-                />
-                <Action
-                  title={t("actionCopyExpr")}
-                  icon={Icon.CopyClipboard}
-                  onAction={() => handleCopy(eg.expr, t("labelExpr"), false)}
-                />
-              </ActionPanel>
-            }
-          />
-        ))}
-      </List.Section>
+      {/* 6. 单位换算入口：按分类打开全部单位对照看板 */}
+      {unitOnly && !hasActiveResult && (
+        <List.Section title={t("sectionUnitCategories")}>
+          {UNIT_CATEGORIES.map((category) => {
+            const name = getUnitCategoryName(category.id);
+            return (
+              <List.Item
+                key={category.id}
+                id={`unit-cat-${category.id}`}
+                title={name}
+                subtitle={t("unitCategoryItemSubtitle", {
+                  count: category.units.length,
+                  examples: category.units.slice(0, 4).map((unit) => getUnitName(unit, locale)).join(" / ")
+                })}
+                icon={Icon.ArrowRight}
+                actions={
+                  <ActionPanel title={name}>
+                    <Action
+                      title={t("actionOpenCategoryBoard", { category: name })}
+                      icon={Icon.ArrowRight}
+                      onAction={() => openUnitBoard({ categoryId: category.id })}
+                    />
+                  </ActionPanel>
+                }
+              />
+            );
+          })}
+        </List.Section>
+      )}
     </List>
   );
 }

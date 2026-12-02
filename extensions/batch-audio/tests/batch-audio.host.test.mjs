@@ -1,144 +1,160 @@
-// 本插件现行代码的宿主集成测试
+// 批量音频转换薄原语逻辑测试：覆盖能力探测、按需拉取、媒体探测、转码、取消与旧宿主特性降级门禁
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { setRuntimeLocale } from '@ztools/declarative-ui'
+import * as batchAudio from '../dist/logic.js'
 
 setRuntimeLocale('zh-CN')
-const batchAudio = await import('../dist/index.js')
 
-async function withRealElectronWindow(handlers, fn) {
-  const prevWindow = globalThis.window
+const __dirname = path.dirname(fileURLToPath(import.meta.url))
+
+function createHostStub(handlers = {}) {
   const calls = []
-  const transportMethods = {}
-
-  for (const [channel, impl] of Object.entries(handlers)) {
-    transportMethods[channel] = async envelope => {
-      const actualParams =
-        envelope && typeof envelope === 'object' && 'params' in envelope && 'messageId' in envelope
-          ? envelope.params
-          : envelope
-      calls.push({ channel, payload: actualParams })
-      return impl(actualParams)
+  const dispatch = async (method, params) => {
+    calls.push({ method, params })
+    if (typeof handlers[method] === 'function') {
+      return await handlers[method](params)
     }
-  }
-
-  globalThis.window = {
-    __ztoolsElectron: {
-      transport: {
-        methods: transportMethods
-      }
+    if (method in handlers) {
+      return handlers[method]
     }
+    throw new Error(`CHANNEL_NOT_IMPLEMENTED: ${method}`)
   }
-
-  try {
-    return await fn(calls)
-  } finally {
-    if (prevWindow === undefined) {
-      delete globalThis.window
-    } else {
-      globalThis.window = prevWindow
-    }
+  const stub = { calls, transport: { call: dispatch } }
+  for (const key of Object.keys(handlers)) {
+    stub[key] = (params) => dispatch(key, params)
   }
+  return stub
 }
 
-test('batch-audio 对接 dllplugin_call，真实宿主拒绝 simulated:true 与超限合并预检', async () => {
-  await withRealElectronWindow(
-    {
-      dllplugin_call: ({ plugin, func, params }) => {
-        return { executed: true, plugin, func, files: params.files }
-      }
-    },
-    async calls => {
-      assert.deepEqual(
-        [...batchAudio.AUDIO_IMPORT_EXTENSIONS],
-        ['.mp3', '.flac', '.wav', '.aac', '.m4a', '.ogg', '.wma', '.opus', '.aiff']
-      )
-      assert.equal(batchAudio.AUDIO_IMPORT_RULES.forbiddenPath?.test('C:\\Windows\\System32\\a.mp3'), true)
+const callsOf = (host, method) => host.calls.filter((c) => c.method === method)
 
-      const aRes = await batchAudio.invokeNativeCapability('BatchLoudnorm', {
-        targetI: -16,
-        inputPath: 'D:\\Media\\song.flac'
-      })
-      assert.equal(aRes.ok, true)
-      assert.equal(aRes.fromFallback, false)
-      assert.equal(aRes.data.plugin, 'BatchAudioPlugin')
-      assert.equal(calls.length, 1)
-    }
-  )
+test('batch-audio: plugin.json 符合薄原语规范且零 DLL 声明', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'plugin.json'), 'utf8'))
+  assert.deepEqual(manifest.requiredCapabilities, ['media.probe', 'media.transcode'])
+  assert.ok(manifest.permissions.includes('media.read'))
+  assert.ok(manifest.permissions.includes('media.process'))
+  assert.equal(manifest.minAppVersion, '1.3.0.0')
+  assert.deepEqual(manifest.nativeComponents, [])
+  assert.deepEqual(manifest.targets.map((item) => item.id), ['windows-electron-any'])
+})
 
-  await withRealElectronWindow(
-    {
-      dllplugin_call: () => {
-        throw new Error('FFMPEG_BINARY_MISSING')
-      }
-    },
-    async () => {
-      const aFail = await batchAudio.invokeNativeCapability('BatchLoudnorm', {
-        targetI: -16,
-        inputPath: 'D:\\Media\\song.flac'
-      })
-      assert.equal(aFail.ok, false)
-      assert.equal(aFail.data?.simulated, undefined)
-    }
+test('batch-audio: 探测到 needs_provisioning 后通过 tool_runtime_ensure 拉取音频引擎', async () => {
+  const host = createHostStub({
+    tool_runtime_capabilities: () => ({
+      contractVersion: 1,
+      platform: 'windows',
+      domains: ['media'],
+      capabilities: [
+        { primitiveId: 'media.probe', domain: 'media', summary: '', ipcMethods: [], requiredPermissions: ['media.read'], status: 'needs_provisioning', optionalExtensions: [] },
+        { primitiveId: 'media.transcode', domain: 'media', summary: '', ipcMethods: [], requiredPermissions: ['media.process'], status: 'needs_provisioning', optionalExtensions: ['audio-filters', 'speed'] }
+      ]
+    }),
+    tool_runtime_ensure: ({ primitiveId }) => ({ primitiveId, status: 'ready', provisioned: true })
+  })
+
+  const cap = await batchAudio.probeAudioCapabilities(host)
+  assert.equal(cap.overallStatus, 'needs_provisioning')
+  assert.equal(cap.extensions.audioFilters, true)
+  assert.equal(cap.extensions.speed, true)
+
+  const ensured = await batchAudio.ensureAudioEngine(host)
+  assert.equal(ensured.ok, true)
+  assert.equal(ensured.provisioned, true)
+  assert.deepEqual(
+    callsOf(host, 'tool_runtime_ensure').map((c) => c.params.primitiveId),
+    ['media.probe', 'media.transcode']
   )
 })
 
-test('batch-audio 合并模式预检：单次最多 100 个文件、总计 2 GiB；未知大小计入数量不计入总量，超限不调用宿主', async () => {
-  const GIB = 1024 * 1024 * 1024
-  let dllCalled = 0
-  const host = {
-    dllplugin_call: async () => {
-      dllCalled++
-      return { ok: true, results: [{ outputPath: 'D:\\Audio\\merged.mp3', sizeBytes: 1024 }] }
-    }
-  }
+test('batch-audio: 单文件探测 tool_media_probe、完整扩展转码 tool_media_transcode_run 与取消 tool_task_cancel', async () => {
+  const host = createHostStub({
+    filesystem_file_exists: () => false,
+    tool_media_probe: ({ inputs }) => ({
+      items: inputs.map((slot) => ({
+        displayName: 'song.wav',
+        container: 'wav',
+        durationSec: 185.5,
+        sizeBytes: 12_345_678,
+        bitrateBps: 1_411_200,
+        streams: [{ index: 0, kind: 'audio', codec: 'pcm_s16le', sampleRateHz: 44100, channels: 2 }]
+      }))
+    }),
+    tool_media_transcode_run: (params) => ({
+      taskId: params.taskId,
+      outputBytes: 4_567_890,
+      durationMs: 2100,
+      container: params.container
+    }),
+    tool_task_cancel: ({ taskId }) => ({ taskId, cancelled: true })
+  })
 
-  const makeList = (count, sizeBytes) =>
-    Array.from({ length: count }, (_, i) => ({
-      id: `f-${i}`,
-      name: `track_${i}.mp3`,
-      path: `D:\\Audio\\track_${i}.mp3`,
-      parentDir: 'D:\\Audio',
-      extension: '.mp3',
-      sizeBytes
-    }))
+  const probed = await batchAudio.probeAudioFiles(['D:\\Music\\song.wav'], host)
+  assert.equal(probed.ok, true)
+  assert.equal(probed.items[0].durationSec, 185.5)
+  assert.equal(probed.items[0].sampleRateHz, 44100)
+  assert.equal(probed.items[0].channels, 2)
 
-  // 1. 超过 100 个文件（全部未知大小也应拦下，因为未知大小计入数量）
-  const over100 = await batchAudio.processAudioSelection('BatchMergeAudio', { format: 'mp3' }, makeList(101, null), host)
-  assert.equal(over100.completed, 0)
-  assert.equal(over100.errors[0], '合并最多支持 100 个文件、总大小 2 GiB，请减少勾选')
-  assert.equal(dllCalled, 0)
-
-  // 2. 总大小超过 2 GiB（2 GiB + 1 B）
-  const over2G = await batchAudio.processAudioSelection(
-    'BatchMergeAudio',
-    { format: 'mp3' },
-    [
-      { id: '1', name: 'a.wav', path: 'D:\\Audio\\a.wav', parentDir: 'D:\\Audio', extension: '.wav', sizeBytes: GIB },
-      { id: '2', name: 'b.wav', path: 'D:\\Audio\\b.wav', parentDir: 'D:\\Audio', extension: '.wav', sizeBytes: GIB + 1 }
-    ],
-    host
+  const outcome = await batchAudio.transcodeAudioFile(
+    { path: 'D:\\Music\\song.wav', probe: probed.items[0] },
+    {
+      container: 'mp3',
+      audioBitrateKbps: 320,
+      audioSampleRateHz: 48000,
+      audioChannels: 2,
+      audioGainDb: 3,
+      fadeSec: 2,
+      speedFactor: 1.25
+    },
+    { audioFilters: true, speed: true },
+    new Set(),
+    { taskId: 'aud_task_1', hostOverride: host }
   )
-  assert.equal(over2G.completed, 0)
-  assert.equal(over2G.errors[0], '合并最多支持 100 个文件、总大小 2 GiB，请减少勾选')
-  assert.equal(dllCalled, 0)
+  assert.equal(outcome.status, 'done')
+  assert.equal(outcome.outputBytes, 4_567_890)
+  const sent = callsOf(host, 'tool_media_transcode_run')[0].params
+  assert.equal(sent.audioGainDb, 3)
+  assert.deepEqual(sent.audioFade, { fadeInSec: 2, fadeOutSec: 2, totalDurationSec: 185.5 })
+  assert.equal(sent.speedFactor, 1.25)
 
-  // 3. 恰好 2 GiB + 1 个未知大小（总数 3 <= 100，已知总量 2 GiB <= 2 GiB）：允许调用宿主
-  const exact2GPlusUnknown = await batchAudio.processAudioSelection(
-    'BatchMergeAudio',
-    { format: 'mp3' },
-    [
-      { id: '1', name: 'a.wav', path: 'D:\\Audio\\a.wav', parentDir: 'D:\\Audio', extension: '.wav', sizeBytes: GIB },
-      { id: '2', name: 'b.wav', path: 'D:\\Audio\\b.wav', parentDir: 'D:\\Audio', extension: '.wav', sizeBytes: GIB },
-      { id: '3', name: 'c.wav', path: 'D:\\Audio\\c.wav', parentDir: 'D:\\Audio', extension: '.wav', sizeBytes: null }
-    ],
-    host
+  const cancelled = await batchAudio.cancelAudioTask('aud_task_1', host)
+  assert.equal(cancelled.ok, true)
+  assert.equal(cancelled.cancelled, true)
+  assert.equal(callsOf(host, 'tool_task_cancel')[0].params.taskId, 'aud_task_1')
+})
+
+test('batch-audio 决策 7 降级: 旧宿主未上报 audio-filters 与 speed 时绝不发送任何新字段', async () => {
+  const host = createHostStub({
+    filesystem_file_exists: () => false,
+    tool_media_transcode_run: (params) => ({
+      taskId: params.taskId,
+      outputBytes: 1_234_567,
+      durationMs: 900,
+      container: params.container
+    })
+  })
+
+  const outcome = await batchAudio.transcodeAudioFile(
+    { path: 'D:\\Music\\legacy.wav' },
+    {
+      container: 'flac',
+      audioSampleRateHz: 44100,
+      audioGainDb: 6,
+      fadeSec: 3,
+      speedFactor: 1.5
+    },
+    { audioFilters: false, speed: false },
+    new Set(),
+    { taskId: 'aud_legacy_1', hostOverride: host }
   )
-  assert.equal(exact2GPlusUnknown.completed, 3)
-  assert.equal(dllCalled, 1)
-
-  // 4. 恰好 100 个文件：允许调用宿主
-  const exact100 = await batchAudio.processAudioSelection('BatchMergeAudio', { format: 'mp3' }, makeList(100, 1024), host)
-  assert.equal(exact100.completed, 100)
-  assert.equal(dllCalled, 2)
+  assert.equal(outcome.status, 'done')
+  const sent = callsOf(host, 'tool_media_transcode_run')[0].params
+  assert.equal(Object.hasOwn(sent, 'audioGainDb'), false, '旧宿主绝不能收到 audioGainDb')
+  assert.equal(Object.hasOwn(sent, 'audioFade'), false, '旧宿主绝不能收到 audioFade')
+  assert.equal(Object.hasOwn(sent, 'speedFactor'), false, '旧宿主绝不能收到 speedFactor')
+  assert.equal(sent.container, 'flac')
+  assert.equal(sent.audioCodec, 'flac')
 })

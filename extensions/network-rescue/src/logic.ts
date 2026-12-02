@@ -3,7 +3,7 @@
  * 针对 Windows / macOS 常见断网故障提供 8 大真实诊断与一键修复能力
  */
 
-import { callHostTransport, invokePluginService, isRealElectronHost, invokeDllPluginCapability } from './native-ipc.js'
+import { invokePluginService, isRealElectronHost, invokeDllPluginCapability } from './native-ipc.js'
 import { t } from './i18n.js'
 import { resolveErrorMessage } from './error-i18n.js'
 
@@ -222,10 +222,10 @@ export async function runNetworkDiagnostics(hostOverride?: unknown): Promise<Net
     ok: false, error, items, unknownCount: items.length, warningCount: 0, latencyMs: null, proxyInterceptDetected: false
   })
   if (!hostOverride && !isRealElectronHost()) return failure(t('errNeedClientDiag'))
+  // 仅调用真实存在的 NetworkRescuePlugin.diagnose，失败时如实透传错误
   const pluginRes = await invokePluginService<RemoteDiagnosticPayload>(DLL_PLUGIN_NAME, 'diagnose', {}, hostOverride)
-  const fallback = pluginRes.ok ? undefined : await callHostTransport<RemoteDiagnosticPayload>('network_run_diagnostics', {}, hostOverride)
-  const data = pluginRes.ok ? pluginRes.data : fallback?.ok ? fallback.data : undefined
-  if (!data) return failure(resolveErrorMessage(pluginRes.error ? pluginRes : fallback, t('errNoDiagResult')))
+  const data = pluginRes.ok ? pluginRes.data : undefined
+  if (!data) return failure(resolveErrorMessage(pluginRes, t('errNoDiagResult')))
   const remote = Array.isArray(data.items) ? data.items : Array.isArray(data.checks) ? data.checks : undefined
   if (!remote) return failure(t('errInvalidDiagFormat'))
   let matched = 0
