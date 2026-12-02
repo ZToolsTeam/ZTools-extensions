@@ -160,7 +160,10 @@ test('未安装 Docker（含旧宿主 NATIVE_HOST_ERROR 英文原文与新宿主
   const vLegacy = await open()
   const rowLegacy = vLegacy.items()[0]
   assert.equal(rowLegacy.props.title, '当前设备未安装 Docker')
-  assert.match(rowLegacy.props.subtitle, /Docker Desktop/)
+  assert.match(
+    rowLegacy.props.subtitle,
+    detectDockerPlatform() === 'other' ? /安装并启动本机 Docker 环境/ : /Docker Desktop/
+  )
   assert.doesNotMatch(vLegacy.text(), /原生宿主执行失败/)
   assert.equal(host.lastToast().title, '未安装 Docker')
   assert.notEqual(host.lastToast().title, 'Docker 操作未完成')
