@@ -28,7 +28,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { scanPluginSecurity } from './scan-plugin-security.mjs'
 import { checkSinglePluginI18n } from './check-i18n-public.mjs'
-import { describePlatforms, getManifestPlatforms } from '../packages/ztools-plugins-spec/src/validator.js'
+import { describePlatforms, getManifestPlatforms, isNativePluginManifest } from '../packages/ztools-plugins-spec/src/validator.js'
 
 const SHARED_DIR = 'shared'
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', SHARED_DIR, 'scripts', 'packages'])
@@ -180,7 +180,25 @@ export async function verifyChangedPlugins({ root = process.cwd(), base = null, 
   }
 
   for (const dir of deleted) {
-    errorOf(dir).errors.push('不能直接删除插件目录：已安装的用户收不到下架通知。请保留目录，在 plugin.json 写 "revoked": true 和 "revokedReason"')
+    // 若被删除目录在基线分支中本身属于声明了 nativeComponents / dllloader 的原生插件，
+    // 说明是清理历史误入公开仓的原生残留（由独立原生签名通道发布），允许删除并给出说明；
+    // 其余纯声明式插件严禁直接删除，须通过 revoked: true 保留下架通知。
+    let wasNativeInBase = false
+    if (base) {
+      const prevRaw = gitShow(root, base, `${dir}/plugin.json`)
+      if (prevRaw) {
+        try {
+          wasNativeInBase = isNativePluginManifest(JSON.parse(prevRaw))
+        } catch {
+          wasNativeInBase = false
+        }
+      }
+    }
+    if (wasNativeInBase) {
+      errorOf(dir).notes.push('已清理误入公开仓的原生插件目录（由原生签名通道独立发布）')
+    } else {
+      errorOf(dir).errors.push('不能直接删除插件目录：已安装的用户收不到下架通知。请保留目录，在 plugin.json 写 "revoked": true 和 "revokedReason"')
+    }
   }
 
   const buildScript = findBuildScript(root, pluginsRel)
@@ -217,6 +235,15 @@ export async function verifyChangedPlugins({ root = process.cwd(), base = null, 
     if (manifest.revoked === true) {
       r.notes.push('已下架')
       continue
+    }
+
+    // 公开插件仓库（extensions/）严禁合入声明原生组件的活跃插件：公开仓不含原生二进制与签名私钥，发包必为空壳
+    if (isNativePluginManifest(manifest)) {
+      if (pluginsRel === 'extensions') {
+        r.errors.push('公开插件仓库不支持声明 nativeComponents 或 dllloader 的原生插件，请勿提交到公开仓库（官方原生插件走独立签名发布通道）')
+      } else {
+        r.notes.push('原生插件（须由原生签名通道独立发布）')
+      }
     }
 
     // 先从源码编译：清单校验要求入口文件存在

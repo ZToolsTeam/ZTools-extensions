@@ -25,6 +25,7 @@ import { scanPluginSecurity } from './scan-plugin-security.mjs'
 import {
   getManifestPlatforms,
   validateStoreCatalog,
+  isNativePluginManifest,
   OFFICIAL_PLUGIN_IDS,
   inspectScreenshotFile,
   SCREENSHOT_PATH_REGEX,
@@ -586,6 +587,7 @@ export async function buildPluginsRelease(options = {}) {
         try {
           const manifest = JSON.parse(fs.readFileSync(path.join(entry.dir, 'plugin.json'), 'utf8'))
           if (manifest.revoked === true || manifest.draft === true) continue
+          if (isNativePluginManifest(manifest)) continue
         } catch {
           continue
         }
@@ -616,6 +618,7 @@ export async function buildPluginsRelease(options = {}) {
   const publishedPackages = []
   const catalogList = []
   const draftIds = []
+  const nativeSkippedIds = []
   let rejectedCount = 0
 
   for (const entry of pluginEntries) {
@@ -673,6 +676,15 @@ export async function buildPluginsRelease(options = {}) {
       const reason = typeof manifest.draftReason === 'string' && manifest.draftReason.trim() ? manifest.draftReason.trim() : '未说明'
       console.warn(`📝 [${pluginId}] 是草稿，本次不发布: ${reason}`)
       draftIds.push(manifest.id || pluginId)
+      continue
+    }
+
+    // 原生组件隔离：声明了 nativeComponents 或 dllloader 的插件必须由独立原生签名通道打包二进制与信任签名并写入原生目录，
+    // 公开纯声明式构建通道自动跳过，严防把不含原生二进制和签名的空壳包推上公开 catalog.json。
+    if (isNativePluginManifest(manifest)) {
+      const nativeCount = Array.isArray(manifest.nativeComponents) ? manifest.nativeComponents.length : 0
+      console.warn(`[原生组件跳过] [${pluginId}] 声明了原生能力（nativeComponents=${nativeCount}${manifest.dllloader ? `, dllloader=${manifest.dllloader}` : ''}），公开声明式通道自动跳过（须由原生签名通道独立发布）`)
+      nativeSkippedIds.push(manifest.id || pluginId)
       continue
     }
 
@@ -812,7 +824,7 @@ export async function buildPluginsRelease(options = {}) {
       targets: manifest.targets,
       // 便于客户端与市场直接展示：'windows' / 'macos' 的子集
       platforms: getManifestPlatforms(manifest),
-      nativeComponents: Array.isArray(manifest.nativeComponents) ? manifest.nativeComponents : [],
+      nativeComponents: [],
       // 新客户端应直接依据 is_official 布尔值按当前语言本地化渲染官方徽章；
       // official_badge 仅保留用于向后兼容老客户端，不应被新客户端作为文案真源依赖
       is_official: isOfficial,
@@ -853,8 +865,8 @@ export async function buildPluginsRelease(options = {}) {
     plugins: catalogList
   }
 
-  // 写出前整体校验：插件 ID 重复、版本号或下载信息不合法时不生成目录
-  const catalogCheck = validateStoreCatalog(pluginsIndex)
+  // 写出前整体校验：插件 ID 重复、版本号或下载信息不合法、或混入原生插件时不生成公开目录
+  const catalogCheck = validateStoreCatalog(pluginsIndex, { channel: 'public' })
   if (!catalogCheck.valid) {
     throw new Error(`插件目录校验失败，已停止生成:\n  - ${catalogCheck.errors.join('\n  - ')}`)
   }
@@ -867,7 +879,7 @@ export async function buildPluginsRelease(options = {}) {
 
   console.log(`\n============================================================`)
   console.log(`📄 静态全网索引 plugins.json & catalog.json 已生成: ${indexPath}`)
-  console.log(`📊 统计: 共发现 ${pluginEntries.length} 个插件，成功打包 ${catalogList.length} 个，拦截拒绝 ${rejectedCount} 个，草稿未发布 ${draftIds.length} 个`)
+  console.log(`📊 统计: 共发现 ${pluginEntries.length} 个插件，成功打包 ${catalogList.length} 个，拦截拒绝 ${rejectedCount} 个，草稿未发布 ${draftIds.length} 个，原生通道跳过 ${nativeSkippedIds.length} 个`)
   console.log(`============================================================\n`)
 
   return {
@@ -876,6 +888,7 @@ export async function buildPluginsRelease(options = {}) {
     passedCount: catalogList.length,
     rejectedCount,
     draftIds,
+    nativeSkippedIds,
     pluginsIndex,
     publishedPackages
   }

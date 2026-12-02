@@ -16,9 +16,11 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import crypto from 'node:crypto'
+import zlib from 'node:zlib'
 import https from 'node:https'
 import http from 'node:http'
 import { fileURLToPath } from 'node:url'
+import { isNativePluginManifest } from '../packages/ztools-plugins-spec/src/validator.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const rootDir = path.resolve(__dirname, '..')
@@ -634,6 +636,173 @@ function isIndexFile(relPath) {
 }
 
 /**
+ * 零依赖解析 ZIP 中央目录，用于部署前快速抽检安装包内容（不落盘解压）。
+ * 非合法 ZIP 返回 { valid: false, entries: Map }。
+ */
+export function inspectZipEntries(zipBuffer) {
+  const entries = new Map()
+  if (!Buffer.isBuffer(zipBuffer) || zipBuffer.length < 22) {
+    return { valid: false, entries }
+  }
+  let eocdOffset = -1
+  const minOffset = Math.max(0, zipBuffer.length - 65557)
+  for (let i = zipBuffer.length - 22; i >= minOffset; i--) {
+    if (zipBuffer.readUInt32LE(i) === 0x06054b50) {
+      eocdOffset = i
+      break
+    }
+  }
+  if (eocdOffset === -1) {
+    return { valid: false, entries }
+  }
+  const totalEntries = zipBuffer.readUInt16LE(eocdOffset + 10)
+  let cdOffset = zipBuffer.readUInt32LE(eocdOffset + 16)
+  for (let i = 0; i < totalEntries; i++) {
+    if (cdOffset + 46 > zipBuffer.length || zipBuffer.readUInt32LE(cdOffset) !== 0x02014b50) {
+      return { valid: false, entries }
+    }
+    const compressionMethod = zipBuffer.readUInt16LE(cdOffset + 10)
+    const compressedSize = zipBuffer.readUInt32LE(cdOffset + 20)
+    const nameLen = zipBuffer.readUInt16LE(cdOffset + 28)
+    const extraLen = zipBuffer.readUInt16LE(cdOffset + 30)
+    const commentLen = zipBuffer.readUInt16LE(cdOffset + 32)
+    const localHeaderOffset = zipBuffer.readUInt32LE(cdOffset + 42)
+    if (cdOffset + 46 + nameLen > zipBuffer.length) {
+      return { valid: false, entries }
+    }
+    const name = zipBuffer.subarray(cdOffset + 46, cdOffset + 46 + nameLen).toString('utf8').replaceAll('\\', '/')
+    entries.set(name, { name, compressionMethod, compressedSize, localHeaderOffset })
+    cdOffset += 46 + nameLen + extraLen + commentLen
+  }
+  return { valid: true, entries }
+}
+
+function readZipEntryUtf8(zipBuffer, meta) {
+  if (!meta || meta.localHeaderOffset + 30 > zipBuffer.length) return null
+  if (zipBuffer.readUInt32LE(meta.localHeaderOffset) !== 0x04034b50) return null
+  const localNameLen = zipBuffer.readUInt16LE(meta.localHeaderOffset + 26)
+  const localExtraLen = zipBuffer.readUInt16LE(meta.localHeaderOffset + 28)
+  const dataStart = meta.localHeaderOffset + 30 + localNameLen + localExtraLen
+  if (dataStart + meta.compressedSize > zipBuffer.length) return null
+  const slice = zipBuffer.subarray(dataStart, dataStart + meta.compressedSize)
+  if (meta.compressionMethod === 0) return slice.toString('utf8')
+  if (meta.compressionMethod === 8) return zlib.inflateRawSync(slice).toString('utf8')
+  return null
+}
+
+/**
+ * 部署前终极通道防混与防空壳预检（零上传拦截，演练与正式模式均强制执行）：
+ * 1. 公开目录（catalog.json / plugins.json）：严禁混入声明原生组件的活跃插件或含原生声明/签名/DLL 的安装包；
+ * 2. 原生目录（native-catalog.json）：活跃插件必须声明原生组件，且对应本地待上传 ZIP 必须包含
+ *    native-trust.json、native-trust.sig 以及清单声明的全部主 DLL 与 payload 二进制，彻底封死空壳包上传。
+ */
+export function validateDeployCatalogChannel({ catalog, catalogFile, packages = [], cdnBaseUrl, prefix = '' }) {
+  const isNativeCatalog = catalogFile === 'native-catalog.json'
+  const isPublicCatalog = catalogFile === 'catalog.json' || catalogFile === 'plugins.json'
+  if (!isNativeCatalog && !isPublicCatalog) return
+
+  const cleanPrefix = normalizePrefix(prefix)
+  const localZipByUrl = new Map()
+  for (const file of packages) {
+    if (!file.relPath.toLowerCase().endsWith('.zip')) continue
+    const objectKey = cleanPrefix ? `${cleanPrefix}/${file.relPath}` : file.relPath
+    localZipByUrl.set(`${cdnBaseUrl}/${objectKey}`, file)
+  }
+
+  const readFileBuffer = (file) => (Buffer.isBuffer(file.buffer) ? file.buffer : fs.readFileSync(file.fullPath))
+  const entries = catalog ? catalogEntries(catalog) : []
+
+  if (isPublicCatalog) {
+    const violations = []
+    for (const item of entries) {
+      if (!item || typeof item !== 'object' || item.revoked === true) continue
+      if (isNativePluginManifest(item)) {
+        violations.push(`目录条目 ${item.id || item.pluginId || '<unknown>'} 声明了原生组件（nativeComponents / dllloader）`)
+      }
+    }
+    for (const file of packages) {
+      if (!file.relPath.toLowerCase().endsWith('.zip')) continue
+      const buf = readFileBuffer(file)
+      const inspected = inspectZipEntries(buf)
+      if (!inspected.valid) continue
+      const names = [...inspected.entries.keys()]
+      if (names.includes('native-trust.json') || names.includes('native-trust.sig')) {
+        violations.push(`安装包 ${file.relPath} 包含原生信任签名文件，不能走公开声明式目录`)
+      }
+      if (inspected.entries.has('plugin.json')) {
+        try {
+          const manifestText = readZipEntryUtf8(buf, inspected.entries.get('plugin.json'))
+          const manifest = manifestText ? JSON.parse(manifestText) : null
+          if (manifest && manifest.revoked !== true && isNativePluginManifest(manifest)) {
+            violations.push(`安装包 ${file.relPath} 内的 plugin.json 声明了原生组件，禁止上传至公开目录 ${catalogFile}`)
+          }
+        } catch (err) {
+          violations.push(`安装包 ${file.relPath} 内的 plugin.json 解析失败: ${err.message}`)
+        }
+      }
+    }
+    if (violations.length > 0) {
+      throw new Error(
+        `公开目录 ${catalogFile} 渠道安全校验失败，已中止且未上传任何文件（原生插件须走原生签名通道发布至 native-catalog.json）：\n  - ${violations.join('\n  - ')}`
+      )
+    }
+    return
+  }
+
+  // 原生目录 native-catalog.json 强制校验：禁止纯声明式插件混入，且待上传 ZIP 必须包含签名与全部声明二进制
+  const violations = []
+  for (const item of entries) {
+    if (!item || typeof item !== 'object' || item.revoked === true) continue
+    const id = item.id || item.pluginId || '<unknown>'
+    if (!isNativePluginManifest(item)) {
+      violations.push(`目录条目 ${id} 未声明 nativeComponents 或 dllloader，禁止将纯声明式插件写入 native-catalog.json`)
+      continue
+    }
+    const downloadUrl = String(item.downloadUrl || '').trim()
+    const zipFile = downloadUrl ? localZipByUrl.get(downloadUrl) : null
+    if (!zipFile) continue
+
+    const buf = readFileBuffer(zipFile)
+    const inspected = inspectZipEntries(buf)
+    if (!inspected.valid) {
+      violations.push(`原生安装包 ${zipFile.relPath} 不是有效的 ZIP 压缩包，拒绝上传`)
+      continue
+    }
+    if (!inspected.entries.has('native-trust.json') || !inspected.entries.has('native-trust.sig')) {
+      violations.push(`原生安装包 ${zipFile.relPath} 缺少 native-trust.json 或 native-trust.sig 信任签名文件，拒绝上传空壳包`)
+    }
+    const requiredPaths = new Set()
+    if (typeof item.dllloader === 'string' && item.dllloader.trim()) {
+      requiredPaths.add(item.dllloader.trim().replaceAll('\\', '/'))
+    }
+    if (Array.isArray(item.nativeComponents)) {
+      for (const comp of item.nativeComponents) {
+        if (typeof comp?.entry === 'string' && comp.entry.trim()) {
+          requiredPaths.add(comp.entry.trim().replaceAll('\\', '/'))
+        }
+        if (Array.isArray(comp?.payloadFiles)) {
+          for (const pf of comp.payloadFiles) {
+            if (typeof pf?.entry === 'string' && pf.entry.trim()) {
+              requiredPaths.add(pf.entry.trim().replaceAll('\\', '/'))
+            }
+          }
+        }
+      }
+    }
+    for (const reqPath of requiredPaths) {
+      if (!inspected.entries.has(reqPath)) {
+        violations.push(`原生安装包 ${zipFile.relPath} 缺少声明的原生二进制文件 ${reqPath}，拒绝上传空壳包`)
+      }
+    }
+  }
+  if (violations.length > 0) {
+    throw new Error(
+      `原生目录 ${catalogFile} 防空壳安全校验失败，已中止且未上传任何文件：\n  - ${violations.join('\n  - ')}`
+    )
+  }
+}
+
+/**
  * 核心部署流程
  */
 export async function deployPluginsStorage(options = {}) {
@@ -707,6 +876,15 @@ export async function deployPluginsStorage(options = {}) {
   }
   const nextCatalogFile = indexes.find((f) => f.relPath === catalogFile)
   const nextCatalog = nextCatalogFile ? JSON.parse(fs.readFileSync(nextCatalogFile.fullPath, 'utf8')) : null
+
+  // 渠道防混与防空壳终极预检（演练与正式模式均强制执行，任一不通过零上传）
+  validateDeployCatalogChannel({
+    catalog: nextCatalog,
+    catalogFile,
+    packages,
+    cdnBaseUrl,
+    prefix
+  })
 
   // 防误覆盖保护：上传 native-catalog.json 且线上存在更多插件时，禁止在未显式声明合并或替换的情况下直接整份覆盖
   if (!mergeRemoteCatalog && !replaceCatalog && catalogFile === 'native-catalog.json' && previousCatalog && nextCatalog) {
