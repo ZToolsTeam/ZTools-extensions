@@ -177,10 +177,30 @@ export const NODE_BUILTIN_MODULES = new Set([
  */
 export const SUPPORTED_PLATFORMS = Object.freeze(['windows', 'macos'])
 export const PLATFORM_LABELS = Object.freeze({ windows: 'Windows', macos: 'macOS' })
-const TARGET_KEYS = new Set(['id', 'platform', 'runtime', 'arch', 'abi', 'minSdkContractVersion'])
+const TARGET_KEYS = new Set(['id', 'platform', 'runtime', 'arch', 'abi', 'minSdkContractVersion', 'minAppVersion', 'optionalHostApis'])
 const TARGET_RUNTIMES = new Set(['electron', 'legacy-delphi'])
 const TARGET_ARCHES = new Set(['any', 'ia32', 'x64', 'arm64', 'universal'])
 const TARGET_ID_REGEX = /^[a-z][a-z0-9-]*$/
+const OPTIONAL_HOST_API_REGEX = /^[a-z][a-z0-9_]{1,63}$/
+
+function validateOptionalHostApis(value, label, errors) {
+  if (value === undefined) return
+  if (!Array.isArray(value)) {
+    errors.push(`${label} must be an array`)
+    return
+  }
+  const seen = new Set()
+  for (const [idx, api] of value.entries()) {
+    if (typeof api !== 'string' || !OPTIONAL_HOST_API_REGEX.test(api)) {
+      errors.push(`${label}[${idx}] has invalid host API name: "${String(api)}" (must match ^[a-z][a-z0-9_]{1,63}$)`)
+      continue
+    }
+    if (seen.has(api)) {
+      errors.push(`Duplicate ${label} entry: "${api}"`)
+    }
+    seen.add(api)
+  }
+}
 
 /**
  * 按平台列表生成标准 targets 声明（纯 JS 插件，不绑定原生组件）
@@ -245,6 +265,10 @@ function validateTargets(manifest, errors) {
     if (!TARGET_ARCHES.has(target.arch)) errors.push(`${label}.arch must be one of ${[...TARGET_ARCHES].join(' / ')}`)
     if (target.runtime === 'legacy-delphi' && target.platform !== 'windows') errors.push(`${label} legacy-delphi runtime is only allowed on Windows`)
     if (target.platform === 'macos' && target.arch === 'ia32') errors.push(`${label} macOS does not support ia32 architecture`)
+    if (target.minAppVersion !== undefined && (typeof target.minAppVersion !== 'string' || !APP_VERSION_REGEX.test(target.minAppVersion))) {
+      errors.push(`${label}.minAppVersion has invalid format: "${target.minAppVersion}" (expected client version such as 1.3.0.4)`)
+    }
+    validateOptionalHostApis(target.optionalHostApis, `${label}.optionalHostApis`, errors)
   }
   if (getManifestPlatforms(manifest).length === 0) {
     errors.push('targets must include at least one target with runtime "electron", otherwise no ZTools client can install this plugin')
@@ -353,6 +377,7 @@ export function validatePluginManifest(manifest, options = {}) {
   if (manifest.minAppVersion !== undefined && (typeof manifest.minAppVersion !== 'string' || !APP_VERSION_REGEX.test(manifest.minAppVersion))) {
     errors.push(`Invalid minAppVersion format: "${manifest.minAppVersion}" (expected client version such as 1.1.8.3)`)
   }
+  validateOptionalHostApis(manifest.optionalHostApis, 'optionalHostApis', errors)
   if (manifest.requiredCapabilities !== undefined) {
     if (!Array.isArray(manifest.requiredCapabilities)) {
       errors.push('requiredCapabilities must be an array')
@@ -964,6 +989,15 @@ export function validateCatalogPluginItem(item) {
   }
   if (item.minAppVersion !== undefined && (typeof item.minAppVersion !== 'string' || !APP_VERSION_REGEX.test(item.minAppVersion))) {
     errors.push(`Invalid minAppVersion format: "${item.minAppVersion}"`)
+  }
+  if (Array.isArray(item.targets)) {
+    for (const [idx, target] of item.targets.entries()) {
+      if (!target || typeof target !== 'object' || Array.isArray(target)) continue
+      if (target.minAppVersion !== undefined && (typeof target.minAppVersion !== 'string' || !APP_VERSION_REGEX.test(target.minAppVersion))) {
+        errors.push(`targets[${idx}].minAppVersion has invalid format: "${target.minAppVersion}"`)
+      }
+      validateOptionalHostApis(target.optionalHostApis, `targets[${idx}].optionalHostApis`, errors)
+    }
   }
   if (item.requiredCapabilities !== undefined) {
     if (!Array.isArray(item.requiredCapabilities)) {

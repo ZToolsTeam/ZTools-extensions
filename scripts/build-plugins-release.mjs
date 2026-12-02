@@ -34,7 +34,10 @@ import {
   normalizeCategoryId,
   resolveCategoryLabel
 } from '../packages/ztools-plugins-spec/src/validator.js'
-import { resolvePluginMinAppVersion } from '../packages/ztools-plugins-spec/src/host-requirements.js'
+import {
+  resolvePluginTargetMinAppVersions,
+  formatTargetMinAppVersionsSummary
+} from '../packages/ztools-plugins-spec/src/host-requirements.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const rootDir = path.resolve(__dirname, '..')
@@ -721,7 +724,19 @@ export async function buildPluginsRelease(options = {}) {
       continue
     }
 
-    // 2. 打包为 ZIP 文件
+    // 1.5 分平台计算最低宿主版本，并对声明平台不支持的宿主接口/能力 Fail-Fast 阻断构建
+    const targetMinVersions = resolvePluginTargetMinAppVersions(dir, manifest, {
+      requirements: options.hostRequirements,
+      capabilityVersions: options.capabilityVersions
+    })
+    if (targetMinVersions.unsupported.length > 0) {
+      const detail = targetMinVersions.unsupported
+        .map((item) => `${item.platform} (${item.targetId || item.platform}): ${item.api}`)
+        .join('; ')
+      throw new Error(`插件 ${pluginId} 使用了声明平台暂不支持的宿主接口/能力，构建中止: ${detail}`)
+    }
+
+    // 2. 打包为 ZIP 文件（严禁改写 ZIP 内原始 plugin.json，守住 30 天 immutable 缓存）
     const zipFileName = `${pluginId}-${version}.zip`
     const pluginOutputDir = path.join(outputDir, authorSlug, pluginId)
     fs.mkdirSync(pluginOutputDir, { recursive: true })
@@ -784,10 +799,33 @@ export async function buildPluginsRelease(options = {}) {
     // 作者名谁都能写，按作者名判断会让社区插件拿到官方标记
     const isOfficial = OFFICIAL_PLUGIN_IDS.has(manifest.id)
 
-    const { minAppVersion, apis: requiredHostApis } = resolvePluginMinAppVersion(dir, manifest)
-    if (minAppVersion) {
-      console.log(`ℹ 最低客户端版本 ${minAppVersion}${requiredHostApis.length ? `（用到 ${requiredHostApis.join('、')}）` : ''}`)
+    const minAppVersion = targetMinVersions.minAppVersion
+    const requiredHostApis = targetMinVersions.apis
+    const minAppSummary = formatTargetMinAppVersionsSummary(targetMinVersions)
+    if (minAppSummary !== '-') {
+      console.log(`ℹ 最低客户端版本 ${minAppSummary}${requiredHostApis.length ? `（用到 ${requiredHostApis.join('、')}）` : ''}`)
     }
+
+    // 仅在目录条目的 targets 浅拷贝中回填分平台 minAppVersion，不改动源码/ZIP 内的 plugin.json
+    const targetEntryById = new Map()
+    for (const te of targetMinVersions.targetEntries) {
+      if (te.id) targetEntryById.set(te.id, te)
+    }
+    const catalogTargets = Array.isArray(manifest.targets)
+      ? manifest.targets.map((target) => {
+        if (!target || typeof target !== 'object' || Array.isArray(target)) return target
+        const cloned = { ...target }
+        if (cloned.runtime === 'electron') {
+          const resolvedEntry = (cloned.id ? targetEntryById.get(cloned.id) : null) || targetMinVersions.targets?.[cloned.platform]
+          if (resolvedEntry?.minAppVersion) {
+            cloned.minAppVersion = resolvedEntry.minAppVersion
+          } else {
+            delete cloned.minAppVersion
+          }
+        }
+        return cloned
+      })
+      : manifest.targets
 
     const { category, categoryId } = resolveCatalogCategories(manifest)
     const defaultLocale = typeof manifest.defaultLocale === 'string' && LOCALE_TAG_REGEX.test(manifest.defaultLocale)
@@ -820,8 +858,8 @@ export async function buildPluginsRelease(options = {}) {
         ? { requiredCapabilities: [...manifest.requiredCapabilities] }
         : {}),
       requireAdmin: !!manifest.requireAdmin,
-      // 平台声明由 plugin.json 的 targets 决定（安全扫描已校验必填与格式），不再默认填「双端」
-      targets: manifest.targets,
+      // 平台声明由 plugin.json 的 targets 决定（安全扫描已校验必填与格式），并附加分平台最低客户端版本门槛
+      targets: catalogTargets,
       // 便于客户端与市场直接展示：'windows' / 'macos' 的子集
       platforms: getManifestPlatforms(manifest),
       nativeComponents: [],
