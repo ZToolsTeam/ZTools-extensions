@@ -1004,11 +1004,33 @@ export function validateCatalogPluginItem(item) {
 }
 
 /**
- * 校验全量商店目录清单 (Store Catalog Index, 即 plugins.json)
+ * 判断插件清单或目录条目是否声明了原生组件（nativeComponents 非空或声明了 dllloader）。
+ * 全仓导出隔离、PR 校验、构建分流与部署闸门均以此函数为唯一判定准绳（SSOT）。
+ * @param {object} manifest - 插件清单或目录条目
+ * @returns {boolean}
+ */
+export function isNativePluginManifest(manifest) {
+  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
+    return false
+  }
+  if (Array.isArray(manifest.nativeComponents) && manifest.nativeComponents.length > 0) {
+    return true
+  }
+  if (typeof manifest.dllloader === 'string' && manifest.dllloader.trim().length > 0) {
+    return true
+  }
+  return false
+}
+
+/**
+ * 校验全量商店目录清单 (Store Catalog Index, 即 plugins.json / catalog.json / native-catalog.json)
  * @param {object} catalog - 目录对象
+ * @param {{ channel?: 'public' | 'native' }} [options] - 可选分发通道约束：
+ *   - 'public'（公开纯声明式目录）：禁止非下架条目声明 nativeComponents 或 dllloader
+ *   - 'native'（原生签名目录）：要求非下架条目必须声明 nativeComponents 且存在 dllloader
  * @returns {{ valid: boolean, errors: string[], totalValid: number, revokedCount: number }}
  */
-export function validateStoreCatalog(catalog) {
+export function validateStoreCatalog(catalog, options = {}) {
   const errors = []
   if (!catalog || typeof catalog !== 'object' || Array.isArray(catalog)) {
     return { valid: false, errors: ['Catalog must be a non-null object'], totalValid: 0, revokedCount: 0 }
@@ -1019,14 +1041,29 @@ export function validateStoreCatalog(catalog) {
     return { valid: false, errors, totalValid: 0, revokedCount: 0 }
   }
 
+  const channel = options?.channel === 'public' || options?.channel === 'native' ? options.channel : null
   let totalValid = 0
   let revokedCount = 0
   const seenIds = new Set()
 
   for (const [idx, item] of catalog.plugins.entries()) {
     const itemValidation = validateCatalogPluginItem(item)
-    if (!itemValidation.valid) {
-      errors.push(`plugins[${idx}] validation failed: ${itemValidation.errors.join('; ')}`)
+    const itemErrors = [...itemValidation.errors]
+    if (channel && item && typeof item === 'object' && !Array.isArray(item) && item.revoked !== true) {
+      const isNative = isNativePluginManifest(item)
+      if (channel === 'public' && isNative) {
+        itemErrors.push(`public catalog entry "${item.id || idx}" must not declare nativeComponents or dllloader`)
+      } else if (channel === 'native') {
+        if (!Array.isArray(item.nativeComponents) || item.nativeComponents.length === 0) {
+          itemErrors.push(`native catalog entry "${item.id || idx}" must declare non-empty nativeComponents`)
+        }
+        if (typeof item.dllloader !== 'string' || item.dllloader.trim().length === 0) {
+          itemErrors.push(`native catalog entry "${item.id || idx}" must declare dllloader`)
+        }
+      }
+    }
+    if (itemErrors.length > 0) {
+      errors.push(`plugins[${idx}] validation failed: ${itemErrors.join('; ')}`)
     } else {
       totalValid++
       if (item.revoked) {
