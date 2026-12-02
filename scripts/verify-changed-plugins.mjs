@@ -29,6 +29,10 @@ import { fileURLToPath } from 'node:url'
 import { scanPluginSecurity } from './scan-plugin-security.mjs'
 import { checkSinglePluginI18n } from './check-i18n-public.mjs'
 import { describePlatforms, getManifestPlatforms, isNativePluginManifest } from '../packages/ztools-plugins-spec/src/validator.js'
+import {
+  resolvePluginTargetMinAppVersions,
+  formatTargetMinAppVersionsSummary
+} from '../packages/ztools-plugins-spec/src/host-requirements.js'
 
 const SHARED_DIR = 'shared'
 const SKIP_DIRS = new Set(['node_modules', '.git', 'dist', SHARED_DIR, 'scripts', 'packages'])
@@ -138,7 +142,14 @@ function runStep(cmd, args, cwd) {
 /**
  * 执行检查，返回每个插件的结果；不直接退出进程，便于测试
  */
-export async function verifyChangedPlugins({ root = process.cwd(), base = null, all = false, skipTests = false } = {}) {
+export async function verifyChangedPlugins({
+  root = process.cwd(),
+  base = null,
+  all = false,
+  skipTests = false,
+  hostRequirements = undefined,
+  capabilityVersions = undefined
+} = {}) {
   root = path.resolve(root)
   const pluginsRel = fs.existsSync(path.join(root, 'extensions')) ? 'extensions' : 'plugins'
   const plugins = listPluginDirs(root, pluginsRel)
@@ -265,6 +276,18 @@ export async function verifyChangedPlugins({ root = process.cwd(), base = null, 
     }
     if (scan.requiresTwoManReview) r.notes.push(`需重点审核: ${scan.twoManReviewReasons.join('; ')}`)
 
+    // 分平台最低宿主版本推断与平台能力支持校验：若命中声明平台暂未支持的宿主 API/能力则阻断合并
+    const minAppResult = resolvePluginTargetMinAppVersions(path.join(root, dir), manifest, {
+      requirements: hostRequirements,
+      capabilityVersions
+    })
+    r.minAppVersionSummary = formatTargetMinAppVersionsSummary(minAppResult)
+    for (const item of minAppResult.unsupported) {
+      r.errors.push(
+        `平台 ${item.platform}（target: ${item.targetId || item.platform}）暂不支持宿主接口/能力 "${item.api}"，请调整 targets 或在 optionalHostApis 中声明降级`
+      )
+    }
+
     // 多语言基础完整性校验（仅对已含 i18n 或 src/i18n.ts 的插件，或官方插件执行严格检查）
     const hasI18nConfig = Boolean(manifest.i18n) || fs.existsSync(path.join(root, dir, 'src', 'i18n.ts'))
     if (hasI18nConfig) {
@@ -298,10 +321,10 @@ export function renderSummary(report) {
   }
   lines.push(report.passed ? '**全部通过，可以合并。**' : '**未通过，修复后才能合并。**', '')
   if (report.infra) lines.push('改到了脚本/规范等公共部分，已检查全部插件。', '')
-  lines.push('| 插件 | 平台 | 结果 | 说明 |', '| --- | --- | --- | --- |')
+  lines.push('| 插件 | 平台 | 最低宿主版本 | 结果 | 说明 |', '| --- | --- | --- | --- | --- |')
   for (const r of report.results) {
     const note = [...r.errors.map((e) => e.split('\n')[0]), ...r.notes].join('<br>').replace(/\|/g, '\\|')
-    lines.push(`| ${r.dir} | ${r.platform || '-'} | ${r.errors.length ? '不通过' : '通过'} | ${note} |`)
+    lines.push(`| ${r.dir} | ${r.platform || '-'} | ${r.minAppVersionSummary || '-'} | ${r.errors.length ? '不通过' : '通过'} | ${note} |`)
   }
   return lines.join('\n')
 }
