@@ -26,7 +26,7 @@ export function RenameTargetForm({ snapshot, save }: { snapshot: LockSnapshot; s
     finally { active.current = false; if (alive.current) setBusy(false) }
   }
   return <Form navigationTitle={t('renameFormNavTitle')} isLoading={busy} actions={<ActionPanel><Action.SubmitForm title={t('renameConfirmBtn')} onSubmit={submit} /><Action title={t('backAction')} onAction={pop} /></ActionPanel>}>
-    <Form.Description title={t('fieldOldPath')} text={snapshot.targetPath} /><Form.TextField id="name" title={t('fieldNewName')} value={name} onChange={setName} />
+    <Form.Description title={t('fieldOldPath')} text={snapshot.targetPath} /><Form.TextField id="name" title={t('fieldNewName')} value={name} onChange={setName} autoFocus={true} />
     <Form.Description title={t('fieldKeepRules')} text={t('fieldKeepRulesText')} />
     {error && <Form.Description title={t('fieldIncomplete')} text={error} />}
   </Form>
@@ -182,7 +182,7 @@ export default function MacFileUnlockCommand({ initialPath = '', featureCode = '
   return <List {...fileInputProps} navigationTitle={t('navTitle')} isShowingDetail={false} isLoading={busy} searchText={query} onSearchTextChange={setQuery} searchBarPlaceholder={t('macSearchPlaceholder')}
     actions={target ? <ActionPanel><Action title={t('actionClearTarget')} icon={Icon.Trash} shortcut={{ modifiers: ['ctrl', 'shift'], key: 'backspace' }} onAction={() => { void clearTarget() }} /></ActionPanel> : undefined}
     searchBarAccessory={<List.Dropdown value={filter} onChange={setFilter} tooltip={t('dropdownProcessFilter')}><List.Dropdown.Item value="all" title={t('filterAllMac')} /><List.Dropdown.Item value="killable" title={t('filterKillableMac')} /><List.Dropdown.Item value="protected" title={t('filterProtectedMac')} /></List.Dropdown>}
-    filterBar={{ summaryText, actions: busy ? [{ id: 'cancel', title: t('cancelAction'), onAction: cancel }] : chooseInRow ? [] : [{ id: 'file', title: t('chooseFileBtn'), onAction: () => choose(false) }, { id: 'folder', title: t('chooseFolderBtn'), onAction: () => choose(true) }] }}>
+    filterBar={{ summaryText, actions: busy ? [{ id: 'cancel', label: t('cancelAction'), title: t('cancelAction'), style: 'secondary', onAction: cancel }] : chooseInRow ? [] : [{ id: 'file', label: t('chooseFileBtn'), title: t('chooseFileBtn'), icon: Icon.Document, style: 'primary', onAction: () => choose(false) }, { id: 'folder', label: t('chooseFolderBtn'), title: t('chooseFolderBtn'), icon: Icon.Folder, style: 'secondary', onAction: () => choose(true) }] }}>
     {pathInput && <List.Item id="input" title={t('inspectPathTitle')} subtitle={pathInput} icon={Icon.MagnifyingGlass} actions={<ActionPanel><Action title={t('inspectPathTitle')} onAction={() => work(() => inspect(pathInput))} /></ActionPanel>} />}
     {target && <List.Item id="target" title={basename(target)} subtitle={snapshot?.mutationBlockedReason || target} icon={Icon.Document} accessories={[{ tag: snapshot ? t('tagInspectedTarget') : t('tagPendingReinspect') }]} actions={<ActionPanel>
       <Action title={t('actionRescanTarget')} onAction={refresh} /><Action.CopyToClipboard title={t('actionCopyTargetPath')} content={target} />

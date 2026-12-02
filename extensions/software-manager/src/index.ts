@@ -38,7 +38,7 @@ import {
   filterSoftwareList
 } from './logic.js'
 
-import { isRealElectronHost } from './native-ipc.js'
+import { isRealElectronHost } from './host-ipc.js'
 import { resolveErrorMessage } from './error-i18n.js'
 
 export default function SoftwareManagerCommand() {

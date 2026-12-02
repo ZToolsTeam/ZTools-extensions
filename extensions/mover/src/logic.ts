@@ -14,10 +14,12 @@ import {
   getRealSystemPath,
   invokePluginService,
   isRealElectronHost,
+  joinWinPath,
   probeRealDiskDrives,
   resolveRealSpecialPaths,
   scanRealDirectoryTree,
-  showRealItemInFolder
+  showRealItemInFolder,
+  type RealDiskDriveInfo
 } from "./native-ipc.js";
 import { t } from "./i18n.js";
 import { resolveErrorMessage } from './error-i18n.js'
@@ -123,9 +125,13 @@ function trimTrailingSeparators(value: string): string {
   return String(value || "").trim().replace(/[\\/]+$/, "");
 }
 
-/** Windows 路径不区分大小写，统一成小写、反斜杠、去掉末尾分隔符后比较 */
+/** Windows 路径不区分大小写，统一成小写、反斜杠、折叠重复分隔符并去掉末尾分隔符后比较 */
 function normalizeWinPath(value: string): string {
-  return trimTrailingSeparators(value).replace(/\//g, "\\").toLowerCase();
+  const unified = trimTrailingSeparators(value).replace(/\//g, "\\");
+  const collapsed = unified.startsWith("\\\\")
+    ? `\\\\${unified.slice(2).replace(/\\+/g, "\\")}`
+    : unified.replace(/\\+/g, "\\");
+  return collapsed.toLowerCase();
 }
 
 function isSameOrInside(child: string, parent: string): boolean {
@@ -140,6 +146,65 @@ export function destinationPathFor(sourcePath: string, targetRoot: string): stri
   return `${trimTrailingSeparators(targetRoot)}\\${base}`;
 }
 
+const ALL_WINDOWS_DRIVE_LETTERS = [
+  "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
+  "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z"
+];
+
+/** 解析 system_list_volumes 返回的单条卷记录 */
+function parseVolumeEntry(raw: DynamicBridge): RealDiskDriveInfo | null {
+  if (!raw || typeof raw !== "object") return null;
+  const rawPath = String(raw.path ?? raw.mount ?? raw.mountpoint ?? raw.drive ?? raw.letter ?? "").trim();
+  const driveMatch = rawPath.match(/^([A-Za-z]):/);
+  if (!driveMatch) return null;
+  const totalBytes = Number(raw.totalBytes ?? raw.total ?? 0);
+  if (!Number.isFinite(totalBytes) || totalBytes <= 0) return null;
+  const usedRaw = Number(raw.usedBytes ?? raw.used ?? NaN);
+  const availRaw = Number(raw.availableBytes ?? raw.available ?? raw.freeBytes ?? raw.free ?? NaN);
+  const availableBytes =
+    Number.isFinite(availRaw) && availRaw >= 0
+      ? availRaw
+      : Number.isFinite(usedRaw) && usedRaw >= 0
+        ? Math.max(0, totalBytes - usedRaw)
+        : 0;
+  const usedBytes =
+    Number.isFinite(usedRaw) && usedRaw >= 0 ? usedRaw : Math.max(0, totalBytes - availableBytes);
+  const pctRaw = Number(raw.usagePercent ?? raw.percent ?? NaN);
+  const usagePercent = Number.isFinite(pctRaw) ? pctRaw : Math.round((usedBytes / totalBytes) * 100);
+  return {
+    drive: `${driveMatch[1].toUpperCase()}:`,
+    totalBytes,
+    usedBytes,
+    availableBytes,
+    usagePercent
+  };
+}
+
+/** 优先通过 system_list_volumes 获取全量挂载磁盘分区，不可用或为空时回退探测 C~Z 全盘符 */
+async function listMoverDiskDrives(hostBridge?: DynamicBridge): Promise<RealDiskDriveInfo[]> {
+  const res = await callHostTransport<DynamicBridge>("system_list_volumes", {}, hostBridge);
+  if (res.ok && res.data) {
+    const rawList = Array.isArray(res.data)
+      ? res.data
+      : Array.isArray(res.data.volumes)
+        ? res.data.volumes
+        : Array.isArray(res.data.drives)
+          ? res.data.drives
+          : [];
+    const seen = new Set<string>();
+    const parsed: RealDiskDriveInfo[] = [];
+    for (const entry of rawList) {
+      const info = parseVolumeEntry(entry);
+      if (info && !seen.has(info.drive)) {
+        seen.add(info.drive);
+        parsed.push(info);
+      }
+    }
+    if (parsed.length > 0) return parsed;
+  }
+  return probeRealDiskDrives(ALL_WINDOWS_DRIVE_LETTERS, hostBridge);
+}
+
 export async function fetchMoverSnapshot(hostBridge?: DynamicBridge): Promise<MoverSnapshot> {
   if (!hostBridge && !isRealElectronHost()) return createEmptyMoverSnapshot(t("notInClient"));
   try {
@@ -148,7 +213,7 @@ export async function fetchMoverSnapshot(hostBridge?: DynamicBridge): Promise<Mo
     if (!home) return createEmptyMoverSnapshot(t("errNoHomePath"));
     const [paths, drives] = await Promise.all([
       resolveRealSpecialPaths(hostBridge),
-      probeRealDiskDrives(["C", "D", "E", "F", "G", "H"], hostBridge)
+      listMoverDiskDrives(hostBridge)
     ]);
 
     const cDrive = drives.find((d) => d.drive.toUpperCase() === "C:");
@@ -171,21 +236,21 @@ export async function fetchMoverSnapshot(hostBridge?: DynamicBridge): Promise<Mo
     const catUser = t("catUserName");
     const catDev = t("catDevName");
     const candidateDefs: Array<Omit<MovableFolderItem, "sizeBytes" | "fileCount">> = [
-      { id: "mover_wechat", name: t("folderWechat"), sourcePath: `${paths.documents}\\WeChat Files`, category: "social_office", categoryName: catSocial },
-      { id: "mover_xwechat", name: t("folderXwechat"), sourcePath: `${paths.documents}\\xwechat_files`, category: "social_office", categoryName: catSocial },
-      { id: "mover_qq", name: t("folderQq"), sourcePath: `${paths.documents}\\Tencent Files`, category: "social_office", categoryName: catSocial },
-      { id: "mover_downloads", name: t("folderDownloads"), sourcePath: paths.downloads, category: "user_profile", categoryName: catUser },
-      { id: "mover_documents", name: t("folderDocuments"), sourcePath: paths.documents, category: "user_profile", categoryName: catUser },
-      { id: "mover_videos", name: t("folderVideos"), sourcePath: paths.videos, category: "user_profile", categoryName: catUser },
-      { id: "mover_npm_cache", name: t("folderNpm"), sourcePath: `${paths.localAppData}\\npm-cache`, category: "dev_cache", categoryName: catDev },
-      { id: "mover_pip_cache", name: t("folderPip"), sourcePath: `${paths.localAppData}\\pip\\Cache`, category: "dev_cache", categoryName: catDev },
-      { id: "mover_nuget_cache", name: t("folderNuget"), sourcePath: `${paths.userProfile}\\.nuget\\packages`, category: "dev_cache", categoryName: catDev }
+      { id: "mover_wechat", name: t("folderWechat"), sourcePath: joinWinPath(paths.documents, "WeChat Files"), category: "social_office", categoryName: catSocial },
+      { id: "mover_xwechat", name: t("folderXwechat"), sourcePath: joinWinPath(paths.documents, "xwechat_files"), category: "social_office", categoryName: catSocial },
+      { id: "mover_qq", name: t("folderQq"), sourcePath: joinWinPath(paths.documents, "Tencent Files"), category: "social_office", categoryName: catSocial },
+      { id: "mover_downloads", name: t("folderDownloads"), sourcePath: trimTrailingSeparators(paths.downloads), category: "user_profile", categoryName: catUser },
+      { id: "mover_documents", name: t("folderDocuments"), sourcePath: trimTrailingSeparators(paths.documents), category: "user_profile", categoryName: catUser },
+      { id: "mover_videos", name: t("folderVideos"), sourcePath: trimTrailingSeparators(paths.videos), category: "user_profile", categoryName: catUser },
+      { id: "mover_npm_cache", name: t("folderNpm"), sourcePath: joinWinPath(paths.localAppData, "npm-cache"), category: "dev_cache", categoryName: catDev },
+      { id: "mover_pip_cache", name: t("folderPip"), sourcePath: joinWinPath(paths.localAppData, "pip", "Cache"), category: "dev_cache", categoryName: catDev },
+      { id: "mover_nuget_cache", name: t("folderNuget"), sourcePath: joinWinPath(paths.userProfile, ".nuget", "packages"), category: "dev_cache", categoryName: catDev }
     ];
 
     const scanned = await Promise.all(
       candidateDefs.map(async (def): Promise<MovableFolderItem | null> => {
         // 只列 C 盘上的目录：已在其他分区的目录迁移后不能为 C 盘腾出空间
-        if (!/^c:\\/i.test(def.sourcePath)) return null;
+        if (!/^c:[\\/]/i.test(def.sourcePath)) return null;
         const scan = await scanRealDirectoryTree(def.sourcePath, MOVER_SCAN_OPTIONS, hostBridge);
         if (scan.totalFiles <= 0 && scan.totalBytes <= 0 && scan.files.length === 0) return null;
         const isApproximate = Boolean(
@@ -201,7 +266,17 @@ export async function fetchMoverSnapshot(hostBridge?: DynamicBridge): Promise<Mo
         };
       })
     );
-    const folders = scanned.filter((item): item is MovableFolderItem => item !== null);
+    let folders = scanned.filter((item): item is MovableFolderItem => item !== null);
+    if (folders.length > 0) {
+      const states = await readSourceStates(
+        folders.map((f) => f.sourcePath),
+        hostBridge,
+        { skipSize: true }
+      );
+      if (states.ok) {
+        folders = folders.filter((f) => states.map.get(normalizeWinPath(f.sourcePath))?.isJunction !== true);
+      }
+    }
     return {
       cDriveTotalBytes: cDrive?.totalBytes || 0,
       cDriveFreeBytes: cDrive?.availableBytes || 0,
@@ -274,6 +349,67 @@ export function validateMoveSelection(
   return null;
 }
 
+/** 计算所选源目录的最深共同父目录，用于一次选择框授权覆盖全部已勾选源目录 */
+function computeCommonParentDir(paths: string[]): string {
+  const splitList = paths
+    .map((p) => {
+      const unified = trimTrailingSeparators(p).replace(/\//g, "\\").replace(/\\+/g, "\\");
+      const parts = unified.split("\\").filter(Boolean);
+      if (parts.length > 0 && /^[A-Za-z]:$/.test(parts[0])) {
+        parts[0] = parts[0].toUpperCase();
+      }
+      return parts;
+    })
+    .filter((parts) => parts.length > 0);
+  if (splitList.length === 0) return "";
+  if (splitList.length === 1) {
+    const parts = splitList[0];
+    if (parts.length <= 1) return `${parts[0]}\\`;
+    const parentParts = parts.slice(0, -1);
+    return parentParts.length === 1 ? `${parentParts[0]}\\` : parentParts.join("\\");
+  }
+  let commonLen = splitList[0].length;
+  for (let i = 1; i < splitList.length; i++) {
+    const parts = splitList[i];
+    const max = Math.min(commonLen, parts.length);
+    let matched = 0;
+    while (matched < max && splitList[0][matched].toLowerCase() === parts[matched].toLowerCase()) {
+      matched++;
+    }
+    commonLen = matched;
+    if (commonLen === 0) break;
+  }
+  if (commonLen === 0) {
+    return splitList[0].length > 0 ? `${splitList[0][0]}\\` : "";
+  }
+  const common = splitList[0].slice(0, commonLen);
+  return common.length === 1 ? `${common[0]}\\` : common.join("\\");
+}
+
+/**
+ * 让用户在系统窗口里选择源目录的共同父目录（或覆盖全部勾选目录的上级目录），授权插件对原目录执行迁移与建立联接
+ */
+export async function authorizeMoveSources(
+  items: MovableFolderItem[],
+  hostOverride?: DynamicBridge
+): Promise<{ ok: boolean; canceled?: boolean; error?: string }> {
+  const list = (items || []).filter(Boolean);
+  if (list.length === 0) return { ok: false, error: t("errSelectFolderFirst") };
+  const defaultPath = computeCommonParentDir(list.map((item) => item.sourcePath));
+  const picked = await callHostTransport<{ canceled?: boolean; folderPath?: string }>(
+    "window_show_select_folder_dialog",
+    { title: t("authorizeSourceDialogTitle", { defaultPath }), defaultPath },
+    hostOverride
+  );
+  if (!picked.ok) return { ok: false, error: resolveErrorMessage(picked, t("errOpenFolderDialog")) };
+  if (picked.data?.canceled) return { ok: false, canceled: true };
+  const folder = String(picked.data?.folderPath || "");
+  if (!folder || !list.every((item) => isSameOrInside(item.sourcePath, folder))) {
+    return { ok: false, error: t("errAuthorizeSourceMismatch", { defaultPath }) };
+  }
+  return { ok: true };
+}
+
 /**
  * 让用户在系统窗口里选择目标分区根目录（或目标文件夹本身），授权插件检查目标位置是否已有内容、失败时清理本次复制的内容
  */
@@ -305,11 +441,19 @@ interface SourceStates {
 }
 
 /** 通过客户端读取原目录状态（存在与否、是否已经是目录联接） */
-async function readSourceStates(sourcePaths: string[], hostOverride?: DynamicBridge): Promise<SourceStates> {
+async function readSourceStates(
+  sourcePaths: string[],
+  hostOverride?: DynamicBridge,
+  options?: { skipSize?: boolean }
+): Promise<SourceStates> {
+  const params: Record<string, unknown> = {
+    customPaths: sourcePaths,
+    ...(options?.skipSize ? { skipSize: true } : {})
+  };
   const res = await invokePluginService<DynamicBridge>(
     DLL_PLUGIN_NAME,
     "scanCandidates",
-    { customPaths: sourcePaths },
+    params,
     hostOverride
   );
   if (!res.ok || res.data?.ok === false || res.data?.success === false) {
@@ -356,7 +500,7 @@ async function rollbackAfterFailure(
   }
   if (!destNow.data.exists) return { status: "failed", detail: t("detailNoLeftover") };
 
-  const states = await readSourceStates([sourcePath], hostOverride);
+  const states = await readSourceStates([sourcePath], hostOverride, { skipSize: true });
   if (!states.ok) {
     return { status: "needs_check", detail: t("detailSourceCheckFailed", { error: states.error || "", dest }) };
   }
@@ -394,7 +538,7 @@ function summarizeMoveResults(results: MoveItemResult[], targetRoot: string, fre
 }
 
 /**
- * 逐个迁移已勾选的目录。调用前应先经用户确认并完成 authorizeMoveTarget 授权。
+ * 逐个迁移已勾选的目录。调用前应先经用户确认并完成 authorizeMoveSources 与 authorizeMoveTarget 授权。
  * 遇到迁移失败立即停止，其余目录不再执行。
  */
 export async function executeDirectoryMove(
@@ -406,7 +550,7 @@ export async function executeDirectoryMove(
   if (invalid) return { ok: false, movedCount: 0, freedBytes: 0, message: invalid, results: [] };
   const root = trimTrailingSeparators(targetRoot);
 
-  const states = await readSourceStates(items.map((i) => i.sourcePath), hostOverride);
+  const states = await readSourceStates(items.map((i) => i.sourcePath), hostOverride, { skipSize: true });
   if (!states.ok) {
     return {
       ok: false,

@@ -32,12 +32,12 @@ test('从剪贴板粘贴：有文字填入搜索框；剪贴板为空时提示�
   } finally { view.unmount() }
 })
 
-test('结果行：回车复制、⌘/Ctrl+Enter 是清空输入，AES 排在后面', async () => {
+test('结果行：回车复制、⌘/Ctrl+Enter 是直接粘贴到当前应用，清空输入与 AES 排在后面', async () => {
   const view = await mount(CryptoToolCommand)
   try {
     await view.search('abc')
     const t = titles(view, view.item('sha256'))
-    assert.deepEqual(t.slice(0, 2), ['复制', '清空输入'])
+    assert.deepEqual(t.slice(0, 3), ['复制', '直接粘贴到当前应用', '清空输入'])
   } finally { view.unmount() }
 })
 

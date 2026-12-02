@@ -1,8 +1,8 @@
 {
   "id": "startup-manager",
   "name": "启动管理",
-  "description": "查看启动应用、后台服务与计划任务，管理自启状态；Mac 修改前保留可恢复的配置记录",
-  "version": "1.0.9",
+  "description": "跨端统一管理开机启动项、后台服务与计划任务；Windows 基于 StartupApproved 12 字节机制，macOS 基于 launchd，修改前自动保存可恢复记录",
+  "version": "1.0.10",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -69,13 +69,19 @@
   "i18n": {
     "en-US": {
       "name": "Startup Manager",
-      "description": "Inspect and toggle startup apps, background services, and scheduled tasks, preserving restorable configuration snapshots on macOS.",
+      "description": "Manage startup apps, background services, and scheduled tasks across Windows (StartupApproved 12-byte mechanism) and macOS (launchd) with restorable backup snapshots.",
       "keywords": [
         "startup",
         "autoruns",
         "services",
         "scheduled tasks",
-        "boot"
+        "boot",
+        "startup manager",
+        "boot items",
+        "login items",
+        "autostart",
+        "launchd",
+        "disable startup"
       ],
       "features": {
         "startup-all": {
@@ -115,5 +121,15 @@
     {
       "path": "screenshots/01.png"
     }
+  ],
+  "keywords": [
+    "启动管理",
+    "开机自启",
+    "开机启动项",
+    "禁用自启",
+    "开机慢",
+    "管理自启",
+    "启动项清理",
+    "startup"
   ]
 }

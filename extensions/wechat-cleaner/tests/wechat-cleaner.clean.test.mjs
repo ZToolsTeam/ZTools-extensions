@@ -276,3 +276,95 @@ test('安全红线：文件行 Enter 主动作定位文件，不误触全局批�
   const topClean = view.tree().props.filterBar.actions.find(a => a.id === 'wx-act-clean')
   assert.ok(topClean && topClean.disabled === false)
 })
+
+test('回归：D:\\WeChat Files 账号探测保留真实 rootDir，不存在盘符 ENOENT 不误报 error，PERMISSION_DENIED 仍报错', async () => {
+  const host = createHost()
+  host.ipc.system_get_path = async ({ name }) => {
+    const map = { home: HOME, documents: DOCS, appData: `${HOME}\\AppData\\Roaming` }
+    return { path: map[name] || '' }
+  }
+  const dVideo = fileEntry('D:\\WeChat Files\\wxid_d_drive\\FileStorage\\Video\\clip.mp4', 8192)
+  host.ipc.system_search_files = async ({ query }) => {
+    const dir = String(query).slice(4)
+    if (dir === 'D:\\WeChat Files') {
+      return {
+        files: [dVideo],
+        subdirs: [
+          { name: 'wxid_d_drive', path: 'D:\\WeChat Files\\wxid_d_drive', file_count: 1, total_bytes: 8192 },
+          { name: 'wxid_empty_sub', path: 'D:\\WeChat Files\\wxid_empty_sub', file_count: 0, total_bytes: 0 },
+          { name: 'All Users', path: 'D:\\WeChat Files\\All Users', file_count: 0, total_bytes: 0 }
+        ],
+        total_matches: 1,
+        total_bytes: 8192
+      }
+    }
+    throw Object.assign(new Error('Directory does not exist'), { code: 'ENOENT' })
+  }
+
+  const snap = await logic.fetchWechatCleanSnapshot()
+  assert.equal(snap.error, undefined, '不存在盘符与可选目录 ENOENT 不应触发 error')
+  assert.ok(snap.detectedAccounts.includes('wxid_d_drive'), '应从 D:\\WeChat Files 探测到 wxid_d_drive')
+  assert.ok(snap.detectedAccounts.includes('wxid_empty_sub'), '应从 D:\\WeChat Files subdirs 探测到账号目录')
+  assert.equal(snap.detectedAccounts.includes('All Users'), false, '不应把 All Users 当成账号')
+  assert.equal(
+    snap.accountStats.find(a => a.accountId === 'wxid_d_drive')?.rootDir,
+    'D:\\WeChat Files\\wxid_d_drive',
+    'accountStats.rootDir 应保留真实扫描到的 D:\\WeChat Files\\wxid_d_drive，而非写死 Documents\\xwechat_files'
+  )
+  assert.equal(
+    snap.accountStats.find(a => a.accountId === 'wxid_empty_sub')?.rootDir,
+    'D:\\WeChat Files\\wxid_empty_sub'
+  )
+
+  // 权限拒绝仍必须报错
+  host.ipc.system_search_files = async ({ query }) => {
+    const dir = String(query).slice(4)
+    if (dir.endsWith('\\xwechat\\log')) {
+      throw Object.assign(new Error('PERMISSION_DENIED: xwechat log'), { code: 'PERMISSION_DENIED' })
+    }
+    throw Object.assign(new Error('Directory does not exist'), { code: 'ENOENT' })
+  }
+  host.ipc.filesystem_get_directory_contents = async () => {
+    throw Object.assign(new Error('PERMISSION_DENIED: xwechat log'), { code: 'PERMISSION_DENIED' })
+  }
+  const denied = await logic.fetchWechatCleanSnapshot()
+  assert.match(denied.error || '', /PERMISSION_DENIED/)
+})
+
+test('回归：extraOwnerTotals 不重复累加已在其他扫描目标中去重的文件体积', async () => {
+  const host = createHost()
+  const ROAMING = `${HOME}\\AppData\\Roaming`
+  host.ipc.system_get_path = async ({ name }) => {
+    const map = { home: HOME, documents: DOCS, appData: ROAMING }
+    return { path: map[name] || '' }
+  }
+  const sharedLog = fileEntry(`${ROAMING}\\Tencent\\xwechat\\log\\app.xlog`, 4000)
+  host.ipc.system_search_files = async ({ query }) => {
+    const dir = String(query).slice(4)
+    if (dir === `${ROAMING}\\Tencent\\xwechat\\log`) {
+      return {
+        files: [sharedLog],
+        subdirs: [],
+        total_matches: 1,
+        total_bytes: 4000
+      }
+    }
+    if (dir === `${HOME}\\AppData\\LocalLow\\TENCENT\\WeType`) {
+      // 模拟同路径文件被重复返回，并额外有 1 个未采样的 1500 字节文件
+      return {
+        files: [sharedLog],
+        subdirs: [],
+        total_matches: 2,
+        total_bytes: 5500
+      }
+    }
+    throw Object.assign(new Error('Directory does not exist'), { code: 'ENOENT' })
+  }
+
+  const snap = await logic.fetchWechatCleanSnapshot()
+  assert.equal(snap.error, undefined)
+  const owner113 = snap.categories.find(c => c.ownerId === 113)
+  assert.ok(owner113)
+  assert.equal(owner113.totalSizeBytes, 5500, '已去重文件体积不应被 extraOwnerTotals 重复累加')
+  assert.equal(owner113.fileCount, 2, '文件数应为 1 个已入列 + 1 个未采样 = 2')
+})

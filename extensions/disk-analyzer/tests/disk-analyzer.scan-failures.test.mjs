@@ -140,6 +140,25 @@ test('界面：部分失败时列表照常展示，左侧列出未能扫描的�
   assert.equal(rejections.length, 0)
 })
 
+test('界面：部分磁盘卷读取失败（如 BitLocker 锁定分区）时正常列出有效卷并在顶部状态条提示告警', async () => {
+  installHost()
+  host.ipc.system_list_volumes = async () => ({
+    volumes: [
+      { path: '/', label: 'Macintosh HD', fileSystem: 'APFS', totalBytes: 500 * 1024 ** 3, usedBytes: 100 * 1024 ** 3, availableBytes: 400 * 1024 ** 3, capacityGroup: 'disk3' }
+    ],
+    partial: true,
+    errors: ['E:\\: BitLocker 锁定分区']
+  })
+  const view = await mountLoaded()
+  assert.ok(view.item('drive-/'), '已读到的磁盘卷应正常列出')
+  const summary = view.tree().props.filterBar.summaryText
+  assert.match(summary, /部分卷读取失败（E:\\: BitLocker 锁定分区）/)
+  assert.doesNotMatch(summary, /扫描失败/)
+  assert.deepEqual(fileTitles(view), ['movie.mp4'])
+  view.unmount()
+  assert.equal(rejections.length, 0)
+})
+
 test('界面：全部目录失败时报扫描失败，不显示空的「完成」结果', async () => {
   installHost(Object.fromEntries([DOWNLOADS, DOCUMENTS, DESKTOP, `${HOME}/Movies`, '/private/var/folders/ab/T', `${HOME}/Library/Caches`, '/', EXT].map((d) => [d, 'denied'])))
   const view = await mountLoaded()

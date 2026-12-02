@@ -96,7 +96,15 @@ export function MediaMetadataCommand({ featureCode = 'media-metadata-workbench' 
   const details = <Detail markdown={t('detailMarkdown')} metadata={<Detail.Metadata>{summary?.fields.map(field => <Detail.Metadata.Label key={field.key} title={field.key} text={field.value} />)}</Detail.Metadata>} />
   return <List {...fileInputProps} navigationTitle={readonly ? t('navTitleReadonly') : t('navTitleClean')} isLoading={busy} isShowingDetail={false} searchText={query} onSearchTextChange={setQuery} searchBarPlaceholder={t('searchPlaceholder')}
     actions={<ActionPanel><Action title={t('actionChooseFileEllipsis')} icon={Icon.Folder} onAction={pick} /></ActionPanel>}
-    filterBar={{ summaryText: error || (saved ? t('summarySaved', { name: saved.name, size: mediaSize(saved.size) }) : t('summaryLocalLimit')), actions: [{ id: 'pick', title: t('actionChooseFile'), onAction: pick }] }}
+    filterBar={{
+      summaryText: error || (saved ? t('summarySaved', { name: saved.name, size: mediaSize(saved.size) }) : t('summaryLocalLimit')),
+      actions: summary?.canClean && !readonly
+        ? [
+            { id: 'clean', title: t('actionCleanAndSave'), style: 'primary', onAction: clean },
+            { id: 'pick', title: t('actionChooseFile'), onAction: pick }
+          ]
+        : [{ id: 'pick', title: t('actionChooseFile'), style: 'primary', onAction: pick }]
+    }}
     workbenchPanel={{ title: readonly ? t('panelTitleReadonly') : t('panelTitleClean'), fields: [
       ...(readonly ? [] : [{ id: 'mode', label: t('fieldModeLabel'), type: 'select' as const, value: mode, options: [{ label: t('modeLocation'), value: 'location' }, { label: t('modeMetadata'), value: 'metadata' }], onChange: (v: unknown) => { if (!active.current && (v === 'location' || v === 'metadata')) setMode(v) } }]),
       { id: 'formats', label: t('fieldFormatsLabel'), type: 'info', value: supportScope(featureCode) },

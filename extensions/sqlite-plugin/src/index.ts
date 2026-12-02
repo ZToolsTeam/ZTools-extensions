@@ -748,7 +748,7 @@ export function SqlitePluginCommand() {
           id: "pick-files",
           label: t("pickFilesBtn"),
           title: t("pickFilesBtn"),
-          style: "secondary",
+          style: databases.length === 0 ? "primary" : "secondary",
           onAction: handlePickFiles
         },
         {
@@ -757,29 +757,7 @@ export function SqlitePluginCommand() {
           title: t("pickFolderBtn"),
           style: "secondary",
           onAction: handlePickFolder
-        },
-        ...(hasPrevPage
-          ? [
-              {
-                id: "prev-page",
-                label: t("prevPageAction"),
-                title: t("prevPageAction"),
-                style: "secondary" as const,
-                onAction: goPrevPage
-              }
-            ]
-          : []),
-        ...(hasNextPage
-          ? [
-              {
-                id: "next-page",
-                label: t("nextPageAction"),
-                title: t("nextPageAction"),
-                style: "secondary" as const,
-                onAction: goNextPage
-              }
-            ]
-          : [])
+        }
       ]
     }),
     subList: {

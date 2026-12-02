@@ -14,9 +14,7 @@ export default function SpeedtestCommand(props: { featureCode?: string } = {}) {
     }).catch(e => { if (alive) setError(e instanceof Error ? e.message : String(e)) })
     return () => { alive = false }
   }, [attempt])
-  if (platform === 'macos') return MacCommand({ diagnostic: props.featureCode === 'speedtest-ping-check' })
-  // Windows 旧测速接口会按延迟推算带宽、猜测网关，宿主已停用；新版测速接口目前只支持 macOS，这里明确告知而不显示估算结果
-  if (platform === 'windows') return <List isShowingDetail={false}><List.Item id="unsupported" title={t('winUnavailableTitle')} subtitle={t('winUnavailableSubtitle')} /></List>
+  if (platform === 'macos' || platform === 'windows') return MacCommand({ diagnostic: props.featureCode === 'speedtest-ping-check' })
   return <List isShowingDetail={false} isLoading={!error}><List.Item id="platform" title={error || t('checkingPlatform')} actions={<ActionPanel><Action title={t('retry')} onAction={() => setAttempt(attempt + 1)} /></ActionPanel>} /></List>
 }
 export const commands = {

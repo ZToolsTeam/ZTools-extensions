@@ -2,7 +2,7 @@
   "id": "file-unlock",
   "name": "文件解锁",
   "description": "检测文件、文件夹和外接磁盘的真实进程占用，确认后结束进程，支持不覆盖改名，或移入回收站 / 废纸篓以便恢复",
-  "version": "1.0.13",
+  "version": "1.0.14",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -76,7 +76,14 @@
         "handle",
         "eject",
         "usb",
-        "delete"
+        "delete",
+        "file unlock",
+        "unlocker",
+        "file in use",
+        "locked file",
+        "cannot delete",
+        "eject usb",
+        "release lock"
       ],
       "features": {
         "file-unlock": {
@@ -113,5 +120,15 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "文件解锁",
+    "解除占用",
+    "删不掉文件",
+    "文件被占用",
+    "强力删除",
+    "谁占用了文件",
+    "u盘退不出",
+    "解锁文件"
   ]
 }

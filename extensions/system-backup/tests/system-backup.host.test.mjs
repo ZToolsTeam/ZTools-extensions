@@ -1,137 +1,161 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { setRuntimeLocale } from '@ztools/declarative-ui'
-import * as backup from '../dist/logic.js'
+import * as backup from '../dist/index.js'
 
 setRuntimeLocale('zh-CN')
+const pluginDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
-const item = (id, extra = {}) => ({ id, name: id, path: `C:\\Users\\tester\\${id}`, category: 'dev_terminal', categoryName: '终端', sizeBytes: 12, lastModified: '', statusTag: '', ...extra })
-const vault = 'C:\\Users\\tester\\Documents\\ZToolsBackups'
-function host(action, other = {}) {
-  return { transport: { call: async (method, params) => {
-    if (method === 'dllplugin_call') return action(params.func, params.params)
-    if (method in other) return other[method](params)
-    throw new Error(`UNEXPECTED_CHANNEL: ${method}`)
-  } } }
-}
-
-test('创建快照用真实成功数和逐项失败列表，部分完成仍保留归档路径', async () => {
-  const failedSources = [{ path: item('denied').path, error: 'PERMISSION_DENIED' }]
-  const bridge = host((func, params) => {
-    assert.equal(func, 'createSnapshotArchive')
-    assert.deepEqual(params.sourcePaths, [item('good').path, item('denied').path])
-    return { success: true, data: { ok: true, success: true, archivePath: `${vault}\\actual.zip`, backedUpCount: 1, sizeBytes: 130, failedSources } }
-  })
-  const result = await backup.createBackupArchive([item('good'), item('denied'), item('old.zip', { category: 'snapshot_archives' })], vault, bridge)
-  assert.equal(result.ok, false)
-  assert.equal(result.partial, true)
-  assert.equal(result.backedUpCount, 1)
-  assert.equal(result.archivePath, `${vault}\\actual.zip`)
-  assert.deepEqual(result.failedSources, failedSources)
-  assert.match(result.message, /部分完成.*已备份 1 项.*1 项失败.*denied.*PERMISSION_DENIED/)
+test('system-backup: 清单开放 Win/Mac 双端、零外部依赖且彻底去 DLL 化', () => {
+  const manifest = JSON.parse(fs.readFileSync(path.join(pluginDir, 'plugin.json'), 'utf8'))
+  assert.deepEqual(manifest.requiredCapabilities, ['archive.list', 'archive.extract', 'archive.create'])
+  assert.equal(manifest.minAppVersion, '1.3.0.4')
+  assert.deepEqual(manifest.nativeComponents, [])
+  assert.deepEqual(manifest.targets.map((t) => t.id), ['windows-electron-any', 'macos-electron-any'])
+  assert.ok(manifest.permissions.includes('fs'))
+  assert.ok(manifest.permissions.includes('dialog'))
+  const logicSrc = fs.readFileSync(path.join(pluginDir, 'src/logic.ts'), 'utf8')
+  assert.equal(logicSrc.includes('dllplugin_call'), false)
+  assert.equal(logicSrc.includes('SystemBackupPlugin'), false)
 })
 
-test('全部源失败保留每个失败，不丢弃业务错误载荷', async () => {
-  const failures = [{ path: 'one', error: 'ENOENT' }, { path: 'two', error: 'PERMISSION_DENIED' }]
-  const result = await backup.createBackupArchive([item('one'), item('two')], vault, host(() => ({
-    success: false, data: { ok: false, success: false, backedUpCount: 0, failedSources: failures, error: 'failed' }
-  })))
-  assert.equal(result.ok, false)
-  assert.equal(result.backedUpCount, 0)
-  assert.deepEqual(result.failedSources, failures)
-  assert.match(result.message, /one.*ENOENT.*two.*PERMISSION_DENIED/)
-})
-
-test('拒绝缺少真实计数或真实归档路径的旧宿主成功回执', async () => {
-  for (const reply of [{ success: true, ok: true }, { success: true, ok: true, backedUpCount: 1, archivePath: 'a.zip' }]) {
-    const result = await backup.createBackupArchive([item('one')], vault, host(() => reply))
-    assert.equal(result.ok, false)
-    assert.equal(result.backedUpCount, 0)
-    assert.match(result.message, /完整的备份结果/)
-  }
-})
-
-test('解压显示真实输出目录，失败时保留可检查的输出目录', async () => {
-  const output = `${vault}\\actual_extracted-unique`
-  const result = await backup.extractBackupSnapshot(`${vault}\\actual.zip`, host((func, params) => {
-    assert.equal(func, 'extractSnapshotArchive')
-    assert.equal(params.archivePath, `${vault}\\actual.zip`)
-    return { ok: true, success: true, targetDir: output }
-  }))
-  assert.equal(result.outputDir, output)
-  assert.match(result.message, /快照已解压到/)
-  assert.doesNotMatch(result.message, /原子|还原/)
-  const failed = await backup.extractBackupSnapshot(`${vault}\\actual.zip`, host(() => ({ ok: false, success: false, targetDir: output, error: '归档包含重复条目' })))
-  assert.equal(failed.ok, false)
-  assert.equal(failed.outputDir, output)
-  assert.equal(failed.message, '归档包含重复条目')
-})
-
-test('最新快照按真实时间选择，忽略配置项和未知时间，不依赖文件名或列表顺序', () => {
-  const newest = item('arbitrary.zip', { category: 'snapshot_archives', modifiedAtMs: 300 })
-  const older = item('ztools-backup-2099.zip', { category: 'snapshot_archives', modifiedAtMs: 100 })
-  const unknown = item('unknown.zip', { category: 'snapshot_archives' })
-  assert.equal(backup.latestBackupArchive([older, item('config', { modifiedAtMs: 999 }), newest, unknown]), newest)
-  assert.equal(backup.latestBackupArchive([unknown, item('config')]), undefined)
-})
-
-test('读取真实快照时间，保留零字节配置，不生成演示快照', async () => {
-  const bridge = host(func => {
-    assert.equal(func, 'scanSnapshots')
-    return { success: true, backups: [{ name: 'mine.zip', path: `${vault}\\mine.zip`, sizeBytes: 100, createdAt: '2026-11-02T00:00:00.000Z' }] }
-  }, {
-    system_get_path: p => p.name === 'home' ? 'C:\\Users\\tester' : `C:\\Users\\tester\\${p.name}`,
-    filesystem_get_file_size: () => 0
-  })
-  const snapshot = await backup.fetchSystemBackupSnapshot(bridge)
-  assert.equal(snapshot.error, undefined)
-  assert.equal(snapshot.items.filter(entry => entry.category !== 'snapshot_archives').length, 7)
-  assert.equal(backup.latestBackupArchive(snapshot.items).modifiedAtMs, Date.parse('2026-11-02T00:00:00.000Z'))
-  assert.equal(snapshot.items.some(entry => entry.path.includes('20261018')), false)
-})
-
-test('配置读取被拒绝时返回错误，不能冒充扫描成功且没有配置', async () => {
-  const bridge = host(() => ({ success: true, backups: [] }), {
-    system_get_path: () => 'C:\\Users\\tester',
-    filesystem_get_file_size: () => { throw Object.assign(new Error('PERMISSION_DENIED'), { code: 'PERMISSION_DENIED' }) }
-  })
-  const result = await backup.fetchSystemBackupSnapshot(bridge)
-  assert.match(result.error, /权限不足/)
-  assert.deepEqual(result.items, [])
-})
-
-test('未勾选配置不会自动把可见项目全部备份，打开目录使用宿主真实路径', async () => {
-  const noCall = host(() => { throw new Error('不应调用归档服务') })
-  assert.equal((await backup.createBackupArchive([], vault, noCall)).ok, false)
-  assert.equal((await backup.createBackupArchive([item('old.zip', { category: 'snapshot_archives' })], vault, noCall)).ok, false)
-  const directory = `${vault}\\extracted`
-  const bridge = host(() => { throw new Error('不应调用归档服务') }, { shell_open_path: params => {
-    assert.equal(params.fullPath, directory)
-    return { success: true }
-  } })
-  assert.equal(await backup.openExtractedDirectory(directory, bridge), true)
-})
-
-test('删除历史快照：安全移入回收站，拦截系统保护目录并透传宿主失败', async () => {
-  const trashed = []
-  const bridge = host(() => { throw new Error('不应调用归档服务') }, {
-    shell_trash_item: params => {
-      trashed.push(params.fullPath)
-      return { success: true }
+test('system-backup: 默认硬排除私钥与敏感凭据，显式二次确认才纳入，并拦截 hosts 特权文件', async () => {
+  const calls = []
+  const host = {
+    filesystem_read_file: async ({ path: p }) => ({ content: `content-of:${p}` }),
+    tool_archive_create: async (params) => {
+      calls.push({ method: 'tool_archive_create', params })
+      return { success: true, data: { taskId: params.taskId, outputBytes: 4096, entryCount: params.inputs.length + 1, format: 'zip' } }
     }
-  })
-  const okRes = await backup.deleteBackupSnapshot(`${vault}\\mine.zip`, bridge)
-  assert.equal(okRes.ok, true)
-  assert.deepEqual(trashed, [`${vault}\\mine.zip`])
+  }
 
-  const blocked = await backup.deleteBackupSnapshot('C:\\Windows\\System32\\hosts', bridge)
+  // 1. hosts 特权文件必须硬拦截（Windows 与 macOS 路径）
+  const winHostsBlocked = await backup.createExplicitBackupSnapshot(
+    ['C:\\Windows\\System32\\drivers\\etc\\hosts'],
+    'D:\\Backups',
+    {},
+    host
+  )
+  assert.equal(winHostsBlocked.ok, false)
+  assert.match(winHostsBlocked.error, /hosts/i)
+
+  const macHostsBlocked = await backup.createExplicitBackupSnapshot(
+    ['/etc/hosts'],
+    '/Users/tester/Backups',
+    {},
+    host
+  )
+  assert.equal(macHostsBlocked.ok, false)
+  assert.equal(calls.length, 0)
+
+  // 2. 私钥与凭据默认硬排除（~/.ssh/id_rsa, cert.pem, server.key, .env, aws_credentials.json, api_token.txt）
+  const mixedPaths = [
+    '/Users/tester/.gitconfig',
+    '/Users/tester/.ssh/id_ed25519',
+    '/Users/tester/ssl/server.pem',
+    '/Users/tester/ssl/private.key',
+    '/Users/tester/app/.env',
+    '/Users/tester/.aws/credentials',
+    '/Users/tester/auth_token.json'
+  ]
+  const safeBackup = await backup.createExplicitBackupSnapshot(mixedPaths, '/Users/tester/Backups', {}, host)
+  assert.equal(safeBackup.ok, true)
+  assert.deepEqual(safeBackup.includedPaths, ['/Users/tester/.gitconfig'])
+  assert.equal(safeBackup.excludedSensitivePaths.length, 6)
+  assert.equal(safeBackup.outputBytes, 4096)
+
+  // 校验 ztools-snapshot-manifest.json 已传入 tool_archive_create 且含真实 SHA-256
+  const createCall = calls[0]
+  assert.equal(createCall.params.manifestJson.fileName, 'ztools-snapshot-manifest.json')
+  const parsedManifest = JSON.parse(createCall.params.manifestJson.content)
+  assert.equal(parsedManifest.files.length, 1)
+  assert.equal(parsedManifest.files[0].sha256, backup.sha256Hex('content-of:/Users/tester/.gitconfig'))
+  assert.equal(parsedManifest.excludedSensitivePaths.length, 6)
+
+  // 3. 显式二次确认勾选才纳入敏感凭据
+  const confirmedBackup = await backup.createExplicitBackupSnapshot(
+    ['/Users/tester/.gitconfig', '/Users/tester/app/.env'],
+    '/Users/tester/Backups',
+    { includeSensitiveConfirmed: true },
+    host
+  )
+  assert.equal(confirmedBackup.ok, true)
+  assert.equal(confirmedBackup.includedPaths.length, 2)
+  assert.equal(confirmedBackup.excludedSensitivePaths.length, 0)
+})
+
+test('system-backup: 拒绝缺少真实 outputBytes 的虚假成功回执', async () => {
+  const host = {
+    filesystem_read_file: async () => ({ content: 'hello' }),
+    tool_archive_create: async (params) => ({ success: true, data: { taskId: params.taskId, outputBytes: 0, entryCount: 1, format: 'zip' } })
+  }
+  const res = await backup.createExplicitBackupSnapshot(['D:\\Config\\.gitconfig'], 'D:\\Backups', {}, host)
+  assert.equal(res.ok, false)
+  assert.match(res.error, /outputBytes/)
+})
+
+test('system-backup: 恢复前路径穿越拦截、同名冲突 diff 预览与解压失败自动回滚', async () => {
+  // 1. 路径穿越（../ 与绝对路径）必须硬拦截
+  const evilHost = {
+    tool_archive_list: async () => ({
+      success: true,
+      data: {
+        format: 'zip',
+        encrypted: false,
+        totalEntries: 2,
+        totalUncompressedBytes: 200,
+        entries: [
+          { path: '../escape.txt', sizeBytes: 100, compressedBytes: 50, isDirectory: false, encrypted: false },
+          { path: '/etc/passwd', sizeBytes: 100, compressedBytes: 50, isDirectory: false, encrypted: false }
+        ]
+      }
+    })
+  }
+  const blocked = await backup.previewRestoreSnapshot('D:\\Backups\\evil.zip', 'D:\\Restore', evilHost)
   assert.equal(blocked.ok, false)
-  assert.equal(trashed.length, 1)
+  assert.deepEqual(blocked.blockedEntries, ['../escape.txt', '/etc/passwd'])
 
-  const failBridge = host(() => ({}), {
-    shell_trash_item: () => { throw new Error('文件正被占用') }
-  })
-  const failRes = await backup.deleteBackupSnapshot(`${vault}\\mine.zip`, failBridge)
-  assert.equal(failRes.ok, false)
-  assert.match(failRes.message, /文件正被占用/)
+  // 2. 冲突 diff 预览 + 覆盖前备份原文件 + 解压失败自动回滚
+  const copyCalls = []
+  const rollbackHost = {
+    tool_archive_list: async () => ({
+      success: true,
+      data: {
+        format: 'zip',
+        encrypted: false,
+        totalEntries: 3,
+        totalUncompressedBytes: 300,
+        entries: [
+          { path: 'ztools-snapshot-manifest.json', sizeBytes: 100, compressedBytes: 50, isDirectory: false, encrypted: false },
+          { path: '.gitconfig', sizeBytes: 120, compressedBytes: 60, isDirectory: false, encrypted: false },
+          { path: '.npmrc', sizeBytes: 80, compressedBytes: 40, isDirectory: false, encrypted: false }
+        ]
+      }
+    }),
+    filesystem_file_exists: async ({ path: p }) => ({ exists: p.endsWith('.gitconfig') }),
+    filesystem_copy_file: async (params) => {
+      copyCalls.push(params)
+      return { success: true }
+    },
+    tool_archive_extract: async () => ({ success: false, error: { code: 'DISK_FULL', message: '磁盘空间不足' } })
+  }
+
+  const preview = await backup.previewRestoreSnapshot('D:\\Backups\\snap.zip', 'D:\\Restore', rollbackHost)
+  assert.equal(preview.ok, true)
+  assert.equal(preview.entries.length, 2)
+  assert.equal(preview.conflicts.length, 1)
+  assert.equal(preview.conflicts[0].entryPath, '.gitconfig')
+  assert.equal(preview.newFiles.length, 1)
+
+  const restoreRes = await backup.restoreBackupSnapshot('D:\\Backups\\snap.zip', 'D:\\Restore', rollbackHost)
+  assert.equal(restoreRes.ok, false)
+  assert.equal(restoreRes.backedUpConflicts, 1)
+  assert.equal(restoreRes.rolledBack, true)
+  // 第 1 次复制：原文件 -> 回滚目录；第 2 次复制：回滚目录 -> 原文件（自动回滚）
+  assert.equal(copyCalls.length, 2)
+  assert.equal(copyCalls[0].sourcePath, 'D:\\Restore\\.gitconfig')
+  assert.equal(copyCalls[1].destinationPath, 'D:\\Restore\\.gitconfig')
 })

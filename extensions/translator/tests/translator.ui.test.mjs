@@ -2,9 +2,13 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { getDeclarativeBridge } from '@ztools/declarative-ui'
 import { createHost, mount, tick } from '../../shared/test-harness.mjs'
-import TranslatorCommand from '../dist/index.js'
+import TranslatorCommand, { TRANSLATE_DEBOUNCE_MS } from '../dist/index.js'
 
 const host = createHost()
+const waitTranslate = async () => {
+  await new Promise((r) => setTimeout(r, TRANSLATE_DEBOUNCE_MS + 40))
+  await tick(10)
+}
 
 function installTranslator(dict = { 请查收附件: 'Please find attached', meeting: '会议', 季度报告: 'Quarterly report' }) {
   host.ipc.translator_translate = async ({ text, sourceLanguage, targetLanguage }) => {
@@ -54,7 +58,7 @@ test('翻译成功：一行译文，Enter 复制译文，次动作复制原文�
   installTranslator()
   const view = await mount(TranslatorCommand, host)
   await view.search('请查收附件')
-  await tick(10)
+  await waitTranslate()
 
   const item = view.item('translation-result')
   assert.equal(item.props.title, 'Please find attached')
@@ -84,11 +88,11 @@ test('[故障注入] 未收录或接口失败：列表显示“未能翻译”�
   installTranslator()
   const view = await mount(TranslatorCommand, host)
   await view.search('meeting')
-  await tick(10)
+  await waitTranslate()
   assert.equal(view.item('translation-result').props.title, '会议')
 
   await view.search('Please find attached the quarterly financial report for your review.')
-  await tick(10)
+  await waitTranslate()
   const failed = view.item('translation-failed')
   assert.equal(failed.props.title, '未能翻译')
   assert.match(failed.props.subtitle, /宿主内部错误/)
@@ -114,8 +118,9 @@ test('[时序] 慢的旧请求晚于新请求返回时，不覆盖新输入的�
   }
   const view = await mount(TranslatorCommand, host)
   await view.search('meeting')
+  await waitTranslate()
   await view.search('请查收附件')
-  await tick(10)
+  await waitTranslate()
   assert.equal(view.item('translation-result').props.title, 'Please find attached')
   releaseSlow()
   await tick(10)
@@ -161,7 +166,7 @@ test('[故障注入] 复制失败时提示失败，不提示“已复制”', as
   installTranslator()
   const view = await mount(TranslatorCommand, host)
   await view.search('meeting')
-  await tick(10)
+  await waitTranslate()
   const bridge = getDeclarativeBridge()
   const realCopy = bridge.copyToClipboard
   bridge.copyToClipboard = async () => {
@@ -184,7 +189,7 @@ test('变量命名命令：中文经客户端翻译成英文后给出 camelCase�
   assert.match(view.item('translation-empty').props.title, /英文变量名/)
 
   await view.search('季度报告')
-  await tick(10)
+  await waitTranslate()
   const item = view.item('translation-result')
   assert.equal(item.props.title, 'quarterlyReport')
   assert.deepEqual(view.actions(item).map((a) => a.props.title).slice(0, 3), [
@@ -217,7 +222,7 @@ test('[故障注入] 读取翻译记录失败时显示失败原因，不影响�
   const failed = view.item('history-failed')
   assert.match(failed.props.subtitle, /本地数据库正被占用/)
   await view.search('meeting')
-  await tick(10)
+  await waitTranslate()
   assert.equal(view.item('translation-result').props.title, '会议')
   view.unmount()
 

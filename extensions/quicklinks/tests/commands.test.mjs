@@ -67,7 +67,7 @@ test('损坏数据和读取失败不替换为默认；新建无法覆盖原数�
   }
 })
 
-test('搜索与网址组快捷入口按类型筛选，切换类型清理旧查询', async () => {
+test('搜索与网址组快捷入口按类型筛选，切换类型保留当前查询', async () => {
   for (const [feature, category] of [['quicklinks-search-engines', 'search'], ['quicklinks-open-groups', 'group']]) {
     setup()
     const view = await mount(commands[feature])
@@ -75,7 +75,8 @@ test('搜索与网址组快捷入口按类型筛选，切换类型清理旧查�
       assert.equal(view.tree().props.searchBarAccessory.props.value, category)
       assert.ok(view.items().length > 0)
       await view.search('无结果'); await view.dropdown('all')
-      assert.equal(view.tree().props.searchText, '')
+      assert.equal(view.tree().props.searchText, '无结果')
+      await view.search('')
       assert.equal(view.items().length, getDefaultQuicklinks().length)
     } finally { view.unmount() }
   }
@@ -209,7 +210,7 @@ test('恢复默认需确认；保存失败提示失败且不显示成功', async
   await saveQuicklinks([{ id: 'mine', title: '自定义', link: 'https://example.com/' }])
   const before = data.get(key)
   const view = await mount(QuicklinksCommand)
-  const reset = () => view.tree().props.filterBar.actions.find((a) => a.id === 'reset-default').onAction()
+  const reset = () => view.run(null, '恢复默认预设')
   try {
     host.setConfirm(false); await reset()
     assert.equal(data.get(key), before); assert.equal(host.toasts.length, 0)
@@ -276,14 +277,14 @@ test('回归：主视图支持导出 JSON 到剪贴板与挂载 ImportQuicklinks
   const { host } = setup()
   const view = await mount(QuicklinksCommand)
   try {
-    // 1. 导出全部为 JSON
-    await view.run(view.item('ql-1'), '导出全部为 JSON')
+    // 1. 导出全部为 JSON（通过 List.actions 全局面板）
+    await view.run(null, '导出全部为 JSON')
     const exported = JSON.parse(host.clipboard.text)
     assert.ok(Array.isArray(exported) && exported.length === getDefaultQuicklinks().length)
     assert.equal(host.lastToast().style, 'SUCCESS')
 
     // 2. 通过主视图动作打开 ImportQuicklinksForm 导入 JSON
-    await view.run(view.item('ql-1'), '导入 JSON')
+    await view.run(null, '导入 JSON')
     const form = await mountPushed(host)
     try {
       assert.equal(form.tree().type, 'Form')

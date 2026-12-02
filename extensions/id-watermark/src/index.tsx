@@ -111,9 +111,12 @@ export function IdWatermarkCommand({ clipboardFirst = false }: { clipboardFirst?
       {clipboardFirst ? <Action title={t('actionReadClipboard')} icon={Icon.Clipboard} onAction={() => load(true)} /> : <Action title={t('actionPickImage')} icon={Icon.Folder} onAction={() => load(false)} />}
       {clipboardFirst ? <Action title={t('actionPickImage')} icon={Icon.Folder} onAction={() => load(false)} /> : <Action title={t('actionReadClipboard')} icon={Icon.Clipboard} onAction={() => load(true)} />}
     </ActionPanel>}
-    filterBar={{ summaryText: status, actions: [
-      { id: 'pick', title: t('barPickImage'), onAction: () => load(false) },
-      { id: 'clipboard', title: t('barReadClipboard'), onAction: () => load(true) }
+    filterBar={{ summaryText: status, actions: image ? [
+      { id: 'pick', title: t('barPickImage'), style: 'secondary', onAction: () => load(false) },
+      { id: 'generate', title: clipboardFirst ? t('barCopyWatermark') : t('barSaveWatermark'), style: 'primary', disabled: loading, onAction: () => output(clipboardFirst) }
+    ] : [
+      { id: 'pick', title: t('barPickImage'), style: 'secondary', onAction: () => load(false) },
+      { id: 'clipboard', title: t('barReadClipboard'), style: 'secondary', onAction: () => load(true) }
     ] }}
     workbenchPanel={{ title: t('panelTitle'), fields: [
       { id: 'template', label: t('fieldTemplate'), type: 'select', value: templateId, options: presets.map(p => ({ label: p.scenarioTag, value: p.id })), onChange: (value: unknown) => { if (!pending.current && presets.some(p => p.id === value)) setTemplateId(String(value)) } },

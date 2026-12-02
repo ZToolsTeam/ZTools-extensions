@@ -2,11 +2,9 @@ import { t } from './i18n.js'
 import { HOST_SERVICE_LABEL_ZH } from './unlock-labels.zh-data.js'
 import {
   callHostTransport,
-  invokePluginService,
   openRealPath,
   readRealClipboardText,
   showRealItemInFolder,
-  trashRealItem,
   writeRealClipboardText
 } from './native-ipc.js'
 import type {
@@ -20,7 +18,19 @@ import type {
 } from './types.js'
 import { resolveErrorMessage } from './error-i18n.js'
 
-export const FILE_UNLOCK_PLUGIN_NAME = 'FileUnlockPlugin'
+/** 缓存最近一次 file_unlock inspect 返回的会话 ID（按归一化目标路径索引） */
+const activeSessionByPath = new Map<string, string>()
+
+function sessionPathKey(targetPath: string): string {
+  return sanitizeInputPath(targetPath).replace(/[\\/]+$/, '').toLowerCase()
+}
+
+function formatDriveBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB', 'TB']
+  const idx = Math.min(Math.floor(Math.log(bytes) / Math.log(1024)), units.length - 1)
+  return `${(bytes / Math.pow(1024, idx)).toFixed(idx === 0 ? 0 : 1)} ${units[idx] ?? 'B'}`
+}
 
 export const CRITICAL_KERNEL_PROCESS_NAMES = new Set([
   'system',
@@ -154,13 +164,16 @@ export function normalizeLockingProcess(
   const pid = Number(raw.pid ?? 0)
   const name = String(raw.name ?? `PID-${pid}`).trim()
   const executablePath = String(raw.executablePath ?? name).trim()
-  const lockedPath = String(raw.lockedPath ?? fallbackTargetPath).trim()
-  const isProtected = Boolean(raw.isProtected) || isKernelProtectedProcess(pid, name)
-  const serviceTypeLabel = resolveServiceTypeLabel(
-    pid,
-    name,
-    typeof raw.serviceTypeLabel === 'string' ? raw.serviceTypeLabel : undefined
-  )
+  const rawPaths = Array.isArray(raw.paths) ? raw.paths.filter((p): p is string => typeof p === 'string' && Boolean(p.trim())) : []
+  const lockedPath = String(raw.lockedPath ?? rawPaths[0] ?? fallbackTargetPath).trim()
+  const isProtected = Boolean(raw.isProtected ?? raw.protected) || isKernelProtectedProcess(pid, name)
+  const rawServiceType =
+    typeof raw.serviceTypeLabel === 'string'
+      ? raw.serviceTypeLabel
+      : typeof raw.serviceType === 'string'
+        ? raw.serviceType
+        : undefined
+  const serviceTypeLabel = resolveServiceTypeLabel(pid, name, rawServiceType)
   const rawHandle = String(raw.handleType ?? 'file').toLowerCase()
   const handleType: HandleKind =
     rawHandle === 'directory' || rawHandle === 'dll' || rawHandle === 'unknown'
@@ -194,15 +207,14 @@ export async function listRemovableDrives(hostOverride?: unknown): Promise<Remov
   return (await loadRemovableDrives(hostOverride)).drives
 }
 
-/** 读取外接磁盘：失败或列表不完整时带上原因，由界面提示，不能静默显示为“没有外接磁盘” */
+/** 读取外接磁盘：统一经 file_unlock 专用 IPC 查询，失败或列表不完整时带上原因 */
 export async function loadRemovableDrives(hostOverride?: unknown): Promise<{ drives: RemovableDriveItem[]; error?: string; warning?: string }> {
-  const res = await invokePluginService<{ ok?: boolean; drives?: Array<Record<string, unknown>>; error?: string; warning?: string }>(
-    FILE_UNLOCK_PLUGIN_NAME,
-    'listRemovableDrives',
-    {},
+  const res = await callHostTransport<{ success?: boolean; drives?: Array<Record<string, unknown>>; error?: string; warning?: string }>(
+    'file_unlock',
+    { action: 'drives' },
     hostOverride
   )
-  if (!res.ok || !res.data || res.data.ok === false || !Array.isArray(res.data.drives)) {
+  if (!res.ok || !res.data || res.data.success === false || !Array.isArray(res.data.drives)) {
     return { drives: [], error: resolveErrorMessage(res.data?.error ? res.data : res, t('errLoadDrivesFailed')) }
   }
   const warning = typeof res.data.warning === 'string' && res.data.warning ? res.data.warning : undefined
@@ -211,14 +223,19 @@ export async function loadRemovableDrives(hostOverride?: unknown): Promise<{ dri
 
 function normalizeDrives(list: Array<Record<string, unknown>>): RemovableDriveItem[] {
   return list
-    .map((d) => ({
-      mount: String(d.mount ?? ''),
-      label: String(d.label ?? t('removableDriveDefaultLabel')),
-      totalBytes: Number(d.totalBytes ?? 0),
-      freeBytes: Number(d.freeBytes ?? 0),
-      totalText: String(d.totalText ?? '0 B'),
-      freeText: String(d.freeText ?? '0 B')
-    }))
+    .map((d) => {
+      const mount = String(d.mount ?? d.path ?? '')
+      const totalBytes = Number(d.totalBytes ?? 0)
+      const freeBytes = Number(d.freeBytes ?? 0)
+      return {
+        mount,
+        label: String(d.label || '') || t('removableDriveDefaultLabel'),
+        totalBytes,
+        freeBytes,
+        totalText: typeof d.totalText === 'string' && d.totalText ? d.totalText : formatDriveBytes(totalBytes),
+        freeText: typeof d.freeText === 'string' && d.freeText ? d.freeText : formatDriveBytes(freeBytes)
+      }
+    })
     .filter((d) => Boolean(d.mount))
 }
 
@@ -233,8 +250,7 @@ function extractErrorCode(errorMsg?: string, rawCode?: unknown): string {
 
 export async function inspectTargetLocks(
   rawTargetPath: string,
-  hostOverride?: unknown,
-  extraParams: Record<string, unknown> = {}
+  hostOverride?: unknown
 ): Promise<FileUnlockInspectionResult> {
   const validation = validateTargetPath(rawTargetPath)
   if (!validation.valid) {
@@ -249,19 +265,15 @@ export async function inspectTargetLocks(
     }
   }
 
-  const res = await invokePluginService<Record<string, unknown>>(
-    FILE_UNLOCK_PLUGIN_NAME,
-    'inspectLocks',
-    {
-      targetPath: validation.normalizedPath,
-      ...extraParams
-    },
+  const res = await callHostTransport<Record<string, unknown>>(
+    'file_unlock',
+    { action: 'inspect', targetPath: validation.normalizedPath },
     hostOverride
   )
 
-  if (!res.ok || !res.data || res.data.ok === false) {
-    const rawErrText = String(res.data?.error ?? res.error ?? res.message ?? '')
-    const errCode = extractErrorCode(rawErrText, res.data?.errorCode)
+  if (!res.ok || !res.data || res.data.success === false) {
+    const rawErrText = String(res.data?.error ?? res.error ?? '')
+    const errCode = extractErrorCode(rawErrText, res.data?.errorCode ?? res.errorCode)
     return {
       ok: false,
       targetPath: validation.normalizedPath,
@@ -273,13 +285,13 @@ export async function inspectTargetLocks(
     }
   }
 
-  const rawList = Array.isArray(res.data.processes)
-    ? res.data.processes
-    : Array.isArray(res.data.lockingProcesses)
-      ? res.data.lockingProcesses
-      : []
-
+  const rawList = Array.isArray(res.data.processes) ? res.data.processes : []
   const resolvedTarget = String(res.data.targetPath ?? validation.normalizedPath)
+  if (typeof res.data.sessionId === 'string' && res.data.sessionId) {
+    activeSessionByPath.set(sessionPathKey(validation.normalizedPath), res.data.sessionId)
+    activeSessionByPath.set(sessionPathKey(resolvedTarget), res.data.sessionId)
+  }
+
   const processes = rawList
     .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
     .map((item) => normalizeLockingProcess(item, resolvedTarget))
@@ -295,13 +307,70 @@ export async function inspectTargetLocks(
   }
 }
 
+async function ensureSessionId(targetPath: string, hostOverride?: unknown): Promise<string | null> {
+  const existing = activeSessionByPath.get(sessionPathKey(targetPath))
+  if (existing) return existing
+  const inspected = await inspectTargetLocks(targetPath, hostOverride)
+  if (!inspected.ok) return null
+  return activeSessionByPath.get(sessionPathKey(inspected.targetPath)) ?? activeSessionByPath.get(sessionPathKey(targetPath)) ?? null
+}
+
+async function performPostUnlockMutation(
+  sessionId: string,
+  targetPath: string,
+  options: { trashAfterUnlock?: boolean; renameTo?: string },
+  hostOverride?: unknown
+): Promise<{ ok: true; trashed: boolean; renamedPath?: string } | { ok: false; errorCode: string; error: string }> {
+  if (options.trashAfterUnlock) {
+    const trashRes = await callHostTransport<Record<string, unknown>>(
+      'file_unlock',
+      { action: 'trash', sessionId },
+      hostOverride
+    )
+    activeSessionByPath.delete(sessionPathKey(targetPath))
+    if (!trashRes.ok || !trashRes.data || trashRes.data.success === false || trashRes.data.status !== 'trashed') {
+      const rawErrText = String(trashRes.data?.error ?? trashRes.error ?? '')
+      return {
+        ok: false,
+        errorCode: extractErrorCode(rawErrText, trashRes.data?.errorCode ?? trashRes.errorCode ?? 'TRASH_FAILED'),
+        error: resolveErrorMessage(trashRes.data?.error ? trashRes.data : trashRes, t('errTrashFailed'))
+      }
+    }
+    return { ok: true, trashed: true }
+  }
+
+  if (options.renameTo) {
+    const renameRes = await callHostTransport<Record<string, unknown>>(
+      'file_unlock',
+      { action: 'rename', sessionId, name: options.renameTo },
+      hostOverride
+    )
+    activeSessionByPath.delete(sessionPathKey(targetPath))
+    if (!renameRes.ok || !renameRes.data || renameRes.data.success === false || renameRes.data.status !== 'renamed') {
+      const rawErrText = String(renameRes.data?.error ?? renameRes.error ?? '')
+      return {
+        ok: false,
+        errorCode: extractErrorCode(rawErrText, renameRes.data?.errorCode ?? renameRes.errorCode ?? 'RENAME_FAILED'),
+        error: resolveErrorMessage(renameRes.data?.error ? renameRes.data : renameRes, t('errUnlockPathFailed'))
+      }
+    }
+    return {
+      ok: true,
+      trashed: false,
+      ...(typeof renameRes.data.targetPath === 'string' ? { renamedPath: renameRes.data.targetPath } : {})
+    }
+  }
+
+  return { ok: true, trashed: false }
+}
+
 export async function unlockSingleProcess(
   proc: LockingProcessItem,
   targetPath: string,
   options: {
     trashAfterUnlock?: boolean
     renameTo?: string
-    extraParams?: Record<string, unknown>
+    mode?: 'graceful' | 'force'
   } = {},
   hostOverride?: unknown
 ): Promise<FileUnlockExecutionResult> {
@@ -327,23 +396,36 @@ export async function unlockSingleProcess(
     }
   }
 
-  const res = await invokePluginService<Record<string, unknown>>(
-    FILE_UNLOCK_PLUGIN_NAME,
-    'unlockPath',
-    {
+  const normalizedTarget = sanitizeInputPath(targetPath || proc.lockedPath)
+  const sessionId = await ensureSessionId(normalizedTarget, hostOverride)
+  if (!sessionId) {
+    return {
+      ok: false,
       pid: proc.pid,
       expectedName: proc.name,
-      targetPath: sanitizeInputPath(targetPath || proc.lockedPath),
-      trashAfterUnlock: Boolean(options.trashAfterUnlock),
-      ...(options.renameTo ? { renameTo: options.renameTo } : {}),
-      ...(options.extraParams ?? {})
+      unlockedCount: 0,
+      skippedProtectedCount: 0,
+      errorCode: 'LOCK_RECHECK_FAILED',
+      error: t('errInspectLocksFailed')
+    }
+  }
+
+  const res = await callHostTransport<Record<string, unknown>>(
+    'file_unlock',
+    {
+      action: 'terminate',
+      sessionId,
+      pids: [proc.pid],
+      mode: options.mode ?? 'force'
     },
     hostOverride
   )
 
-  if (!res.ok || !res.data || res.data.ok === false) {
-    const rawErrText = String(res.data?.error ?? res.error ?? res.message ?? '')
-    const errCode = extractErrorCode(rawErrText, res.data?.errorCode)
+  if (!res.ok || !res.data || res.data.success === false) {
+    const failures = Array.isArray(res.data?.failures) ? (res.data.failures as Array<Record<string, unknown>>) : []
+    const firstFailureMsg = typeof failures[0]?.message === 'string' ? failures[0].message : ''
+    const rawErrText = firstFailureMsg || String(res.data?.refreshError ?? res.data?.error ?? res.error ?? '')
+    const errCode = extractErrorCode(rawErrText, res.data?.errorCode ?? res.errorCode)
     return {
       ok: false,
       pid: proc.pid,
@@ -351,7 +433,22 @@ export async function unlockSingleProcess(
       unlockedCount: 0,
       skippedProtectedCount: errCode === 'PROCESS_PROTECTED' ? 1 : 0,
       errorCode: errCode,
-      error: resolveErrorMessage(res.data?.error ? res.data : res, t('errUnlockPathFailed'))
+      error: resolveErrorMessage(rawErrText ? { error: rawErrText, errorCode: errCode } : res, t('errUnlockPathFailed'))
+    }
+  }
+
+  const explorerRestarted = Boolean(res.data.explorerRestarted)
+  const post = await performPostUnlockMutation(sessionId, normalizedTarget, options, hostOverride)
+  if (!post.ok) {
+    return {
+      ok: false,
+      pid: proc.pid,
+      expectedName: proc.name,
+      unlockedCount: 1,
+      skippedProtectedCount: 0,
+      explorerRestarted,
+      errorCode: post.errorCode,
+      error: post.error
     }
   }
 
@@ -361,9 +458,9 @@ export async function unlockSingleProcess(
     expectedName: proc.name,
     unlockedCount: 1,
     skippedProtectedCount: 0,
-    explorerRestarted: Boolean(res.data.explorerRestarted),
-    trashed: Boolean(res.data.trashed),
-    ...(typeof res.data.renamedPath === 'string' ? { renamedPath: res.data.renamedPath } : {})
+    explorerRestarted,
+    trashed: post.trashed,
+    ...(post.renamedPath ? { renamedPath: post.renamedPath } : {})
   }
 }
 
@@ -373,7 +470,7 @@ export async function unlockAllProcesses(
   options: {
     trashAfterUnlock?: boolean
     renameTo?: string
-    extraParams?: Record<string, unknown>
+    mode?: 'graceful' | 'force'
   } = {},
   hostOverride?: unknown
 ): Promise<FileUnlockExecutionResult> {
@@ -401,54 +498,66 @@ export async function unlockAllProcesses(
     }
   }
 
-  if (killable.length === 0 && options.trashAfterUnlock) {
-    const trashRes = await trashRealItem(validation.normalizedPath, hostOverride)
-    if (!trashRes.ok) {
-      return {
-        ok: false,
-        unlockedCount: 0,
-        skippedProtectedCount: 0,
-        errorCode: 'TRASH_FAILED',
-        error: resolveErrorMessage(trashRes, t('errTrashFailed'))
-      }
-    }
+  const sessionId = await ensureSessionId(validation.normalizedPath, hostOverride)
+  if (!sessionId) {
     return {
-      ok: true,
+      ok: false,
       unlockedCount: 0,
-      skippedProtectedCount: 0,
-      trashed: true
+      skippedProtectedCount: protectedCount,
+      errorCode: 'LOCK_RECHECK_FAILED',
+      error: t('errInspectLocksFailed')
     }
   }
 
   let unlockedCount = 0
   let explorerRestarted = false
-  let trashed = false
-  let renamedPath: string | undefined
 
-  for (let i = 0; i < killable.length; i++) {
-    const proc = killable[i]!
-    const isLast = i === killable.length - 1
-    const singleRes = await unlockSingleProcess(
-      proc,
-      validation.normalizedPath,
+  if (killable.length > 0) {
+    const res = await callHostTransport<Record<string, unknown>>(
+      'file_unlock',
       {
-        trashAfterUnlock: Boolean(isLast && options.trashAfterUnlock && protectedCount === 0),
-        renameTo: isLast && protectedCount === 0 ? options.renameTo : undefined,
-        extraParams: options.extraParams
+        action: 'terminate',
+        sessionId,
+        pids: killable.map((p) => p.pid),
+        mode: options.mode ?? 'force'
       },
       hostOverride
     )
-    if (!singleRes.ok) {
+    const terminated = Array.isArray(res.data?.terminated) ? res.data.terminated.length : 0
+    unlockedCount = terminated
+    explorerRestarted = Boolean(res.data?.explorerRestarted)
+    if (!res.ok || !res.data || res.data.success === false) {
+      const failures = Array.isArray(res.data?.failures) ? (res.data.failures as Array<Record<string, unknown>>) : []
+      const firstFailureMsg = typeof failures[0]?.message === 'string' ? failures[0].message : ''
+      const rawErrText = firstFailureMsg || String(res.data?.refreshError ?? res.data?.error ?? res.error ?? '')
+      const errCode = extractErrorCode(rawErrText, res.data?.errorCode ?? res.errorCode)
       return {
-        ...singleRes,
+        ok: false,
         unlockedCount,
-        skippedProtectedCount: protectedCount + singleRes.skippedProtectedCount
+        skippedProtectedCount: protectedCount,
+        explorerRestarted,
+        errorCode: errCode,
+        error: resolveErrorMessage(rawErrText ? { error: rawErrText, errorCode: errCode } : res, t('errUnlockPathFailed'))
       }
     }
-    unlockedCount += 1
-    if (singleRes.explorerRestarted) explorerRestarted = true
-    if (singleRes.trashed) trashed = true
-    if (singleRes.renamedPath) renamedPath = singleRes.renamedPath
+  }
+
+  let trashed = false
+  let renamedPath: string | undefined
+  if (protectedCount === 0 && (options.trashAfterUnlock || options.renameTo)) {
+    const post = await performPostUnlockMutation(sessionId, validation.normalizedPath, options, hostOverride)
+    if (!post.ok) {
+      return {
+        ok: false,
+        unlockedCount,
+        skippedProtectedCount: protectedCount,
+        explorerRestarted,
+        errorCode: post.errorCode,
+        error: post.error
+      }
+    }
+    trashed = post.trashed
+    renamedPath = post.renamedPath
   }
 
   return {
@@ -464,18 +573,42 @@ export async function unlockAllProcesses(
 export async function unlockAndTrashTarget(
   processes: LockingProcessItem[],
   targetPath: string,
-  hostOverride?: unknown,
-  extraParams: Record<string, unknown> = {}
+  hostOverride?: unknown
 ): Promise<FileUnlockExecutionResult> {
   return unlockAllProcesses(
     processes,
     targetPath,
-    {
-      trashAfterUnlock: true,
-      extraParams
-    },
+    { trashAfterUnlock: true },
     hostOverride
   )
+}
+
+export async function ejectRemovableDrive(
+  drive: string,
+  hostOverride?: unknown
+): Promise<{ ok: boolean; drive: string; ejected: boolean; error?: string }> {
+  const res = await callHostTransport<Record<string, unknown>>(
+    'file_unlock',
+    { action: 'eject', drive: sanitizeInputPath(drive) },
+    hostOverride
+  )
+  if (!res.ok || !res.data || res.data.success === false || res.data.ejected !== true) {
+    return {
+      ok: false,
+      drive,
+      ejected: false,
+      error: resolveErrorMessage(res.data?.error ? res.data : res, t('errUnlockPathFailed'))
+    }
+  }
+  return { ok: true, drive: String(res.data.drive ?? drive), ejected: true }
+}
+
+export async function finishWindowsUnlockSession(
+  action: 'cancel' | 'close',
+  hostOverride?: unknown
+): Promise<void> {
+  if (action === 'close') activeSessionByPath.clear()
+  await callHostTransport('file_unlock', { action }, hostOverride)
 }
 
 export function filterLockingProcesses(

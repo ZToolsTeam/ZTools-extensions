@@ -1,39 +1,88 @@
 /**
- * 批量视频转换：业务逻辑层
+ * 批量视频处理业务逻辑层（基于宿主 media.probe / media.transcode 薄原语）
  *
- * - 视频由用户通过选择文件、选择文件夹或拖入导入（不自动扫描本机目录）
- * - 三类任务：转换视频格式（MP4 / MKV / MOV / WebM）、转 GIF、提取音频（MP3 / M4A / WAV）
- * - 逐个文件调用宿主媒体处理接口：宿主用本机已安装的 ffmpeg，按输出文件扩展名使用 ffmpeg 默认参数编码，
- *   不接受画质、分辨率、码率等参数，单个文件最多运行 60 秒
- * - 每个文件都显式指定输出路径，并在输出前避开已存在的同名文件：宿主处理失败时会删除输出位置上的文件，
- *   输出路径绝不能指向用户已有的文件
- * - 只展示宿主返回的真实结果（输出路径、大小），不做体积估算
+ * - 纯宿主薄原语架构：由主进程统一管理长耗时转码生命周期与取消，无客户端短超时截断
+ * - 支持格式转换、编码器、码率、帧率、缩放、时间裁切、抽音轨、去音轨、转 GIF、图片水印
+ * - 决策 7 特性探测门禁：
+ *   * rotate / flip / crop 仅在宿主 optionalExtensions 包含 'geometry' 时才展示并发送
+ *   * speedFactor 仅在宿主 optionalExtensions 包含 'speed' 时才展示并发送
+ * - 支持 tool_runtime_ensure 按需拉取引擎与 tool_task_cancel 长任务取消
  */
 
-import {
-  callHostTransport,
-  formatBytes,
-  invokeDllPluginCapability,
-  nextMessageId
-} from './native-ipc.js'
+import { t } from './i18n.js'
+import { resolveErrorMessage } from './error-i18n.js'
 import {
   collectFolderFiles,
-  friendlyFileError,
   isVolumeRoot,
   pickFiles,
   pickFolder
 } from './file-import.js'
-import type { FileImportOptions, FileImportResult, FileImportRules, FileImportTransport, ImportedFile } from './file-import.js'
-import { t } from './i18n.js'
-import { extractErrorCode, extractHostCode, resolveErrorMessage } from './error-i18n.js'
+import type {
+  FileImportOptions,
+  FileImportResult,
+  FileImportRules,
+  FileImportTransport,
+  ImportedFile
+} from './file-import.js'
+import {
+  asRecord,
+  callHostTransport,
+  cancelRuntimeTask,
+  ensureRuntimeCapabilities,
+  findCapability,
+  formatBytes,
+  hasCapabilityExtension,
+  isRealElectronHost,
+  nextMessageId,
+  queryRuntimeCapabilities,
+  runMediaTranscodeTask,
+  showRealItemInFolder,
+  type ToolCapabilityStatus
+} from './tool-runtime.js'
 
-export { formatBytes } from './native-ipc.js'
+export { formatBytes, isRealElectronHost }
+
+export const MEDIA_PROBE_PRIMITIVE_ID = 'media.probe' as const
+export const MEDIA_TRANSCODE_PRIMITIVE_ID = 'media.transcode' as const
+export const OUTPUT_SUFFIX = '_ztools'
+
+export const FORBIDDEN_TARGET_PATTERN =
+  /(?:^|[\\/])Windows[\\/]System32(?:[\\/]|$)|(?:^|[\\/])\.\.(?:[\\/]|$)/i
+
+export const INPUT_VIDEO_EXTENSIONS = ['.mp4', '.mkv', '.mov', '.avi', '.flv', '.webm', '.wmv', '.ts', '.m4v'] as const
+export const VIDEO_IMPORT_SUPPORTED_TEXT = 'MP4 / MKV / MOV / AVI / FLV / WebM / WMV / TS / M4V'
+export const DERIVED_OUTPUT_REGEX = /_ztools(?:_\d+){0,2}\.[a-z0-9]+$/i
 
 export type VideoTaskId = 'convert-video' | 'to-gif' | 'extract-audio'
+export type MediaContainerFormat = 'mp4' | 'mkv' | 'mov' | 'webm' | 'mp3' | 'aac' | 'flac' | 'wav' | 'ogg' | 'gif'
+export type MediaVideoCodec = 'h264' | 'hevc' | 'vp9' | 'av1' | 'copy'
+export type MediaAudioCodec = 'aac' | 'mp3' | 'opus' | 'flac' | 'pcm' | 'copy'
+export type MediaWatermarkPosition = 'top-left' | 'top-right' | 'bottom-left' | 'bottom-right' | 'center'
+export type MediaRotateDegrees = 90 | 180 | 270
+export type MediaFlipMode = 'horizontal' | 'vertical' | 'both'
+
+export interface MediaCropOption {
+  x: number
+  y: number
+  width: number
+  height: number
+}
+
+export interface VideoExtensionsSupport {
+  geometry: boolean
+  speed: boolean
+}
+
+export interface VideoCapabilityState {
+  probeStatus: ToolCapabilityStatus
+  transcodeStatus: ToolCapabilityStatus
+  overallStatus: ToolCapabilityStatus
+  extensions: VideoExtensionsSupport
+  error?: string
+}
 
 export interface OutputFormatOption {
-  /** 输出扩展名（小写，不带点） */
-  value: string
+  value: MediaContainerFormat
   label: string
 }
 
@@ -42,204 +91,81 @@ export interface VideoTask {
   title: string
   subtitle: string
   tag: string
-  /** 宿主媒体接口的方法名 */
-  method: string
   formats: OutputFormatOption[]
 }
 
-export interface NativeInvocationResult {
-  ok: boolean
-  pluginName: string
-  method: string
-  data?: unknown
-  error?: string
-  fromFallback?: boolean
+export interface VideoProbeMetadata {
+  displayName: string
+  container?: string
+  durationSec?: number
+  sizeBytes: number
+  bitrateBps?: number
+  videoCodec?: string
+  audioCodec?: string
+  width?: number
+  height?: number
+  frameRate?: number
 }
 
-export interface VideoProcessDone {
-  status: 'done'
-  outputPath: string
-  outputBytes: number
+export interface VideoProcessSettings {
+  taskId: VideoTaskId
+  format: MediaContainerFormat
+  videoCodec?: MediaVideoCodec
+  audioCodec?: MediaAudioCodec
+  videoBitrateKbps?: number
+  audioBitrateKbps?: number
+  frameRate?: number
+  scaleWidth?: number
+  scaleHeight?: number
+  stripAudio?: boolean
+  trimStartSec?: number
+  trimEndSec?: number
+  watermarkPath?: string
+  watermarkPosition?: MediaWatermarkPosition
+  watermarkOpacity?: number
+  watermarkMarginPx?: number
+  /** 仅当 optionalExtensions 包含 'geometry' 时发送 */
+  rotate?: MediaRotateDegrees
+  /** 仅当 optionalExtensions 包含 'geometry' 时发送 */
+  flip?: MediaFlipMode
+  /** 仅当 optionalExtensions 包含 'geometry' 时发送 */
+  crop?: MediaCropOption
+  /** 仅当 optionalExtensions 包含 'speed' 时发送 */
+  speedFactor?: number
 }
 
-export interface VideoProcessFailed {
-  status: 'failed'
-  error: string
-}
-
-export type VideoProcessOutcome = VideoProcessDone | VideoProcessFailed
+export type VideoProcessOutcome =
+  | { status: 'done'; outputPath: string; outputBytes: number; durationMs: number }
+  | { status: 'cancelled' }
+  | { status: 'failed'; error: string }
 
 export interface RealVideoFileItem {
   id: string
   name: string
   path: string
-  /** 文件实际所在目录 */
   parentDir: string
   extension: string
-  /** 文件大小；读不到时为 null（界面显示「大小未识别」） */
   sizeBytes: number | null
+  probe?: VideoProbeMetadata
   result?: VideoProcessOutcome
+  progressPercent?: number
 }
 
-export interface VideoProcessSettings {
-  taskId: VideoTaskId
-  /** 输出扩展名，必须是该任务支持的格式 */
-  format: string
+export interface VideoBatchSummary {
+  total: number
+  done: number
+  failed: number
+  cancelled: number
+  outputBytes: number
+  firstError: string
 }
 
-export const DLL_PLUGIN_NAME = 'BatchVideoPlugin'
-export const FORBIDDEN_TARGET_PATTERN = new RegExp('\\\\Windows\\\\System32|\\.\\.\\\\|\\.\\./', 'i')
-export function getForbiddenReason(): string {
-  return t('forbiddenReason')
-}
-/** 宿主对单个文件运行 ffmpeg 的时限（秒），超时后宿主中止 ffmpeg 并删除未完成的输出 */
-export const HOST_FFMPEG_LIMIT_SECONDS = 60
-/** 等待宿主返回处理结果的时限：在宿主 ffmpeg 时限之外留出检测 ffmpeg、写盘与回传的时间 */
-export const TRANSCODE_IPC_TIMEOUT_MS = 75_000
-/** 输出文件名后缀：<原文件名>_ztools.<扩展名> */
-export const OUTPUT_SUFFIX = '_ztools'
-const MAX_PLAIN_NAME_ATTEMPTS = 20
-const MAX_TAGGED_NAME_ATTEMPTS = 50
-
-export function getVideoTasks(): VideoTask[] {
-  return [
-    {
-      id: 'convert-video',
-      title: t('taskConvertTitle'),
-      subtitle: t('taskConvertSub'),
-      tag: t('taskConvertTag'),
-      method: 'BatchConvertFormat',
-      formats: [
-        { value: 'mp4', label: 'MP4' },
-        { value: 'mkv', label: 'MKV' },
-        { value: 'mov', label: 'MOV' },
-        { value: 'webm', label: 'WebM' }
-      ]
-    },
-    {
-      id: 'to-gif',
-      title: t('taskGifTitle'),
-      subtitle: t('taskGifSub'),
-      tag: t('taskGifTag'),
-      method: 'BatchConvertToGif',
-      formats: [{ value: 'gif', label: 'GIF' }]
-    },
-    {
-      id: 'extract-audio',
-      title: t('taskAudioTitle'),
-      subtitle: t('taskAudioSub'),
-      tag: t('taskAudioTag'),
-      method: 'BatchExtractAudio',
-      formats: [
-        { value: 'mp3', label: 'MP3' },
-        { value: 'm4a', label: 'M4A' },
-        { value: 'wav', label: t('formatWavUncompressed') }
-      ]
-    }
-  ]
-}
-
-export function getVideoTask(id: string): VideoTask {
-  const tasks = getVideoTasks()
-  return tasks.find(task => task.id === id) || tasks[0]!
-}
-
-/** 任务支持该输出格式时返回规范化的扩展名，否则返回 null */
-export function resolveOutputFormat(task: VideoTask, format: string): string | null {
-  const value = String(format || '').trim().toLowerCase().replace(/^\./, '')
-  return task.formats.some(f => f.value === value) ? value : null
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === 'object' && value !== null && !Array.isArray(value)
-}
-
-function errorText(err: unknown): string {
-  return err instanceof Error ? err.message : String(err)
-}
-
-function checkStringParam(key: string, val: string): string | null {
-  if (val.length > 4096) return t('errParamTooLong', { key })
-  if (FORBIDDEN_TARGET_PATTERN.test(val)) return t('errSecurityIntercepted', { reason: t('forbiddenReason') })
-  return null
-}
-
-export function validateInvocationPayload(method: string, params: unknown): { valid: boolean; error?: string } {
-  if (typeof method !== 'string' || method.trim().length === 0) {
-    return { valid: false, error: t('errInvalidMethodEmpty') }
-  }
-  if (method.length > 128 || !/^[A-Za-z0-9_]+$/.test(method.trim())) {
-    return { valid: false, error: t('errInvalidMethodFormat') }
-  }
-  if (!isRecord(params)) {
-    return { valid: false, error: t('errInvalidParamsObject') }
-  }
-
-  for (const [key, val] of Object.entries(params)) {
-    if (typeof val === 'string') {
-      const problem = checkStringParam(key, val)
-      if (problem) return { valid: false, error: problem }
-    } else if (Array.isArray(val)) {
-      for (const item of val) {
-        if (typeof item !== 'string') continue
-        const problem = checkStringParam(key, item)
-        if (problem) return { valid: false, error: problem }
-      }
-    } else if (typeof val === 'number') {
-      if (!Number.isFinite(val) || val < -1000 || val > 100_000_000) {
-        return { valid: false, error: t('errParamOutOfRange', { key }) }
-      }
-    }
-  }
-
-  return { valid: true }
-}
-
-type TransportMethod = (request: Record<string, unknown>) => Promise<unknown>
-
-/**
- * 宿主通道默认 10 秒超时，而转码要等 ffmpeg 跑完（宿主上限 60 秒）：给 dllplugin_call 显式设置等待时限。
- * 当前环境没有宿主通道（未连接客户端）时返回 undefined，由调用方按宿主不可用报告失败。
- */
-function createLongRunningBridge(): Record<string, unknown> | undefined {
-  if (typeof window === 'undefined') return undefined
-  const w = window as unknown as {
-    __ztoolsElectron?: { transport?: { methods?: Record<string, unknown> } }
-    ztools?: { transport?: { methods?: Record<string, unknown> } }
-  }
-  const methods = w.__ztoolsElectron?.transport?.methods || w.ztools?.transport?.methods
-  const call = methods?.dllplugin_call
-  if (typeof call !== 'function') return undefined
-  return {
-    __isRealHost: true,
-    dllplugin_call: (params: Record<string, unknown>) =>
-      (call as TransportMethod)({
-        messageId: nextMessageId('dllplugin_call'),
-        params,
-        timeoutMs: TRANSCODE_IPC_TIMEOUT_MS
-      })
-  }
-}
-
-export async function invokeNativeCapability(
-  method: string,
-  params: Record<string, unknown>,
-  hostBridge?: unknown
-): Promise<NativeInvocationResult> {
-  const check = validateInvocationPayload(method, params)
-  if (!check.valid) {
-    throw new Error(resolveErrorMessage(check, t('errValidationFailed')))
-  }
-  const bridge = hostBridge ?? createLongRunningBridge()
-  const res = await invokeDllPluginCapability(DLL_PLUGIN_NAME, method, params, bridge)
-  return {
-    ok: res.ok,
-    pluginName: DLL_PLUGIN_NAME,
-    method: method.trim(),
-    data: res.data ?? undefined,
-    error: res.error,
-    fromFallback: res.fromFallback
-  }
+const AUDIO_FORMAT_CODEC: Readonly<Record<string, MediaAudioCodec>> = {
+  mp3: 'mp3',
+  aac: 'aac',
+  flac: 'flac',
+  wav: 'pcm',
+  ogg: 'opus'
 }
 
 function splitPath(filePath: string): { dirWithSep: string; dir: string; fileName: string; base: string; ext: string } {
@@ -257,59 +183,312 @@ export function fileNameOf(filePath: string): string {
   return splitPath(filePath).fileName
 }
 
-/** 在源文件同目录生成 <原文件名><后缀>.<扩展名> */
+export function formatDuration(seconds: number | undefined): string {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return t('durationUnknown')
+  const total = Math.round(seconds)
+  const hrs = Math.floor(total / 3600)
+  const mins = Math.floor((total % 3600) / 60)
+  const secs = total % 60
+  if (hrs > 0) return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+}
+
+export function getVideoTasks(): VideoTask[] {
+  return [
+    {
+      id: 'convert-video',
+      title: t('taskConvertTitle'),
+      subtitle: t('taskConvertSub'),
+      tag: t('taskConvertTag'),
+      formats: [
+        { value: 'mp4', label: 'MP4' },
+        { value: 'mkv', label: 'MKV' },
+        { value: 'mov', label: 'MOV' },
+        { value: 'webm', label: 'WebM' }
+      ]
+    },
+    {
+      id: 'to-gif',
+      title: t('taskGifTitle'),
+      subtitle: t('taskGifSub'),
+      tag: t('taskGifTag'),
+      formats: [{ value: 'gif', label: 'GIF' }]
+    },
+    {
+      id: 'extract-audio',
+      title: t('taskAudioTitle'),
+      subtitle: t('taskAudioSub'),
+      tag: t('taskAudioTag'),
+      formats: [
+        { value: 'mp3', label: 'MP3' },
+        { value: 'aac', label: 'AAC' },
+        { value: 'flac', label: 'FLAC' },
+        { value: 'wav', label: t('formatWavUncompressed') },
+        { value: 'ogg', label: 'OGG' }
+      ]
+    }
+  ]
+}
+
+export function getVideoTask(id: string): VideoTask {
+  const tasks = getVideoTasks()
+  return tasks.find((task) => task.id === id) || tasks[0]!
+}
+
+export function resolveOutputFormat(task: VideoTask, format: string): MediaContainerFormat | null {
+  const value = String(format || '').trim().toLowerCase().replace(/^\./, '')
+  const matched = task.formats.find((f) => f.value === value)
+  return matched ? matched.value : null
+}
+
+/** 解析裁剪文本 "x,y,width,height" */
+export function parseCropExpression(raw: string): { valid: boolean; crop?: MediaCropOption } {
+  const trimmed = String(raw || '').trim()
+  if (!trimmed) return { valid: true }
+  const parts = trimmed.split(/[,\s]+/).map((s) => Number(s))
+  if (parts.length !== 4 || parts.some((n) => !Number.isInteger(n))) {
+    return { valid: false }
+  }
+  const [x, y, width, height] = parts
+  if (x < 0 || y < 0 || width <= 0 || height <= 0) {
+    return { valid: false }
+  }
+  return { valid: true, crop: { x, y, width, height } }
+}
+
+/** 探测宿主 media.probe 与 media.transcode 能力及 optionalExtensions */
+export async function probeVideoCapabilities(hostOverride?: unknown): Promise<VideoCapabilityState> {
+  if (!isRealElectronHost(hostOverride)) {
+    return {
+      probeStatus: 'unsupported',
+      transcodeStatus: 'unsupported',
+      overallStatus: 'unsupported',
+      extensions: { geometry: false, speed: false },
+      error: t('errHostDisconnected')
+    }
+  }
+  const res = await queryRuntimeCapabilities(hostOverride)
+  if (!res.ok || !res.data) {
+    return {
+      probeStatus: 'unsupported',
+      transcodeStatus: 'unsupported',
+      overallStatus: 'unsupported',
+      extensions: { geometry: false, speed: false },
+      error: resolveErrorMessage(res, t('errHostDisconnected'))
+    }
+  }
+  const probeCap = findCapability(res.data, MEDIA_PROBE_PRIMITIVE_ID)
+  const transcodeCap = findCapability(res.data, MEDIA_TRANSCODE_PRIMITIVE_ID)
+  const probeStatus: ToolCapabilityStatus = probeCap?.status ?? 'unsupported'
+  const transcodeStatus: ToolCapabilityStatus = transcodeCap?.status ?? 'unsupported'
+
+  let overallStatus: ToolCapabilityStatus = 'ready'
+  if (probeStatus === 'unsupported' || transcodeStatus === 'unsupported') {
+    overallStatus = 'unsupported'
+  } else if (probeStatus === 'needs_provisioning' || transcodeStatus === 'needs_provisioning') {
+    overallStatus = 'needs_provisioning'
+  }
+
+  return {
+    probeStatus,
+    transcodeStatus,
+    overallStatus,
+    extensions: {
+      geometry: hasCapabilityExtension(res.data, MEDIA_TRANSCODE_PRIMITIVE_ID, 'geometry'),
+      speed: hasCapabilityExtension(res.data, MEDIA_TRANSCODE_PRIMITIVE_ID, 'speed')
+    }
+  }
+}
+
+/** 按需下载并准备视频引擎（tool_runtime_ensure） */
+export async function ensureVideoEngine(
+  hostOverride?: unknown
+): Promise<{ ok: boolean; status: ToolCapabilityStatus; provisioned: boolean; message: string }> {
+  if (!isRealElectronHost(hostOverride)) {
+    return { ok: false, status: 'unsupported', provisioned: false, message: t('errHostDisconnected') }
+  }
+  const ensured = await ensureRuntimeCapabilities([MEDIA_PROBE_PRIMITIVE_ID, MEDIA_TRANSCODE_PRIMITIVE_ID], hostOverride)
+  if (!ensured.ok) {
+    const reason = resolveErrorMessage(ensured, ensured.status || t('errHostDisconnected'))
+    return {
+      ok: false,
+      status: ensured.status,
+      provisioned: ensured.provisioned,
+      message: t('errProvisionFailed', { error: reason })
+    }
+  }
+  return { ok: true, status: 'ready', provisioned: ensured.provisioned, message: t('msgProvisionSuccess') }
+}
+
+/** 探测视频文件元数据（tool_media_probe） */
+export async function probeVideoFiles(
+  filePaths: readonly string[],
+  hostOverride?: unknown
+): Promise<{ ok: boolean; items: VideoProbeMetadata[]; error?: string }> {
+  if (!filePaths.length) return { ok: true, items: [] }
+  if (!isRealElectronHost(hostOverride)) {
+    return { ok: false, items: [], error: t('errHostDisconnected') }
+  }
+  const res = await callHostTransport<unknown>(
+    'tool_media_probe',
+    { inputs: filePaths.map((p) => ({ path: p })) },
+    hostOverride
+  )
+  if (!res.ok) {
+    return {
+      ok: false,
+      items: [],
+      error: t('errProbeFailed', { error: resolveErrorMessage(res, t('errHostDisconnected')) })
+    }
+  }
+  const rec = asRecord(res.data)
+  const rawItems = Array.isArray(rec?.items) ? rec.items : []
+  const items: VideoProbeMetadata[] = rawItems.map((raw) => {
+    const item = asRecord(raw) ?? {}
+    const streams = Array.isArray(item.streams) ? item.streams.map(asRecord) : []
+    const videoStream = streams.find((s) => s?.kind === 'video') ?? null
+    const audioStream = streams.find((s) => s?.kind === 'audio') ?? null
+    const durationSec = typeof item.durationSec === 'number' && Number.isFinite(item.durationSec) ? item.durationSec : undefined
+    const sizeBytes = typeof item.sizeBytes === 'number' && Number.isFinite(item.sizeBytes) && item.sizeBytes >= 0 ? item.sizeBytes : 0
+    const bitrateBps = typeof item.bitrateBps === 'number' && Number.isFinite(item.bitrateBps) ? item.bitrateBps : undefined
+    return {
+      displayName: typeof item.displayName === 'string' ? item.displayName : '',
+      ...(typeof item.container === 'string' ? { container: item.container } : {}),
+      ...(durationSec !== undefined ? { durationSec } : {}),
+      sizeBytes,
+      ...(bitrateBps !== undefined ? { bitrateBps } : {}),
+      ...(typeof videoStream?.codec === 'string' ? { videoCodec: videoStream.codec } : {}),
+      ...(typeof audioStream?.codec === 'string' ? { audioCodec: audioStream.codec } : {}),
+      ...(typeof videoStream?.width === 'number' ? { width: videoStream.width } : {}),
+      ...(typeof videoStream?.height === 'number' ? { height: videoStream.height } : {}),
+      ...(typeof videoStream?.frameRate === 'number' ? { frameRate: videoStream.frameRate } : {})
+    }
+  })
+  return { ok: true, items }
+}
+
+/**
+ * 构建 tool_media_transcode_run 请求载荷。
+ * 严格执行决策 7 特性探测门禁：
+ * - extensions.geometry 为 false 时，绝不包含 rotate / flip / crop 键
+ * - extensions.speed 为 false 时，绝不包含 speedFactor 键
+ */
+export function buildVideoTranscodeRequest(
+  inputPath: string,
+  outputPath: string,
+  settings: VideoProcessSettings,
+  extensions: VideoExtensionsSupport,
+  taskId?: string
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = {
+    ...(taskId ? { taskId } : {}),
+    input: { path: inputPath },
+    output: { path: outputPath },
+    overwrite: false,
+    container: settings.format
+  }
+
+  if (settings.taskId === 'extract-audio') {
+    payload.extractAudioOnly = true
+    const codec = settings.audioCodec ?? AUDIO_FORMAT_CODEC[settings.format]
+    if (codec) payload.audioCodec = codec
+    if (typeof settings.audioBitrateKbps === 'number' && settings.audioBitrateKbps > 0) {
+      payload.audioBitrateKbps = Math.round(settings.audioBitrateKbps)
+    }
+  } else {
+    if (settings.taskId === 'convert-video' && settings.videoCodec) {
+      payload.videoCodec = settings.videoCodec
+    }
+    if (settings.taskId === 'convert-video' && settings.audioCodec && !settings.stripAudio) {
+      payload.audioCodec = settings.audioCodec
+    }
+    if (settings.taskId === 'convert-video' && typeof settings.videoBitrateKbps === 'number' && settings.videoBitrateKbps > 0) {
+      payload.videoBitrateKbps = Math.round(settings.videoBitrateKbps)
+    }
+    if (typeof settings.frameRate === 'number' && settings.frameRate > 0) {
+      payload.frameRate = settings.frameRate
+    }
+    if (settings.taskId === 'convert-video' && settings.stripAudio === true) {
+      payload.stripAudio = true
+    }
+    if (
+      (typeof settings.scaleWidth === 'number' && settings.scaleWidth > 0) ||
+      (typeof settings.scaleHeight === 'number' && settings.scaleHeight > 0)
+    ) {
+      payload.scale = {
+        ...(typeof settings.scaleWidth === 'number' && settings.scaleWidth > 0 ? { width: Math.round(settings.scaleWidth) } : {}),
+        ...(typeof settings.scaleHeight === 'number' && settings.scaleHeight > 0 ? { height: Math.round(settings.scaleHeight) } : {}),
+        keepAspectRatio: true
+      }
+    }
+    if (settings.watermarkPath && settings.watermarkPath.trim() && settings.taskId === 'convert-video') {
+      payload.watermark = {
+        imageSlot: { path: settings.watermarkPath.trim() },
+        position: settings.watermarkPosition ?? 'bottom-right',
+        opacity: settings.watermarkOpacity ?? 0.85,
+        marginPx: settings.watermarkMarginPx ?? 16
+      }
+    }
+  }
+
+  // 时间裁切（允许 startSec === 0）
+  const hasStart = typeof settings.trimStartSec === 'number' && Number.isFinite(settings.trimStartSec) && settings.trimStartSec >= 0
+  const hasEnd = typeof settings.trimEndSec === 'number' && Number.isFinite(settings.trimEndSec) && settings.trimEndSec > 0
+  if (hasStart || hasEnd) {
+    payload.trim = {
+      ...(hasStart ? { startSec: settings.trimStartSec } : {}),
+      ...(hasEnd ? { endSec: settings.trimEndSec } : {})
+    }
+  }
+
+  // 决策 7 严格门禁：仅宿主上报 'geometry' 时允许发送 rotate / flip / crop
+  if (extensions.geometry && settings.taskId !== 'extract-audio') {
+    if (settings.rotate === 90 || settings.rotate === 180 || settings.rotate === 270) {
+      payload.rotate = settings.rotate
+    }
+    if (settings.flip === 'horizontal' || settings.flip === 'vertical' || settings.flip === 'both') {
+      payload.flip = settings.flip
+    }
+    if (settings.crop) {
+      payload.crop = { ...settings.crop }
+    }
+  }
+
+  // 决策 7 严格门禁：仅宿主上报 'speed' 时允许发送 speedFactor
+  if (extensions.speed) {
+    if (
+      typeof settings.speedFactor === 'number' &&
+      Number.isFinite(settings.speedFactor) &&
+      settings.speedFactor > 0 &&
+      settings.speedFactor !== 1
+    ) {
+      payload.speedFactor = settings.speedFactor
+    }
+  }
+
+  return payload
+}
+
 export function buildOutputCandidate(sourcePath: string, ext: string, suffix: string): string {
   const { dirWithSep, base } = splitPath(sourcePath)
   return `${dirWithSep}${base}${suffix}.${ext}`
 }
 
-/** 批次时间标记（YYYYMMDDHHmmss），宿主无法确认同名文件是否存在时用于生成不重复的文件名 */
 export function makeBatchTag(now: Date = new Date()): string {
   const pad = (n: number) => String(n).padStart(2, '0')
   return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
 }
 
-export type PathExistence = 'exists' | 'missing' | 'unknown'
-
-function probeFoundFile(data: unknown): boolean {
-  if (!isRecord(data) || !Array.isArray(data.items)) return false
-  return data.items.some(item => isRecord(item) && typeof item.path === 'string' && item.path.length > 0)
-}
-
-/**
- * 查询目标路径上是否已有文件：
- * 1. filesystem_file_exists 明确答复存在 / 不存在时直接采用（该接口要求读取授权，输出位置通常没有授权，会返回失败）；
- * 2. 再用宿主媒体接口读取该路径的文件信息，能读到说明文件已存在；读不到不能断定不存在，返回 unknown。
- */
-export async function checkPathExists(filePath: string, hostOverride?: unknown): Promise<PathExistence> {
+async function checkPathExists(filePath: string, hostOverride?: unknown): Promise<'exists' | 'missing' | 'unknown'> {
   const res = await callHostTransport<unknown>('filesystem_file_exists', { path: filePath }, hostOverride)
   if (res.ok) {
-    const data = res.data
-    const exists =
-      typeof data === 'boolean'
-        ? data
-        : isRecord(data) && typeof data.exists === 'boolean'
-          ? data.exists
-          : null
-    if (exists === true) return 'exists'
-    if (exists === false) return 'missing'
+    if (typeof res.data === 'boolean') return res.data ? 'exists' : 'missing'
+    const rec = asRecord(res.data)
+    if (typeof rec?.exists === 'boolean') return rec.exists ? 'exists' : 'missing'
   }
-  let probe: NativeInvocationResult
-  try {
-    probe = await invokeNativeCapability('Probe', { files: [filePath] }, hostOverride)
-  } catch {
-    // 路径没通过参数校验或宿主返回了损坏的数据：无法确认，交给调用方按「无法确认」处理
-    return 'unknown'
-  }
-  return probe.ok && probeFoundFile(probe.data) ? 'exists' : 'unknown'
+  return 'unknown'
 }
 
-/**
- * 选择不会覆盖已有文件的输出路径：
- * 1. 依次尝试 <名>_ztools、<名>_ztools_2 …，宿主明确答复不存在才使用；答复已存在就换下一个；
- * 2. 宿主无法确认时，改用带批次时间标记的文件名（<名>_ztools_<时间>），仍先确认它不是已有文件；
- * 同一批次内已分配的路径与源文件路径都不会重复使用。实在找不到可用名称时抛错，该文件不处理。
- */
 export async function chooseOutputPath(
   sourcePath: string,
   ext: string,
@@ -325,7 +504,7 @@ export async function chooseOutputPath(
     return candidate
   }
 
-  for (let n = 1; n <= MAX_PLAIN_NAME_ATTEMPTS; n++) {
+  for (let n = 1; n <= 20; n++) {
     const candidate = buildOutputCandidate(sourcePath, ext, n === 1 ? OUTPUT_SUFFIX : `${OUTPUT_SUFFIX}_${n}`)
     if (!usable(candidate)) continue
     const state = await checkPathExists(candidate, hostOverride)
@@ -333,7 +512,7 @@ export async function chooseOutputPath(
     if (state === 'unknown') break
   }
 
-  for (let n = 1; n <= MAX_TAGGED_NAME_ATTEMPTS; n++) {
+  for (let n = 1; n <= 50; n++) {
     const suffix = n === 1 ? `${OUTPUT_SUFFIX}_${batchTag}` : `${OUTPUT_SUFFIX}_${batchTag}_${n}`
     const candidate = buildOutputCandidate(sourcePath, ext, suffix)
     if (!usable(candidate)) continue
@@ -344,99 +523,73 @@ export async function chooseOutputPath(
   throw new Error(t('errCannotGenUniqueName'))
 }
 
-/** 把宿主错误整理成一句可读的提示：优先按结构化错误码识别超时与缺少 ffmpeg，其余取当前语言可读尾部 */
-export function summarizeHostError(raw: unknown): string {
-  const code = extractErrorCode(raw).toUpperCase()
-  const hostCode = extractHostCode(raw).toUpperCase()
-  const text = String(raw ?? '')
-    .replace(/^(?:DLL_ERROR|NATIVE_CALL_FAILED):\s*/, '')
-    .trim()
-  // i18n-allow: legacy host fallback
-  if (code === 'REQUEST_TIMEOUT' || hostCode === 'REQUEST_TIMEOUT' || /\bREQUEST_TIMEOUT\b|Call timeout|timed out/i.test(text) || /命令执行超时|调用超时/.test(text)) {
-    return t('errHostTimeout', { seconds: HOST_FFMPEG_LIMIT_SECONDS })
+/** 取消正在运行的视频转码任务（tool_task_cancel） */
+export async function cancelVideoTask(
+  taskId: string,
+  hostOverride?: unknown
+): Promise<{ ok: boolean; cancelled: boolean; error?: string }> {
+  if (!isRealElectronHost(hostOverride)) {
+    return { ok: false, cancelled: false, error: t('errHostDisconnected') }
   }
-  // i18n-allow: legacy host fallback
-  if (code === 'FFMPEG_NOT_FOUND' || hostCode === 'FFMPEG_NOT_FOUND' || /\bffmpeg\b.*(?:not found|missing|unavailable)/i.test(text) || /未检测到\s*ffmpeg/i.test(text)) {
-    return t('errFfmpegMissing')
+  const res = await cancelRuntimeTask(taskId, hostOverride)
+  if (!res.ok) {
+    return {
+      ok: false,
+      cancelled: false,
+      error: t('errCancelFailed', { error: resolveErrorMessage(res, t('errHostDisconnected')) })
+    }
   }
-  if (
-    code === 'HOST_UNAVAILABLE' || code === 'NO_WINDOW_ENV' || code === 'METHOD_NOT_AVAILABLE' ||
-    hostCode === 'HOST_UNAVAILABLE' || hostCode === 'NO_WINDOW_ENV' || hostCode === 'METHOD_NOT_AVAILABLE' ||
-    /\b(?:HOST_UNAVAILABLE|NO_WINDOW_ENV|METHOD_NOT_AVAILABLE)\b/.test(text)
-  ) {
-    return t('errHostDisconnected')
-  }
-  if (!text) return t('errHostReturnFailed')
-  const translated = friendlyFileError(text)
-  if (translated !== text) {
-    return translated
-  }
-  const lines = text
-    .split(/\r?\n/)
-    .map(line => line.trim())
-    .filter(Boolean)
-  const tail = lines.slice(-2).join(' / ') || text
-  return tail.length > 300 ? `${tail.slice(0, 300)}…` : tail
+  return { ok: true, cancelled: res.data?.cancelled === true }
 }
 
-/** 把宿主单个文件的处理结果解析为界面结果；缺少输出信息时按失败处理，不当作成功 */
-export function parseHostVideoResult(data: unknown): VideoProcessOutcome {
-  const payload = isRecord(data) ? data : {}
-  const errors = Array.isArray(payload.errors) ? payload.errors : []
-  if (errors.length > 0) {
-    const first = isRecord(errors[0]) ? errors[0] : {}
-    return { status: 'failed', error: summarizeHostError(resolveErrorMessage(first, t('errHostFailed'))) }
-  }
-  const results = Array.isArray(payload.results) ? payload.results : []
-  const r = results[0]
-  if (!isRecord(r)) {
-    return { status: 'failed', error: t('errHostNoResult') }
-  }
-  const outputPath = typeof r.outputPath === 'string' ? r.outputPath.trim() : ''
-  const outputBytes = Number(r.outputBytes ?? r.sizeBytes)
-  if (!outputPath || !Number.isFinite(outputBytes) || outputBytes <= 0) {
-    return { status: 'failed', error: t('errHostMissingOutput') }
-  }
-  return { status: 'done', outputPath, outputBytes }
-}
-
-/** 处理一个文件：先选好不覆盖已有文件的输出路径，再以该路径调用宿主 */
+/** 处理单个视频文件 */
 export async function processVideoFile(
   file: Pick<RealVideoFileItem, 'path'>,
   settings: VideoProcessSettings,
+  extensions: VideoExtensionsSupport,
   reserved: Set<string>,
   batchTag: string,
-  hostOverride?: unknown
+  options: { taskId?: string; hostOverride?: unknown } = {}
 ): Promise<VideoProcessOutcome> {
+  if (!isRealElectronHost(options.hostOverride)) {
+    return { status: 'failed', error: t('errHostDisconnected') }
+  }
   const task = getVideoTask(settings.taskId)
   const ext = resolveOutputFormat(task, settings.format)
   if (!ext) {
-    return { status: 'failed', error: t('errUnsupportedFormat', { title: task.title, format: settings.format || t('formatUnselected') }) }
+    return { status: 'failed', error: t('errUnsupportedFormat', { title: task.title, format: settings.format }) }
   }
+  if (FORBIDDEN_TARGET_PATTERN.test(file.path)) {
+    return { status: 'failed', error: t('forbiddenReason') }
+  }
+
+  let outputPath: string
   try {
-    const outputPath = await chooseOutputPath(file.path, ext, reserved, batchTag, hostOverride)
-    const res = await invokeNativeCapability(
-      task.method,
-      { files: [file.path], outputPath, format: ext },
-      hostOverride
-    )
-    if (!res.ok) {
-      return { status: 'failed', error: summarizeHostError(res.error) }
-    }
-    return parseHostVideoResult(res.data)
+    outputPath = await chooseOutputPath(file.path, ext, reserved, batchTag, options.hostOverride)
   } catch (err) {
-    return { status: 'failed', error: summarizeHostError(errorText(err)) }
+    return { status: 'failed', error: err instanceof Error ? err.message : String(err) }
   }
+
+  const taskId = options.taskId || nextMessageId('video')
+  const payload = buildVideoTranscodeRequest(file.path, outputPath, { ...settings, format: ext }, extensions, taskId)
+  const runRes = await runMediaTranscodeTask(payload, options.hostOverride)
+  if (runRes.status === 'cancelled') return { status: 'cancelled' }
+  if (runRes.status === 'failed') {
+    const detail = runRes.error === 'EMPTY_OUTPUT' ? 'EMPTY_OUTPUT' : resolveErrorMessage(runRes, t('errHostDisconnected'))
+    return { status: 'failed', error: t('errTranscodeFailed', { error: detail }) }
+  }
+  return { status: 'done', outputPath, outputBytes: runRes.outputBytes, durationMs: runRes.durationMs }
 }
 
-/** 逐个处理；每个文件完成后回调一次，单个失败不影响其余文件；shouldSkip/shouldStop 命中时不再调用宿主 */
+/** 顺序批处理视频队列，支持中途实时取消 */
 export async function processVideoBatch(
   files: Array<Pick<RealVideoFileItem, 'id' | 'path'>>,
   settings: VideoProcessSettings,
+  extensions: VideoExtensionsSupport,
   options: {
     hostOverride?: unknown
     batchTag?: string
-    onStart?: (id: string) => void
+    onStart?: (id: string, taskId: string) => void
     onItem?: (id: string, outcome: VideoProcessOutcome) => void
     shouldSkip?: (id: string) => boolean
     shouldStop?: () => boolean
@@ -445,32 +598,32 @@ export async function processVideoBatch(
   const reserved = new Set<string>()
   const batchTag = options.batchTag || makeBatchTag()
   const outcomes = new Map<string, VideoProcessOutcome>()
+
   for (const file of files) {
     if (options.shouldStop?.()) break
     if (options.shouldSkip?.(file.id)) continue
-    options.onStart?.(file.id)
-    const outcome = await processVideoFile(file, settings, reserved, batchTag, options.hostOverride)
+    const taskId = nextMessageId('video')
+    options.onStart?.(file.id, taskId)
+    const outcome = await processVideoFile(file, settings, extensions, reserved, batchTag, {
+      taskId,
+      hostOverride: options.hostOverride
+    })
     outcomes.set(file.id, outcome)
     options.onItem?.(file.id, outcome)
+    if (outcome.status === 'cancelled') break
   }
   return outcomes
 }
 
-export interface VideoBatchSummary {
-  total: number
-  done: number
-  failed: number
-  outputBytes: number
-  firstError: string
-}
-
 export function summarizeOutcomes(outcomes: Iterable<VideoProcessOutcome>): VideoBatchSummary {
-  const summary: VideoBatchSummary = { total: 0, done: 0, failed: 0, outputBytes: 0, firstError: '' }
+  const summary: VideoBatchSummary = { total: 0, done: 0, failed: 0, cancelled: 0, outputBytes: 0, firstError: '' }
   for (const outcome of outcomes) {
     summary.total += 1
     if (outcome.status === 'done') {
       summary.done += 1
       summary.outputBytes += outcome.outputBytes
+    } else if (outcome.status === 'cancelled') {
+      summary.cancelled += 1
     } else {
       summary.failed += 1
       if (!summary.firstError) summary.firstError = outcome.error
@@ -479,38 +632,13 @@ export function summarizeOutcomes(outcomes: Iterable<VideoProcessOutcome>): Vide
   return summary
 }
 
-/** 与宿主处理等效的 ffmpeg 命令；带 -n，目标文件已存在时 ffmpeg 直接退出，不会覆盖 */
-export function buildFfmpegCommand(sourcePath: string, ext: string): string {
-  return `ffmpeg -n -i "${sourcePath}" "${buildOutputCandidate(sourcePath, ext, OUTPUT_SUFFIX)}"`
-}
-
-export function describeOutcomeTag(result: VideoProcessOutcome | undefined): string {
-  if (!result) return t('tagPending')
-  if (result.status === 'done') return t('tagDone', { size: formatBytes(result.outputBytes) })
-  return t('tagFailed')
-}
-
-export function describeOutcomeSubtitle(file: Pick<RealVideoFileItem, 'parentDir' | 'result'>): string {
-  const result = file.result
-  if (!result) return file.parentDir
-  if (result.status === 'done') return t('subOutput', { name: fileNameOf(result.outputPath) })
-  return t('subFailed', { error: result.error })
-}
-
-export const INPUT_VIDEO_EXTENSIONS = ['.mp4', '.mkv', '.mov', '.avi', '.flv', '.webm', '.wmv', '.ts', '.m4v'] as const
-export const VIDEO_IMPORT_SUPPORTED_TEXT = 'MP4 / MKV / MOV / AVI / FLV / WebM / WMV / TS / M4V'
-/** 本插件生成的输出文件（*_ztools、*_ztools_2、*_ztools_<时间>、*_ztools_<时间>_2），导入时不再列入队列 */
-export const DERIVED_OUTPUT_REGEX = /_ztools(?:_\d+){0,2}\.[a-z0-9]+$/i
-
-/** 是否为本插件生成的派生输出文件 */
 export function isDerivedOutputName(name: string): boolean {
   return DERIVED_OUTPUT_REGEX.test(String(name || ''))
 }
 
-/** 视频导入规则：排除本插件生成的输出文件与系统核心路径 */
 export const VIDEO_IMPORT_RULES: FileImportRules = {
   extensions: INPUT_VIDEO_EXTENSIONS,
-  excludeFile: name => isDerivedOutputName(name),
+  excludeFile: (name) => isDerivedOutputName(name),
   forbiddenPath: FORBIDDEN_TARGET_PATTERN
 }
 
@@ -542,7 +670,6 @@ export function toVideoItem(file: ImportedFile): RealVideoFileItem {
   return makeVideoItem(`vid-${videoItemSeq}-${file.path}`, file.path, file.sizeBytes, file.parentDir)
 }
 
-/** 弹出文件选择框选择视频文件（使用共享导入模块生成合规字符串过滤串） */
 export async function selectVideoFiles(hostOverride?: unknown): Promise<FileImportResult> {
   return pickFiles(createVideoImportTransport(hostOverride), VIDEO_IMPORT_RULES, {
     title: t('pickFilesTitle'),
@@ -550,46 +677,41 @@ export async function selectVideoFiles(hostOverride?: unknown): Promise<FileImpo
   })
 }
 
-/** 选择文件夹并收集其中符合规则的视频文件（选中整盘时先请用户确认） */
+export async function selectWatermarkImage(hostOverride?: unknown): Promise<FileImportResult> {
+  return pickFiles(
+    createVideoImportTransport(hostOverride),
+    { extensions: ['.png', '.jpg', '.jpeg', '.webp'], forbiddenPath: FORBIDDEN_TARGET_PATTERN },
+    { title: t('pickWatermarkTitle'), filterName: t('pickWatermarkFilter'), multiple: false }
+  )
+}
+
+function emptyVideoImport(canceled: boolean, error?: string): FileImportResult {
+  return { files: [], ignored: 0, truncated: false, failedDirs: [], canceled, ...(error ? { error } : {}) }
+}
+
 export async function pickVideoFolderWithConfirm(
   transport: FileImportTransport,
   confirmVolumeRoot: (folderPath: string) => Promise<boolean>,
   options: FileImportOptions = {}
 ): Promise<FileImportResult> {
   const picked = await pickFolder(transport, { title: t('pickFolderTitle') })
-  if (options.signal?.aborted || picked.canceled) {
-    return { files: [], ignored: 0, truncated: false, failedDirs: [], canceled: true }
-  }
+  if (options.signal?.aborted || picked.canceled) return emptyVideoImport(true)
   if (picked.error || !picked.folderPath) {
-    return { files: [], ignored: 0, truncated: false, failedDirs: [], canceled: false, error: resolveErrorMessage(picked, t('noFolderSelected')) }
+    return emptyVideoImport(false, resolveErrorMessage(picked, t('noFolderSelected')))
   }
-  if (isVolumeRoot(picked.folderPath)) {
-    const confirmed = await confirmVolumeRoot(picked.folderPath)
-    if (options.signal?.aborted || !confirmed) {
-      return { files: [], ignored: 0, truncated: false, failedDirs: [], canceled: true }
-    }
+  if (isVolumeRoot(picked.folderPath) && (!(await confirmVolumeRoot(picked.folderPath)) || options.signal?.aborted)) {
+    return emptyVideoImport(true)
   }
   return collectFolderFiles(transport, picked.folderPath, VIDEO_IMPORT_RULES, options)
 }
 
-/** 在资源管理器中显示文件（只定位，不会用默认程序打开文件）；宿主拒绝时返回 false */
-export async function showFileInFolder(fullPath: string, hostOverride?: unknown): Promise<boolean> {
-  if (!fullPath) return false
-  const res = await callHostTransport('shell_show_item_in_folder', { fullPath }, hostOverride)
-  return res.ok
-}
-
-/**
- * 定位处理结果：优先显示输出文件；输出文件没有访问授权时改为显示源文件（输出文件在同一目录）。
- * 返回实际显示的是哪一个，两者都失败时返回 failed。
- */
 export async function revealVideoInFolder(
   file: Pick<RealVideoFileItem, 'path' | 'result'>,
   hostOverride?: unknown
 ): Promise<'output' | 'source' | 'failed'> {
-  if (file.result?.status === 'done' && (await showFileInFolder(file.result.outputPath, hostOverride))) {
+  if (file.result?.status === 'done' && (await showRealItemInFolder(file.result.outputPath, hostOverride))) {
     return 'output'
   }
-  if (await showFileInFolder(file.path, hostOverride)) return 'source'
+  if (await showRealItemInFolder(file.path, hostOverride)) return 'source'
   return 'failed'
 }

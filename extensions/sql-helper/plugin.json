@@ -1,7 +1,8 @@
 {
   "id": "sql-helper",
   "name": "SQL格式化转换",
-  "version": "1.0.4",
+  "version": "1.0.5",
+  "minAppVersion": "1.1.8.0",
   "description": "SQL美化与精简、MyBatis日志参数核对、CREATE TABLE转TypeScript/Go/Java模型；支持多行编辑与剪贴板输入",
   "author": "ZTools Team",
   "category": [
@@ -76,7 +77,13 @@
         "mybatis",
         "ddl",
         "entity",
-        "codegen"
+        "codegen",
+        "sql formatter",
+        "format sql",
+        "beautify sql",
+        "minify sql",
+        "sql converter",
+        "query format"
       ],
       "features": {
         "sql-formatter": {
@@ -125,5 +132,14 @@
     {
       "path": "screenshots/03-interactive.png"
     }
+  ],
+  "keywords": [
+    "sql格式化",
+    "美化sql",
+    "压缩sql",
+    "sql转换",
+    "建表语句",
+    "sql整理",
+    "sql"
   ]
 }

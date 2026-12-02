@@ -8,6 +8,7 @@ export async function scanRealDirectoryTree(directory: string, limit: number, ho
   const data = result.data
   if (!result.ok || !data || !Array.isArray(data.files)) throw new Error(`${directory}: ${resolveErrorMessage(result, t('dirScanInvalidResult'))}`)
   if (data.degraded || data.partial) throw new Error(`${directory}: ${t('dirScanIncomplete')}`)
+  const scanError = typeof data.scan_error === 'string' && data.scan_error.trim() ? data.scan_error.trim() : undefined
   return {
     files: data.files.map((value: unknown) => {
       if (!value || typeof value !== 'object') throw new Error(`${directory}: ${t('dirScanInvalidFileRecord')}`)
@@ -28,6 +29,8 @@ export async function scanRealDirectoryTree(directory: string, limit: number, ho
       }
     }),
     truncated: data.truncated === true,
-    visitedEntries: typeof data.visited_entries === 'number' && Number.isFinite(data.visited_entries) ? data.visited_entries : undefined
+    approximate: Boolean(data.approximate),
+    visitedEntries: typeof data.visited_entries === 'number' && Number.isFinite(data.visited_entries) ? data.visited_entries : undefined,
+    ...(scanError ? { error: scanError } : {})
   }
 }

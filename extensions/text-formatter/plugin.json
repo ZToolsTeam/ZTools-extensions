@@ -1,7 +1,8 @@
 {
   "id": "text-formatter",
   "name": "文本排版",
-  "version": "1.0.8",
+  "version": "1.0.9",
+  "minAppVersion": "1.1.8.0",
   "description": "中英文混排自动加空格、中英标点互转、全半角转换、大小写转换与清除多余空行空白",
   "author": "ZTools Team",
   "category": [
@@ -39,7 +40,15 @@
         "typography",
         "case",
         "whitespace",
-        "punctuation"
+        "punctuation",
+        "text formatter",
+        "format text",
+        "deduplicate lines",
+        "word count",
+        "case converter",
+        "clean text",
+        "sort lines",
+        "trim"
       ],
       "screenshots": [
         {
@@ -58,5 +67,16 @@
     {
       "path": "screenshots/03-interactive.png"
     }
+  ],
+  "keywords": [
+    "文本排版",
+    "文案排版",
+    "中英文加空格",
+    "去空行",
+    "去重行",
+    "字数统计",
+    "大小写转换",
+    "整理文本",
+    "排版工具"
   ]
 }

@@ -8,6 +8,7 @@
 import {
   Action,
   ActionPanel,
+  Color,
   Icon,
   List,
   Toast,
@@ -1036,8 +1037,6 @@ export function BatchRenameCommand() {
     summaryText = summaryParts.join(" · ");
   }
 
-  const maxSizeBytes = Math.max(1, ...previewItems.map((f) => f.sizeBytes ?? 0));
-
   const undoAction = () =>
     Action({
       title: t("actionUndo", { count: undoStack.length }),
@@ -1097,7 +1096,6 @@ export function BatchRenameCommand() {
 
   const subListItems = previewItems.map((item) => {
     const sizeKnown = item.sizeBytes !== null;
-    const ratio = sizeKnown ? Math.min(1, item.sizeBytes! / maxSizeBytes) : 0;
     const statusLabel = item.conflict
       ? t("statusConflict")
       : item.changed
@@ -1117,11 +1115,10 @@ export function BatchRenameCommand() {
       onCheckChange: () => toggleFileCheck(item.fullPath),
       onToggleCheck: () => toggleFileCheck(item.fullPath),
       accessories: [
-        { progress: ratio },
         {
           tag: {
             value: statusLabel,
-            color: item.conflict ? "red" : undefined
+            color: item.conflict ? Color.Red : undefined
           }
         },
         {
@@ -1202,24 +1199,75 @@ export function BatchRenameCommand() {
     isShowingDetail: false,
     filterBar: {
       summaryText,
-      actions: [
-        {
-          id: "pick-files",
-          title: t("btnPickFiles"),
-          style: "secondary",
-          onAction: () => {
-            void handlePickFiles();
-          }
-        },
-        {
-          id: "pick-folder",
-          title: t("btnPickFolder"),
-          style: "secondary",
-          onAction: () => {
-            void handlePickFolder();
-          }
-        }
-      ]
+      actions:
+        changedSelectedCount > 0
+          ? [
+              undoStack.length > 0
+                ? {
+                    id: "undo-rename",
+                    title: t("btnUndo", { count: undoStack.length }),
+                    style: "secondary",
+                    disabled: isProcessing,
+                    onAction: () => {
+                      void handleUndoLastBatch();
+                    }
+                  }
+                : {
+                    id: "pick-files",
+                    title: t("btnPickFiles"),
+                    style: "secondary",
+                    onAction: () => {
+                      void handlePickFiles();
+                    }
+                  },
+              {
+                id: "run-rename",
+                title: isProcessing ? t("btnRenaming") : t("btnRunRename", { count: changedSelectedCount }),
+                style: "primary",
+                disabled: isProcessing,
+                onAction: () => {
+                  void executeBatchRename();
+                }
+              }
+            ]
+          : undoStack.length > 0
+            ? [
+                {
+                  id: "pick-files",
+                  title: t("btnPickFiles"),
+                  style: "secondary",
+                  onAction: () => {
+                    void handlePickFiles();
+                  }
+                },
+                {
+                  id: "undo-rename",
+                  title: t("btnUndo", { count: undoStack.length }),
+                  style: "secondary",
+                  disabled: isProcessing,
+                  onAction: () => {
+                    void handleUndoLastBatch();
+                  }
+                }
+              ]
+            : [
+                {
+                  id: "pick-files",
+                  title: t("btnPickFiles"),
+                  style: "secondary",
+                  onAction: () => {
+                    void handlePickFiles();
+                  }
+                },
+                {
+                  id: "pick-folder",
+                  title: t("btnPickFolder"),
+                  style: "secondary",
+                  onAction: () => {
+                    void handlePickFolder();
+                  }
+                }
+              ]
     },
     actions: ActionPanel({
       children: [

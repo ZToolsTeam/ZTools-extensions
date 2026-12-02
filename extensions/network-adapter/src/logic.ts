@@ -6,7 +6,7 @@
  * - 客户端没有给出的字段留空（界面显示“未识别”），不填默认值。
  */
 
-import { invokePluginService } from './native-ipc.js'
+import { callHostTransport } from './native-ipc.js'
 import { t } from './i18n.js'
 
 export type AdapterCategory = 'physical' | 'virtual' | 'loopback'
@@ -52,8 +52,8 @@ export interface NetworkAdapterSnapshot {
   primaryDns: string
 }
 
-/** 客户端内置网卡服务的名称（dllplugin_call 的 plugin 参数） */
-export const HOST_PLUGIN_NAME = 'NetworkAdapterPlugin'
+/** 客户端专用网卡服务 IPC 方法名 */
+export const NETWORK_ADAPTER_IPC_METHOD = 'network_adapter'
 
 /** 读取网卡列表失败时 error 的固定前缀 */
 import { ADAPTER_LIST_ERROR_PREFIX } from './host-errors.zh-data.js'
@@ -243,7 +243,11 @@ export function buildAdapterSnapshot(adapters: NetworkAdapterItem[]): NetworkAda
 }
 
 export async function fetchNetworkAdapters(hostOverride?: unknown): Promise<NetworkAdapterSnapshot> {
-  const res = await invokePluginService<unknown>(HOST_PLUGIN_NAME, 'getAdapters', {}, hostOverride)
+  const res = await callHostTransport<unknown>(
+    NETWORK_ADAPTER_IPC_METHOD,
+    { action: 'listAdapters' },
+    hostOverride
+  )
   if (!res.ok) {
     return createFailedSnapshot(describeHostError(res.error, t('errNoHostReason')))
   }
@@ -258,9 +262,10 @@ export async function fetchNetworkAdapters(hostOverride?: unknown): Promise<Netw
 const IPV4_REGEX = /^(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/
 
 /**
- * 设置网卡 DNS：primaryDns 为 IPv4 地址时改为静态 DNS（替换该网卡现有的 DNS 列表），为 'dhcp' / 'auto' 时恢复自动获取。
- * 客户端目前一次只能设置一个 DNS 服务器，传入备选 DNS 会直接拒绝，不会只设首选却报告两个都已生效。
- * 修改 DNS 需要以管理员身份运行 ZTools，否则客户端返回失败。
+ * 设置网卡 DNS：
+ * - primaryDns 为合法 IPv4 时设为静态 DNS（可选同时设置 secondaryDns）；
+ * - primaryDns 为 'dhcp' / 'auto' 时清空静态 DNS 恢复自动获取；
+ * - 修改 DNS 需要管理员权限，普通权限下宿主明确返回 ADMIN_PRIVILEGE_REQUIRED。
  */
 export async function applyDnsPreset(
   adapterIdOrName: string,
@@ -280,45 +285,57 @@ export async function applyDnsPreset(
     return { ok: false, adapterId: name, dnsServers: [], message: t('errInvalidPrimaryDns', { dns: pDns }) }
   }
   if (!isDhcp && sDns) {
-    return {
-      ok: false,
-      adapterId: name,
-      dnsServers: [],
-      message: t('errSecondaryDnsUnsupported')
+    if (!IPV4_REGEX.test(sDns)) {
+      return { ok: false, adapterId: name, dnsServers: [], message: t('errInvalidSecondaryDns', { dns: sDns }) }
+    }
+    if (sDns === pDns) {
+      return { ok: false, adapterId: name, dnsServers: [], message: t('errDuplicateSecondaryDns', { dns: sDns }) }
     }
   }
 
-  // 客户端的 setDns：primaryDns 为空表示恢复 DHCP，否则设为静态 DNS
-  const res = await invokePluginService<unknown>(
-    HOST_PLUGIN_NAME,
-    'setDns',
-    { adapterName: name, name, primaryDns: isDhcp ? '' : pDns },
+  // 经专用 network_adapter IPC 设置主/备 DNS 或传空 primaryDns 恢复 DHCP
+  const res = await callHostTransport<Record<string, unknown>>(
+    NETWORK_ADAPTER_IPC_METHOD,
+    {
+      action: 'setDns',
+      adapterName: name,
+      primaryDns: isDhcp ? '' : pDns,
+      ...(!isDhcp && sDns ? { secondaryDns: sDns } : {})
+    },
     hostOverride
   )
-  if (res.ok) {
+  if (res.ok && (!res.data || res.data.success !== false)) {
+    const requestedServers = isDhcp ? [] : (sDns ? [pDns, sDns] : [pDns])
+    const actualServers = Array.isArray(res.data?.dnsServers)
+      ? (res.data.dnsServers as unknown[]).map(textOf).filter(Boolean)
+      : requestedServers
     return {
       ok: true,
       adapterId: name,
-      dnsServers: isDhcp ? [] : [pDns],
-      message: isDhcp ? t('msgDnsRestored', { name }) : t('msgDnsSet', { name, dns: pDns })
+      dnsServers: actualServers,
+      message: isDhcp ? t('msgDnsRestored', { name }) : t('msgDnsSet', { name, dns: actualServers.join(', ') || pDns })
     }
   }
   return {
     ok: false,
     adapterId: name,
     dnsServers: [],
-    message: t('errSetDnsFailed', { name, error: describeHostError(res.error, t('errNoHostReason')) })
+    message: t('errSetDnsFailed', { name, error: describeHostError(res.data?.error ?? res.error, t('errNoHostReason')) })
   }
 }
 
 export async function flushSystemDnsCache(hostOverride?: unknown): Promise<{ ok: boolean; message: string }> {
-  const res = await invokePluginService<unknown>(HOST_PLUGIN_NAME, 'flushDns', {}, hostOverride)
-  if (res.ok) {
+  const res = await callHostTransport<Record<string, unknown>>(
+    NETWORK_ADAPTER_IPC_METHOD,
+    { action: 'flushDns' },
+    hostOverride
+  )
+  if (res.ok && (!res.data || res.data.success !== false)) {
     return { ok: true, message: t('msgDnsFlushed') }
   }
   return {
     ok: false,
-    message: t('errFlushDnsFailed', { error: describeHostError(res.error, t('errNoHostReason')) })
+    message: t('errFlushDnsFailed', { error: describeHostError(res.data?.error ?? res.error, t('errNoHostReason')) })
   }
 }
 

@@ -1,11 +1,25 @@
 import { getLocale } from "@ztools/declarative-ui";
 import { t } from "./i18n.js";
-import { FileRecord, SortOption, TypeFilter, FileQuickLookResult, FileActionResult } from "./types.js";
+import {
+  FileRecord,
+  SortOption,
+  TypeFilter,
+  KindFilter,
+  TimeFilter,
+  SizeFilter,
+  VolumeScope,
+  CommonFolderScope,
+  IndexerStats,
+  IndexRefreshResult,
+  BatchTrashSummary,
+  FileQuickLookResult,
+  FileActionResult
+} from "./types.js";
 import {
   callHostTransport,
   isRealElectronHost,
   getRealSystemPath,
-  readRealDirectory,
+  probeRealDiskDrives,
   listDirectChildren,
   DIRECTORY_EMPTY_OR_UNREADABLE,
   trashRealItem,
@@ -129,9 +143,16 @@ export function supportsSystemQuickLook(platform?: string): boolean {
 export function sortAndFilterFiles(
   files: FileRecord[],
   sortOption: SortOption,
-  typeFilter: TypeFilter
+  typeFilter: TypeFilter,
+  kindFilter: KindFilter = "all"
 ): FileRecord[] {
   let result = files;
+
+  if (kindFilter === "file") {
+    result = result.filter((f) => !f.isDir);
+  } else if (kindFilter === "directory") {
+    result = result.filter((f) => f.isDir);
+  }
 
   if (typeFilter === "video") {
     result = result.filter((f) => getFileCategory(f.name, f.isDir, true) === "video");
@@ -146,6 +167,9 @@ export function sortAndFilterFiles(
 
   const sorted = [...result];
   switch (sortOption) {
+    case "relevance":
+      // 保留底层引擎相关性打分顺序
+      break;
     case "name-asc":
       sorted.sort((a, b) => a.name.localeCompare(b.name, getLocale()));
       break;
@@ -166,6 +190,95 @@ export function sortAndFilterFiles(
       break;
   }
   return sorted;
+}
+
+/**
+ * 反转当前排序方向；相关性优先时默认切为修改时间最新优先
+ */
+export function reverseSortOption(opt: SortOption): SortOption {
+  switch (opt) {
+    case "relevance": return "mtime-desc";
+    case "mtime-desc": return "mtime-asc";
+    case "mtime-asc": return "mtime-desc";
+    case "size-desc": return "size-asc";
+    case "size-asc": return "size-desc";
+    case "name-asc": return "name-desc";
+    case "name-desc": return "name-asc";
+  }
+}
+
+/**
+ * 将搜索框词条与左侧精细筛选（修改时间 / 文件大小）组合为引擎查询语句。
+ * 若用户已在搜索框手写对应语法（dm:/modified: 或 size:），不再重复追加避免冲突。
+ */
+export function composeEffectiveQuery(
+  baseQuery: string,
+  timeFilter: TimeFilter = "any",
+  sizeFilter: SizeFilter = "any",
+  extraToken = ""
+): string {
+  const parts: string[] = [];
+  const trimmed = (baseQuery || "").trim();
+  if (trimmed) parts.push(trimmed);
+
+  const extra = (extraToken || "").trim();
+  if (extra) parts.push(extra);
+
+  const combined = parts.join(" ");
+  const hasTimeToken = /(?:^|\s)(?:dm|modified):/i.test(combined);
+  const hasSizeToken = /(?:^|\s)size:/i.test(combined);
+
+  if (!hasTimeToken && timeFilter !== "any") {
+    if (timeFilter === "today") parts.push("dm:today");
+    else if (timeFilter === "7d") parts.push("dm:7d");
+    else if (timeFilter === "30d") parts.push("dm:30d");
+  }
+
+  if (!hasSizeToken && sizeFilter !== "any") {
+    if (sizeFilter === "gt10mb") parts.push("size:>10mb");
+    else if (sizeFilter === "gt100mb") parts.push("size:>100mb");
+    else if (sizeFilter === "empty") parts.push("size:0");
+  }
+
+  return parts.join(" ").trim();
+}
+
+/**
+ * 格式化列表行展示用的相对修改时间（今天 / 昨天 / MM-DD / YYYY-MM-DD）；无效时间返回空串
+ */
+export function formatRelativeMtime(mtimeMs: number, nowMs = Date.now()): string {
+  if (!Number.isFinite(mtimeMs) || mtimeMs <= 0) return "";
+  const date = new Date(mtimeMs);
+  if (Number.isNaN(date.getTime())) return "";
+  const now = new Date(nowMs);
+  const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+  const startYesterday = startToday - 24 * 3600 * 1000;
+  const pad = (n: number) => String(n).padStart(2, "0");
+  const hm = `${pad(date.getHours())}:${pad(date.getMinutes())}`;
+  if (mtimeMs >= startToday) return t("timeToday", { hm });
+  if (mtimeMs >= startYesterday) return t("timeYesterday", { hm });
+  if (date.getFullYear() === now.getFullYear()) {
+    return `${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+  }
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+/**
+ * 紧凑格式化已索引条目数量（中文万级 / 英文 K 级）
+ */
+export function formatIndexedCount(total: number): string {
+  if (!Number.isFinite(total) || total <= 0) return "0";
+  const locale = getLocale();
+  if (locale === "zh-CN") {
+    if (total >= 10000) {
+      return t("indexedCountWan", { val: (total / 10000).toFixed(1) });
+    }
+    return total.toLocaleString("zh-CN");
+  }
+  if (total >= 1000) {
+    return t("indexedCountWan", { val: (total / 1000).toFixed(1) });
+  }
+  return total.toLocaleString("en-US");
 }
 
 function mapRawFileToRecord(raw: unknown): FileRecord {
@@ -210,37 +323,92 @@ export function describeSearchScope(raw: unknown, query: string): string {
   return t("scopeDegradedGeneric");
 }
 
+export interface FileSearchRequestOptions {
+  readonly offset?: number;
+  readonly typeFilter?: TypeFilter;
+  readonly kind?: KindFilter;
+  readonly sortBy?: SortOption;
+  readonly includeHidden?: boolean;
+  readonly pathPrefix?: string;
+}
+
 export interface FileSearchOutcome {
   readonly files: FileRecord[];
   /** 搜索范围受限时的真实说明（来自宿主 degraded / source）；完整搜索时为空字符串 */
   readonly scopeNotice: string;
+  /** 引擎命中的总条数（用于区分当前页数量与全盘命中总数） */
+  readonly totalMatches: number;
+  /** 当前分页偏移量 */
+  readonly offset: number;
+  /** 是否还有更多分页结果 */
+  readonly hasMore: boolean;
+  /** 引擎检索耗时（毫秒） */
+  readonly elapsedMs?: number;
 }
 
 /**
- * 检索文件：交给客户端的文件搜索接口（Windows 上由原生索引组件 ztools-indexer 提供，macOS 上用 Spotlight）。
- * 同时透传宿主的降级标记，界面据此提示搜索范围。拿不到任何宿主通道时抛出 NOT_IN_CLIENT_MESSAGE，不返回示例数据。
+ * 检索文件：交给客户端的文件搜索接口（Win/Mac 优先走同源 C++20 原生索引组件 ztools-indexer，未就绪时自动降级）。
+ * 支持将类型筛选、对象类型、隐藏文件、排序、分页偏移量与目录范围下推至引擎层执行，同时透传宿主降级标记。
  */
 export async function searchLocalFilesDetailed(
   query: string,
-  limit = 50,
-  hostOverride?: unknown
+  limit = 100,
+  hostOverride?: unknown,
+  options?: FileSearchRequestOptions
 ): Promise<FileSearchOutcome> {
   const trimmed = (query || "").trim();
   const realHost = isRealElectronHost(hostOverride);
+  const safeOffset = Math.max(0, Math.trunc(Number(options?.offset ?? 0) || 0));
+  const typeFilter = options?.typeFilter && options.typeFilter !== "all" ? options.typeFilter : undefined;
+  const kind = options?.kind && options.kind !== "all" ? options.kind : undefined;
+  const sortBy = options?.sortBy;
+  const includeHidden = typeof options?.includeHidden === "boolean" ? options.includeHidden : undefined;
+  const pathPrefix = options?.pathPrefix?.trim() || undefined;
 
-  // 1. 在真实宿主环境或注入了 hostOverride 时，调用客户端的 filesearch_query（Windows 上由 C++ 原生索引组件 ztools-indexer 提供结果）。
-  //    必须走插件自己的通道（callHostTransport，带本插件会话）：宿主只把这样拿到的普通文件结果授权给本插件移入回收站；
-  //    __ztoolsLauncher.searchFiles 不带插件身份，结果只能打开 / 定位 / 预览，所以只在没有宿主通道时才用。
+  const extractMeta = (raw: unknown, mappedCount: number): { totalMatches: number; offset: number; hasMore: boolean; elapsedMs?: number } => {
+    const rec = raw && typeof raw === "object" && !Array.isArray(raw) ? raw as Record<string, unknown> : undefined;
+    const rawTotal = Number(rec?.total_matches);
+    const totalMatches = Number.isFinite(rawTotal) && rawTotal >= mappedCount ? rawTotal : mappedCount;
+    const rawOffset = Number(rec?.offset);
+    const offset = Number.isFinite(rawOffset) && rawOffset >= 0 ? rawOffset : safeOffset;
+    const hasMore = typeof rec?.has_more === "boolean" ? rec.has_more : offset + mappedCount < totalMatches;
+    const rawElapsed = Number(rec?.elapsed_ms);
+    const elapsedMs = Number.isFinite(rawElapsed) && rawElapsed >= 0 ? rawElapsed : undefined;
+    return { totalMatches, offset, hasMore, elapsedMs };
+  };
+
+  // 1. 在真实宿主环境或注入了 hostOverride 时，调用客户端的 filesearch_query。
   if (hostOverride || realHost) {
+    const safeLimit = Number.isFinite(Number(limit)) ? Math.max(1, Math.trunc(Number(limit))) : 100;
     const errors: string[] = [];
-    for (const method of ["filesearch_query", "system_search_files"]) {
-      // 空关键词原样发送：宿主把空查询当作「最近文件」（Spotlight 最近修改 / 用户目录最近文件）；
-      // 改成 "." 会被当成普通关键词去匹配文件名里的点号，首屏就成了无关文件
-      const result = await callHostTransport<unknown>(method, { query: trimmed, limit }, hostOverride);
+    // 携带目录范围过滤（pathPrefix）时不静默回退到不支持前缀过滤的 system_search_files 全盘搜索
+    const methods = pathPrefix ? ["filesearch_query"] : ["filesearch_query", "system_search_files"];
+    for (const method of methods) {
+      const params: Record<string, unknown> = method === "filesearch_query"
+        ? {
+            query: trimmed,
+            limit: safeLimit,
+            ...(safeOffset > 0 ? { offset: safeOffset } : {}),
+            ...(typeFilter ? { typeFilter } : {}),
+            ...(kind ? { kind } : {}),
+            ...(sortBy ? { sortBy } : {}),
+            ...(includeHidden !== undefined ? { includeHidden } : {}),
+            ...(pathPrefix ? { pathPrefix } : {})
+          }
+        : { query: trimmed, limit: Math.min(200, Math.max(1, safeLimit)) };
+      const result = await callHostTransport<unknown>(method, params, hostOverride);
       const data = result.data;
       const record = data && typeof data === "object" ? data as Record<string, unknown> : undefined;
       const files = Array.isArray(data) ? data : Array.isArray(record?.files) ? record.files : Array.isArray(record?.items) ? record.items : null;
-      if (result.ok && files) return { files: files.map(mapRawFileToRecord), scopeNotice: describeSearchScope(data, trimmed) };
+      if (result.ok && files) {
+        const mapped = files.map(mapRawFileToRecord);
+        const meta = extractMeta(data, mapped.length);
+        return {
+          files: mapped,
+          scopeNotice: describeSearchScope(data, trimmed),
+          ...meta
+        };
+      }
       errors.push(resolveErrorMessage(result, t("errMethodInvalidResult", { method })));
     }
     throw new Error(t("errSearchUnavailable", { detail: errors.join("; ") }));
@@ -259,9 +427,14 @@ export async function searchLocalFilesDetailed(
     }
     const listed = res && typeof res === "object" ? (res as { files?: unknown }).files : undefined;
     const rawFiles = Array.isArray(res) ? res : Array.isArray(listed) ? listed : null;
-    // 返回结构不对时如实报错，不能当成「没有匹配的文件」
     if (!rawFiles) throw new Error(t("errSearchInvalidResult"));
-    return { files: rawFiles.map(mapRawFileToRecord), scopeNotice: describeSearchScope(res, trimmed) };
+    const mapped = rawFiles.map(mapRawFileToRecord);
+    const meta = extractMeta(res, mapped.length);
+    return {
+      files: mapped,
+      scopeNotice: describeSearchScope(res, trimmed),
+      ...meta
+    };
   }
 }
 
@@ -710,5 +883,147 @@ export async function quickLookFile(filePath: string, hostOverride?: unknown): P
     path: filePath,
     error: "QUICK_LOOK_FAILED"
   };
+}
+
+/**
+ * 查询底层文件索引统计状态（filesearch_stats）
+ */
+export async function getIndexerStats(hostOverride?: unknown): Promise<IndexerStats | null> {
+  if (!hostOverride && !isRealElectronHost()) return null;
+  const res = await callHostTransport<Record<string, unknown>>("filesearch_stats", {}, hostOverride);
+  if (!res.ok || !res.data || typeof res.data !== "object") return null;
+  const raw = res.data;
+  const totalIndexed = Number(raw.total_indexed ?? raw.totalIndexed ?? 0);
+  const drivesRaw = raw.indexed_drives ?? raw.indexedDrives;
+  const indexedDrives = Array.isArray(drivesRaw)
+    ? drivesRaw.map((d) => String(d)).filter(Boolean)
+    : [];
+  return {
+    totalIndexed: Number.isFinite(totalIndexed) && totalIndexed >= 0 ? totalIndexed : 0,
+    indexType: String(raw.index_type ?? raw.indexType ?? ""),
+    indexing: Boolean(raw.indexing),
+    indexedDrives,
+    sidecarState: typeof raw.sidecar_state === "string"
+      ? raw.sidecar_state
+      : typeof raw.sidecarState === "string"
+        ? raw.sidecarState
+        : undefined
+  };
+}
+
+/**
+ * 手动刷新磁盘索引：增量同步（sync）或全盘重建（rebuild）
+ */
+export async function refreshFileIndex(
+  mode: "sync" | "rebuild" = "sync",
+  hostOverride?: unknown
+): Promise<IndexRefreshResult> {
+  if (!hostOverride && !isRealElectronHost()) {
+    return {
+      ok: false,
+      mode,
+      totalIndexed: 0,
+      message: getNotInClientMessage()
+    };
+  }
+  const res = await callHostTransport<Record<string, unknown>>("filesearch_refresh", { mode }, hostOverride);
+  if (!res.ok) {
+    if (res.errorCode === "METHOD_NOT_AVAILABLE" || res.errorCode === "NOT_SUPPORTED") {
+      return { ok: false, mode, totalIndexed: 0, message: t("indexRefreshUnsupported") };
+    }
+    return {
+      ok: false,
+      mode,
+      totalIndexed: 0,
+      message: t("indexRefreshFailed", { reason: resolveErrorMessage(res, res.error || "UNKNOWN") })
+    };
+  }
+  const raw = (res.data && typeof res.data === "object" ? res.data : {}) as Record<string, unknown>;
+  const totalIndexed = Number(raw.total_indexed ?? raw.totalIndexed ?? 0) || 0;
+  const addedCount = Number(raw.added_count ?? raw.addedCount ?? 0) || 0;
+  const removedCount = Number(raw.removed_count ?? raw.removedCount ?? 0) || 0;
+  const elapsedRaw = Number(raw.elapsed_ms ?? raw.elapsedMs);
+  const elapsedMs = Number.isFinite(elapsedRaw) && elapsedRaw >= 0 ? Math.round(elapsedRaw) : undefined;
+  const changed = raw.changed === true || addedCount > 0 || removedCount > 0;
+  const countStr = formatIndexedCount(totalIndexed);
+
+  let message: string;
+  if (mode === "rebuild") {
+    message = t("indexRebuildSuccess", { count: countStr, ms: elapsedMs ?? 0 });
+  } else if (changed) {
+    message = t("indexSyncChanged", { added: addedCount, removed: removedCount, count: countStr });
+  } else {
+    message = t("indexSyncSuccess", { count: countStr });
+  }
+  return {
+    ok: true,
+    mode,
+    totalIndexed,
+    changed,
+    addedCount,
+    removedCount,
+    elapsedMs,
+    message
+  };
+}
+
+/**
+ * 加载系统常用目录（桌面、下载、文档）用于左侧快捷范围导航
+ */
+export async function loadCommonFolders(hostOverride?: unknown): Promise<CommonFolderScope[]> {
+  if (!hostOverride && !isRealElectronHost()) return [];
+  const ids: Array<CommonFolderScope["id"]> = ["desktop", "downloads", "documents"];
+  const paths = await Promise.all(ids.map((id) => getRealSystemPath(id, hostOverride)));
+  const scopes: CommonFolderScope[] = [];
+  for (let i = 0; i < ids.length; i++) {
+    const p = paths[i]?.trim();
+    if (p) scopes.push({ id: ids[i], path: p });
+  }
+  return scopes;
+}
+
+/**
+ * 探测本机真实挂载磁盘分区用于左侧盘符范围导航
+ */
+export async function loadMountedVolumes(hostOverride?: unknown): Promise<VolumeScope[]> {
+  if (!hostOverride && !isRealElectronHost()) return [];
+  const drives = await probeRealDiskDrives(["C", "D", "E", "F", "G", "H", "I", "J"], hostOverride);
+  return drives.map((d) => {
+    const isPosix = d.drive.startsWith("/");
+    return {
+      path: isPosix ? d.drive : `${d.drive}\\`,
+      label: t("navDriveDefaultLabel"),
+      fileSystem: "",
+      totalBytes: d.totalBytes,
+      availableBytes: d.availableBytes
+    };
+  });
+}
+
+/**
+ * 批量移入回收站：仅处理普通文件，自动跳过文件夹并汇总成功/失败明细
+ */
+export async function batchMoveToTrash(
+  files: FileRecord[],
+  hostOverride?: unknown
+): Promise<BatchTrashSummary> {
+  const trashedPaths: string[] = [];
+  const skippedDirs: string[] = [];
+  const failures: Array<{ path: string; name: string; reason: string }> = [];
+
+  for (const file of files) {
+    if (file.isDir) {
+      skippedDirs.push(file.path);
+      continue;
+    }
+    const res = await moveToTrash(file.path, hostOverride, false);
+    if (res.success) {
+      trashedPaths.push(file.path);
+    } else {
+      failures.push({ path: file.path, name: file.name, reason: res.message });
+    }
+  }
+
+  return { trashedPaths, skippedDirs, failures };
 }
 

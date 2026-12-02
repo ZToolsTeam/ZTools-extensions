@@ -50,23 +50,97 @@ export interface RealDiskDriveInfo {
   usagePercent: number
 }
 
+export interface RealDiskDrivesProbeResult {
+  drives: RealDiskDriveInfo[]
+  partial: boolean
+  warnings: string[]
+}
+
 /**
- * 读取宿主枚举的已挂载卷，不猜测盘符或挂载点。
+ * 读取宿主枚举的已挂载卷，并返回部分失败状态与告警；
+ * 当 partial 为 true 且存在有效卷时保留有效卷并透传 warnings，仅在无任何有效卷时抛错。
  */
-export async function probeRealDiskDrives(_letters: string[] = [], hostOverride?: unknown): Promise<RealDiskDriveInfo[]> {
+export async function probeRealDiskDrivesWithStatus(
+  _letters: string[] = [],
+  hostOverride?: unknown
+): Promise<RealDiskDrivesProbeResult> {
   const s = volumeIpcStrings()
   const res = await callHostTransport<Record<string, unknown>>('system_list_volumes', {}, hostOverride)
   if (!res.ok && isHostMethodMissing(res.error)) throw hostUpgradeError(s.listVolumesFeature)
   if (!res.ok || !Array.isArray(res.data?.volumes)) throw new Error(res.error || s.unableToReadVolumes)
-  if (res.data.partial) throw new Error(s.incompleteVolumeList(Array.isArray(res.data.errors) ? res.data.errors.join(s.errorSep) : s.capacityReadFailed))
-  const drives = res.data.volumes.map((value: unknown) => {
-    if (!value || typeof value !== 'object') throw new Error(s.invalidVolumeData)
+
+  const hostPartial = res.data.partial === true
+  const warnings: string[] = Array.isArray(res.data.errors)
+    ? res.data.errors.map(err => String(err ?? '').trim()).filter(Boolean)
+    : []
+  if (hostPartial && warnings.length === 0) {
+    warnings.push(s.capacityReadFailed)
+  }
+
+  const drives: RealDiskDriveInfo[] = []
+  let invalidCount = 0
+  for (const value of res.data.volumes as unknown[]) {
+    if (!value || typeof value !== 'object') {
+      invalidCount += 1
+      warnings.push(s.invalidVolumeData)
+      continue
+    }
     const v = value as Record<string, unknown>
-    const total = Number(v.totalBytes), used = Number(v.usedBytes), available = Number(v.availableBytes)
-    if (typeof v.path !== 'string' || !v.path || !Number.isFinite(total) || total <= 0 || !Number.isFinite(used) || used < 0 || !Number.isFinite(available) || available < 0) throw new Error(s.invalidVolumeData)
-    return { drive: v.path.replace(/^([A-Za-z]:)[\\/]$/, '$1'), label: String(v.label || v.path), fileSystem: String(v.fileSystem || s.unknownFs), capacityGroup: String(v.capacityGroup || v.path), totalBytes: total, usedBytes: used, availableBytes: available, usagePercent: Math.round(used / total * 100) }
-  })
-  if (!drives.length) throw new Error(s.noMountedVolumes)
+    const total = Number(v.totalBytes)
+    const used = Number(v.usedBytes)
+    const available = Number(v.availableBytes)
+    const valid =
+      typeof v.path === 'string' &&
+      v.path.length > 0 &&
+      typeof v.totalBytes === 'number' &&
+      typeof v.usedBytes === 'number' &&
+      typeof v.availableBytes === 'number' &&
+      Number.isFinite(total) &&
+      total > 0 &&
+      Number.isFinite(used) &&
+      used >= 0 &&
+      Number.isFinite(available) &&
+      available >= 0
+    if (!valid) {
+      invalidCount += 1
+      warnings.push(typeof v.path === 'string' && v.path ? `${v.path}: ${s.invalidVolumeData}` : s.invalidVolumeData)
+      continue
+    }
+    const volumePath = v.path as string
+    drives.push({
+      drive: volumePath.replace(/^([A-Za-z]:)[\\/]$/, '$1'),
+      label: String(v.label || volumePath),
+      fileSystem: String(v.fileSystem || s.unknownFs),
+      capacityGroup: String(v.capacityGroup || volumePath),
+      totalBytes: total,
+      usedBytes: used,
+      availableBytes: available,
+      usagePercent: Math.round((used / total) * 100)
+    })
+  }
+
+  const partial = hostPartial || invalidCount > 0
+  if (!drives.length) {
+    if (hostPartial) {
+      throw Object.assign(new Error(s.incompleteVolumeList(warnings.join(s.errorSep))), {
+        code: 'VOLUME_PARTIAL_EMPTY',
+        warnings
+      })
+    }
+    if (invalidCount > 0) {
+      throw new Error(s.invalidVolumeData)
+    }
+    throw new Error(s.noMountedVolumes)
+  }
+
+  return { drives, partial, warnings }
+}
+
+/**
+ * 读取宿主枚举的已挂载卷，不猜测盘符或挂载点（仅在无有效卷时抛错）。
+ */
+export async function probeRealDiskDrives(_letters: string[] = [], hostOverride?: unknown): Promise<RealDiskDriveInfo[]> {
+  const { drives } = await probeRealDiskDrivesWithStatus(_letters, hostOverride)
   return drives
 }
 

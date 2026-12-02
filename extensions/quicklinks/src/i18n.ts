@@ -72,6 +72,11 @@ const MESSAGES = {
     actionCopyGroupUrls: "复制组内全部网址",
     actionCopyUrl: "复制目标网址",
     actionDelete: "删除此快捷链接",
+    emptyNoLinksTitle: "还没有快捷链接，按回车新建",
+    emptyNoLinksSub: "添加常用网站、带 {query} 搜索模板或一键网址组",
+    emptyNoMatchTitle: "没有匹配的快捷链接",
+    emptyNoMatchSub: "换个关键词或分类，按 Enter 新建快捷链接",
+    actionResetFilter: "清除搜索与分类筛选",
     // quicklinks-storage.ts
     defQl1Title: "GitHub 代码与仓库搜索",
     defQl1Desc: "检索 GitHub 全球开源仓库、代码与 Issue",
@@ -176,6 +181,11 @@ const MESSAGES = {
     actionCopyGroupUrls: "Copy All Group URLs",
     actionCopyUrl: "Copy Target URL",
     actionDelete: "Delete Quicklink",
+    emptyNoLinksTitle: "No quicklinks yet — press Enter to create",
+    emptyNoLinksSub: "Add websites, {query} search templates, or URL groups",
+    emptyNoMatchTitle: "No matching quicklinks",
+    emptyNoMatchSub: "Try another keyword or category, or press Enter to create one",
+    actionResetFilter: "Reset Search & Filter",
     // quicklinks-storage.ts
     defQl1Title: "GitHub Code & Repo Search",
     defQl1Desc: "Search GitHub repositories, code, and issues",

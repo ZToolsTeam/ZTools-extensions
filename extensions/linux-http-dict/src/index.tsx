@@ -112,7 +112,7 @@ ${item.params.map((p) => `| \`${p.flag}\` | ${p.desc} |`).join('\n')}
                 <Action.CopyToClipboard
                   title={t('actionCopyAllExamples')}
                   content={item.examples.map((e) => `# ${e.title}\n${e.cmd}`).join('\n\n')}
-                  shortcut={{ modifiers: ['cmd', 'shift'], key: 'c' }}
+                  shortcut={{ modifiers: ['ctrl', 'shift'], key: 'c' }}
                 />
               </ActionPanel>
             }

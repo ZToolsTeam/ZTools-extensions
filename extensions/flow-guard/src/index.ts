@@ -32,8 +32,9 @@ export default function FlowGuardCommand() {
   useLocale()
   const [searchText, setSearchText] = useState('')
   const [dropdownFilter, setDropdownFilter] = useState<FlowDropdownFilter>('all')
-  const [focusPid, setFocusPid] = useState<number>(0)
+  const [focusPid, setFocusPid] = useState<number | null>(null)
   const [groups, setGroups] = useState<ProcessNetworkGroup[]>([])
+  const [activeProcessCount, setActiveProcessCount] = useState(0)
   const [totalEndpoints, setTotalEndpoints] = useState(0)
   const [totalEstablished, setTotalEstablished] = useState(0)
   const [totalListening, setTotalListening] = useState(0)
@@ -53,6 +54,7 @@ export default function FlowGuardCommand() {
       if (snap.error) {
         // 读取失败时清空列表，避免把旧数据当成当前连接
         setGroups([])
+        setActiveProcessCount(0)
         setTotalEndpoints(0)
         setTotalEstablished(0)
         setTotalListening(0)
@@ -66,6 +68,7 @@ export default function FlowGuardCommand() {
         return
       }
       setGroups(snap.groups)
+      setActiveProcessCount(snap.activeProcessCount)
       setTotalEndpoints(snap.totalEndpoints)
       setTotalEstablished(snap.totalEstablished)
       setTotalListening(snap.totalListening)
@@ -78,7 +81,7 @@ export default function FlowGuardCommand() {
           style: Toast.Style.Success,
           title: t('toastRefreshedTitle'),
           message: t('toastRefreshedMsg', {
-            procs: snap.groups.length,
+            procs: snap.activeProcessCount,
             publicCount: snap.totalPublic,
             endpoints: snap.totalEndpoints
           })
@@ -144,7 +147,7 @@ export default function FlowGuardCommand() {
       : 'all'
 
   const filteredGroups = groups.filter((g) => {
-    if (focusPid > 0 && g.pid !== focusPid) return false
+    if (focusPid !== null && g.pid !== focusPid) return false
     if (protoFilter === 'TCP' && g.tcpCount === 0) return false
     if (protoFilter === 'UDP' && g.udpCount === 0) return false
     if (scopeFilter === 'public' && g.publicCount === 0) return false
@@ -218,10 +221,10 @@ export default function FlowGuardCommand() {
             listening: totalListening,
             lan: totalLan,
             loopback: totalLoopback,
-            procs: groups.length
+            procs: activeProcessCount
           }),
       actions: [
-        ...(focusPid > 0
+        ...(focusPid !== null
           ? [
               {
                 id: 'clear-focus-pid',
@@ -229,7 +232,7 @@ export default function FlowGuardCommand() {
                 title: t('btnExitFocusPid', { pid: focusPid }),
                 style: 'secondary' as const,
                 onAction: () => {
-                  setFocusPid(0)
+                  setFocusPid(null)
                 }
               }
             ]
@@ -256,23 +259,31 @@ export default function FlowGuardCommand() {
                 const ratio = Math.min(100, Math.max(5, Math.round((g.endpoints.length / maxGroupEndpoints) * 100)))
                 const scopeTag =
                   g.publicCount > 0 ? t('scopePublic') : g.listeningCount > 0 ? t('scopeListening') : t('scopeLan')
+                const procSub = g.pid === 0
+                  ? `${t('kernelTimeWaitHint')} · ${t('procSubtitle', {
+                      summary: epSummary,
+                      pub: g.publicCount,
+                      lan: g.lanCount,
+                      listen: g.listeningCount
+                    })}`
+                  : t('procSubtitle', {
+                      summary: epSummary,
+                      pub: g.publicCount,
+                      lan: g.lanCount,
+                      listen: g.listeningCount
+                    })
 
                 return List.Item({
                   id: `net-proc-${g.pid}`,
                   title: `${g.processName} (PID: ${g.pid})`,
-                  subtitle: t('procSubtitle', {
-                    summary: epSummary,
-                    pub: g.publicCount,
-                    lan: g.lanCount,
-                    listen: g.listeningCount
-                  }),
+                  subtitle: procSub,
                   icon: g.isProtected ? Icon.Shield : Icon.Globe,
                   accessories: [
                     { progress: { value: ratio } },
                     {
                       tag: {
                         value: scopeTag,
-                        ...(g.publicCount > 25 ? { color: Color.Red } : {})
+                        ...(g.pid > 0 && g.activePublicCount > 25 ? { color: Color.Red } : {})
                       }
                     },
                     { text: `ESTABLISHED ${g.establishedCount} / LISTEN ${g.listeningCount}` }
@@ -288,13 +299,17 @@ export default function FlowGuardCommand() {
                           setDropdownFilter('all')
                         }
                       }),
-                      Action({
-                        title: t('actionKillProcess'),
-                        icon: Icon.XMarkCircle,
-                        style: 'destructive',
-                        shortcut: { modifiers: ['ctrl'], key: 'return' },
-                        onAction: () => handleKillProcess(g)
-                      }),
+                      ...(g.pid > 0
+                        ? [
+                            Action({
+                              title: t('actionKillProcess'),
+                              icon: Icon.XMarkCircle,
+                              style: 'destructive',
+                              shortcut: { modifiers: ['ctrl'], key: 'return' },
+                              onAction: () => handleKillProcess(g)
+                            })
+                          ]
+                        : []),
                       ...(g.processPath
                         ? [
                             Action({
@@ -339,7 +354,7 @@ export default function FlowGuardCommand() {
         : [
             List.Section({
               title: t('secEndpointDetails', { count: allEndpoints.length }),
-              children: allEndpoints.slice(0, 120).map((ep, idx) => {
+              children: allEndpoints.slice(0, 200).map((ep, idx) => {
                 const scopeLabel =
                   ep.remoteScope === 'public'
                     ? t('scopePublic')
@@ -349,11 +364,26 @@ export default function FlowGuardCommand() {
                     ? t('scopeLoopback')
                     : t('scopeListening')
                 const ratio = Math.min(100, Math.max(6, Math.round((ep.groupCount / maxGroupEndpoints) * 100)))
+                const epSubtitle = ep.pid === 0
+                  ? `${ep.protocol} ${ep.localAddress}:${ep.localPort} -> ${ep.remoteAddress}:${ep.remotePort} (${scopeLabel} · ${t('kernelTimeWaitHint')})`
+                  : `${ep.protocol} ${ep.localAddress}:${ep.localPort} -> ${ep.remoteAddress}:${ep.remotePort} (${scopeLabel})`
+
+                const copyTupleAction = Action({
+                  title: t('actionCopyTuple'),
+                  icon: Icon.Clipboard,
+                  shortcut: { modifiers: ['ctrl'], key: 'c' },
+                  onAction: async () => {
+                    await Clipboard.copy(
+                      `${ep.processName} (PID:${ep.pid}) ${ep.protocol} ${ep.localAddress}:${ep.localPort} -> ${ep.remoteAddress}:${ep.remotePort} [${ep.state}]`
+                    )
+                    showToast({ style: Toast.Style.Success, title: t('toastCopiedTuple') })
+                  }
+                })
 
                 return List.Item({
                   id: `ep-${idx}-${ep.pid}-${ep.localPort}-${ep.remotePort}`,
                   title: `${ep.processName} (PID: ${ep.pid})`,
-                  subtitle: `${ep.protocol} ${ep.localAddress}:${ep.localPort} -> ${ep.remoteAddress}:${ep.remotePort} (${scopeLabel})`,
+                  subtitle: epSubtitle,
                   icon: ep.isProtected ? Icon.Shield : Icon.Globe,
                   accessories: [
                     { progress: { value: ratio } },
@@ -363,23 +393,17 @@ export default function FlowGuardCommand() {
                   actions: ActionPanel({
                     title: `${ep.processName} (${ep.localPort})`,
                     children: [
-                      Action({
-                        title: t('actionKillProcess'),
-                        icon: Icon.XMarkCircle,
-                        style: 'destructive',
-                        onAction: () => handleKillProcess(ep.groupRef)
-                      }),
-                      Action({
-                        title: t('actionCopyTuple'),
-                        icon: Icon.Clipboard,
-                        shortcut: { modifiers: ['ctrl'], key: 'c' },
-                        onAction: async () => {
-                          await Clipboard.copy(
-                            `${ep.processName} (PID:${ep.pid}) ${ep.protocol} ${ep.localAddress}:${ep.localPort} -> ${ep.remoteAddress}:${ep.remotePort} [${ep.state}]`
-                          )
-                          showToast({ style: Toast.Style.Success, title: t('toastCopiedTuple') })
-                        }
-                      }),
+                      ...(ep.pid > 0
+                        ? [
+                            Action({
+                              title: t('actionKillProcess'),
+                              icon: Icon.XMarkCircle,
+                              style: 'destructive',
+                              onAction: () => handleKillProcess(ep.groupRef)
+                            }),
+                            copyTupleAction
+                          ]
+                        : [copyTupleAction]),
                       Action({
                         title: t('actionFilterByProc'),
                         icon: Icon.MagnifyingGlass,

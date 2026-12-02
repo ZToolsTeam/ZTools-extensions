@@ -1,19 +1,31 @@
 /**
- * ZIP 压缩包查看与解压业务逻辑
+ * 解压与压缩业务逻辑层（Wave 3 薄原语域：archive.list / archive.extract / archive.create）
  *
- * 1. 经客户端读取 .zip 目录：文件列表、CRC32、压缩率与文件分类（文件名由客户端识别 UTF-8 / GBK 编码）
- * 2. 整包解压（只有一个顶层文件夹时解压到压缩包所在目录，否则解压到同名文件夹）或只提取勾选的文件
- * 3. 含 `../` 或绝对路径的条目不提取；含加密条目的压缩包客户端拒绝解压
+ * - 支持浏览归档清单（ZIP，以及 7z-family 扩展启用时的 7z / RAR / TAR）与路径穿越拦截
+ * - 支持整包或勾选条目解压、密码输入与自定义输出目录
+ * - 全新压缩打包工作流：支持多文件/目录打包为 ZIP，以及 7z-family 启用时的 7z / 加密归档与压缩级别
+ * - 支持按需准备 7zz 扩展引擎（tool_runtime_ensure）与取消长任务（tool_task_cancel）
  */
 
 import {
+  asRecord,
   callHostTransport,
-  formatBytes as formatByteCount,
-  invokeDllPluginCapability,
+  cancelRuntimeTask,
+  ensureRuntimeCapability,
+  findCapability,
+  formatByteCount,
+  hasCapabilityExtension,
+  nextMessageId,
+  pickAnySourcesDialog,
+  pickSaveArchiveDialog,
+  queryRuntimeCapabilities,
   showRealItemInFolder,
-  trashRealItem
-} from './native-ipc.js'
+  trashRealItem,
+  type ToolCapabilityStatus,
+  type ToolRuntimeCapabilitiesSnapshot
+} from './tool-runtime.js'
 import {
+  friendlyFileError,
   pathKey,
   type FileImportRules,
   type FileImportTransport,
@@ -23,7 +35,19 @@ import { t } from './i18n.js'
 import { resolveErrorMessage } from './error-i18n.js'
 import { ARCHIVE_CATEGORY } from './archive-categories.zh-data.js'
 
-/** 显示文件大小；宿主未返回时如实显示“大小未识别” */
+export {
+  pickAnySourcesDialog,
+  pickSaveArchiveDialog,
+  queryRuntimeCapabilities,
+  findCapability,
+  hasCapabilityExtension,
+  type ToolCapabilityStatus,
+  type ToolRuntimeCapabilitiesSnapshot
+}
+
+export type ArchiveCreateFormat = 'zip' | '7z' | 'tar'
+export type ArchiveCompressionLevel = 0 | 1 | 5 | 9
+
 export function formatBytes(bytes: number | null | undefined): string {
   return typeof bytes === 'number' && Number.isFinite(bytes) && bytes >= 0 ? formatByteCount(bytes) : t('sizeUnknown')
 }
@@ -34,7 +58,6 @@ export interface ArchiveCandidateItem {
   path: string
   parentDir: string
   extension: string
-  /** 字节数；宿主没有返回时为 null（界面显示“大小未识别”） */
   sizeBytes: number | null
   mtime: number | null
 }
@@ -47,48 +70,99 @@ export interface ArchiveEntryItem {
   uncompressedSize: number
   compressedSize: number
   compressionRatio: number
-  crc32: string
   isDirectory: boolean
   isEncrypted: boolean
   hasPathTraversalRisk: boolean
-  lastModified: string
+  mtimeMs: number | null
 }
 
 export interface ArchiveInspectionResult {
   ok: boolean
   archivePath: string
   archiveName: string
-  archiveSizeBytes: number
+  format: string
   totalEntries: number
   fileCount: number
   totalUncompressedBytes: number
   totalCompressedBytes: number
-  compressionRatio: number
   encryptedCount: number
   isEncrypted: boolean
   traversalRiskCount: number
-  hasSingleRootFolder: boolean
-  singleRootFolderName: string | null
   entries: ArchiveEntryItem[]
   error?: string
 }
 
-export interface NativeInvocationResult {
+export interface ArchiveExtractResult {
   ok: boolean
-  pluginName: string
-  method: string
-  data?: unknown
+  taskId: string
+  targetDir: string
+  extractedCount: number
+  totalBytes: number
+  blockedEntries: string[]
   error?: string
-  fromFallback?: boolean
 }
 
-export const DLL_PLUGIN_NAME = 'ArchiveManagerPlugin'
-export function getNotInClientMessage(): string {
-  return t('notInClient')
+export interface ArchiveCreateResult {
+  ok: boolean
+  taskId: string
+  outputPath: string
+  outputBytes: number
+  entryCount: number
+  format: string
+  error?: string
 }
+
 export const FORBIDDEN_TARGET_PATTERN = new RegExp('\\\\Windows\\\\System32|\\.\\.\\\\|\\.\\./', 'i')
+
+let activeArchiveTaskId = ''
+
+export function getActiveArchiveTaskId(): string {
+  return activeArchiveTaskId
+}
+
+export function resetArchiveRuntimeState(): void {
+  activeArchiveTaskId = ''
+}
+
 export function getForbiddenReason(): string {
   return t('forbiddenReason')
+}
+
+/** 探测宿主是否启用了 7z-family 可选扩展（支持 7z / RAR / 加密归档） */
+export function has7zFamilyExtension(snapshot: ToolRuntimeCapabilitiesSnapshot | null | undefined): boolean {
+  return (
+    hasCapabilityExtension(snapshot, 'archive.create', '7z-family') ||
+    hasCapabilityExtension(snapshot, 'archive.extract', '7z-family') ||
+    hasCapabilityExtension(snapshot, 'archive.list', '7z-family')
+  )
+}
+
+/** 按能力探测动态返回支持的浏览/解压扩展名 */
+export function getSupportedArchiveExtensions(snapshot: ToolRuntimeCapabilitiesSnapshot | null | undefined): string[] {
+  return has7zFamilyExtension(snapshot) ? ['.zip', '.7z', '.rar', '.tar'] : ['.zip']
+}
+
+/** 按能力探测动态返回压缩打包支持的格式（无 7z-family 时自动降级隐藏 7z） */
+export function getAvailableCreateFormats(
+  snapshot: ToolRuntimeCapabilitiesSnapshot | null | undefined
+): Array<{ value: ArchiveCreateFormat; label: string }> {
+  if (has7zFamilyExtension(snapshot)) {
+    return [
+      { value: 'zip', label: 'ZIP' },
+      { value: '7z', label: '7Z' },
+      { value: 'tar', label: 'TAR' }
+    ]
+  }
+  return [{ value: 'zip', label: 'ZIP' }]
+}
+
+export function getCompressionLevelOptions(): Array<{ value: string; label: string }> {
+  return [
+    { value: '0', label: t('levelStore') },
+    { value: '1', label: t('levelFast') },
+    { value: '5', label: t('levelNormal') },
+    { value: '9', label: t('levelMax') }
+  ]
 }
 
 export function getArchiveCategoryGroups(): Array<{ id: string; name: string }> {
@@ -121,15 +195,12 @@ export function getCategoryLabel(category: string): string {
   }
 }
 
-/**
- * 校验包内相对路径是否存在 Zip Slip (`../` 或绝对路径) 越界风险
- */
+/** 校验包内相对路径是否存在 Zip Slip（`..` 或绝对路径）越界风险 */
 export function isUnsafeEntryPath(entryName: string): boolean {
   const norm = String(entryName || '').replace(/\\/g, '/')
   if (!norm || norm.includes('\0')) return true
   if (norm.startsWith('/') || /^[A-Za-z]:/.test(norm)) return true
-  const segments = norm.split('/')
-  return segments.some((seg) => seg === '..')
+  return norm.split('/').some((seg) => seg === '..')
 }
 
 export function classifyEntryCategory(fileName: string, isDirectory = false): string {
@@ -142,29 +213,7 @@ export function classifyEntryCategory(fileName: string, isDirectory = false): st
   if (['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.svg', '.mp4', '.mov', '.mp3', '.wav'].includes(ext)) {
     return ARCHIVE_CATEGORY.MEDIA
   }
-  if (
-    [
-      '.ts',
-      '.tsx',
-      '.js',
-      '.mjs',
-      '.cjs',
-      '.json',
-      '.py',
-      '.rs',
-      '.go',
-      '.java',
-      '.c',
-      '.cpp',
-      '.cs',
-      '.html',
-      '.css',
-      '.sql',
-      '.xml',
-      '.yaml',
-      '.yml'
-    ].includes(ext)
-  ) {
+  if (['.ts', '.tsx', '.js', '.mjs', '.json', '.py', '.rs', '.go', '.java', '.c', '.cpp', '.html', '.css', '.sql', '.xml', '.yaml', '.yml'].includes(ext)) {
     return ARCHIVE_CATEGORY.CODE
   }
   if (['.exe', '.msi', '.dll', '.bat', '.cmd', '.ps1', '.sh'].includes(ext)) {
@@ -173,65 +222,15 @@ export function classifyEntryCategory(fileName: string, isDirectory = false): st
   return ARCHIVE_CATEGORY.OTHER
 }
 
-export function validateInvocationPayload(
-  method: string,
-  params: unknown
-): { valid: boolean; error?: string } {
-  if (typeof method !== 'string' || method.trim().length === 0) {
-    return { valid: false, error: t('errInvalidMethodEmpty') }
-  }
-  if (method.length > 128 || !/^[A-Za-z0-9_]+$/.test(method.trim())) {
-    return { valid: false, error: t('errInvalidMethodFormat') }
-  }
-  if (params === null || params === undefined || typeof params !== 'object' || Array.isArray(params)) {
-    return { valid: false, error: t('errInvalidParamsObject') }
-  }
-
-  const record = params as Record<string, unknown>
-  for (const [key, val] of Object.entries(record)) {
-    if (typeof val === 'string') {
-      if (val.length > 4096) {
-        return { valid: false, error: t('errParamTooLong', { key }) }
-      }
-      if ((key === 'targetDir' || key === 'outputDir' || key === 'outputPath') && FORBIDDEN_TARGET_PATTERN.test(val)) {
-        return { valid: false, error: t('errSecurityIntercepted', { reason: t('forbiddenReason') }) }
-      }
-    }
-  }
-  return { valid: true }
-}
-
-export async function invokeNativeCapability(
-  method: string,
-  params: Record<string, unknown>,
-  hostBridge?: unknown
-): Promise<NativeInvocationResult> {
-  const check = validateInvocationPayload(method, params)
-  if (!check.valid) {
-    throw new Error(resolveErrorMessage(check, t('errValidationFailed')))
-  }
-  const res = await invokeDllPluginCapability(DLL_PLUGIN_NAME, method, params, hostBridge)
-  return {
-    ok: res.ok,
-    pluginName: DLL_PLUGIN_NAME,
-    method: method.trim(),
-    data: res.data ?? undefined,
-    error: res.error,
-    fromFallback: res.fromFallback
-  }
-}
-
-export const ARCHIVE_EXTENSIONS = ['.zip'] as const
-export const ARCHIVE_SUPPORTED_TEXT = '.zip'
-
-/** ZIP 导入规则：递归最多 5 层、500 个文件，跳过系统核心与路径穿越目录 */
-export const ARCHIVE_IMPORT_RULES: FileImportRules = {
-  extensions: ARCHIVE_EXTENSIONS,
-  forbiddenPath: FORBIDDEN_TARGET_PATTERN
-}
-
 export function createArchiveImportTransport(hostOverride?: unknown): FileImportTransport {
   return (method, params) => callHostTransport<unknown>(method, params, hostOverride)
+}
+
+export function buildArchiveImportRules(snapshot: ToolRuntimeCapabilitiesSnapshot | null | undefined): FileImportRules {
+  return {
+    extensions: getSupportedArchiveExtensions(snapshot),
+    forbiddenPath: FORBIDDEN_TARGET_PATTERN
+  }
 }
 
 export function toArchiveCandidateItem(file: ImportedFile): ArchiveCandidateItem {
@@ -246,166 +245,333 @@ export function toArchiveCandidateItem(file: ImportedFile): ArchiveCandidateItem
   }
 }
 
+export function parentDirOf(p: string): string {
+  const clean = String(p || '').replace(/[\\/]+$/, '')
+  const idx = Math.max(clean.lastIndexOf('\\'), clean.lastIndexOf('/'))
+  return idx > 0 ? clean.slice(0, idx) : clean
+}
+
+export function buildDefaultExtractDir(archivePath: string): string {
+  const sep = archivePath.includes('\\') ? '\\' : '/'
+  const parent = parentDirOf(archivePath)
+  const fileName = archivePath.split(/[\\/]/).pop() || 'archive'
+  const dot = fileName.lastIndexOf('.')
+  const stem = dot > 0 ? fileName.slice(0, dot) : fileName
+  return `${parent}${sep}${stem}_extracted`
+}
+
+export function buildDefaultPackOutputPath(firstSourcePath: string, format: ArchiveCreateFormat, now: Date = new Date()): string {
+  const sep = firstSourcePath.includes('\\') ? '\\' : '/'
+  const parent = parentDirOf(firstSourcePath)
+  const baseName = firstSourcePath.split(/[\\/]/).pop() || 'archive'
+  const dot = baseName.lastIndexOf('.')
+  const stem = dot > 0 ? baseName.slice(0, dot) : baseName
+  const pad2 = (n: number) => String(n).padStart(2, '0')
+  const stamp = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}_${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`
+  return `${parent}${sep}${stem}_${stamp}.${format}`
+}
+
+/** 按需下载并准备 7zz 归档扩展引擎 */
+export async function ensureArchiveExtensionEngine(
+  hostOverride?: unknown
+): Promise<{ ok: boolean; provisioned: string[]; error?: string }> {
+  const primitives = ['archive.list', 'archive.extract', 'archive.create'] as const
+  const provisioned: string[] = []
+  for (const primitiveId of primitives) {
+    const res = await ensureRuntimeCapability(primitiveId, hostOverride)
+    if (!res.ok) {
+      return { ok: false, provisioned, error: resolveErrorMessage(res, t('errEnsureFailed')) }
+    }
+    if (res.data?.status === 'unsupported') {
+      return { ok: false, provisioned, error: t('errUnsupportedEngine') }
+    }
+    if (res.data?.provisioned) provisioned.push(primitiveId)
+  }
+  return { ok: true, provisioned }
+}
+
+/** 取消正在运行的解压或打包任务 */
+export async function cancelActiveArchiveTask(
+  explicitTaskId?: string,
+  hostOverride?: unknown
+): Promise<{ ok: boolean; taskId: string; cancelled: boolean; error?: string }> {
+  const targetTaskId = String(explicitTaskId || activeArchiveTaskId || '').trim()
+  if (!targetTaskId) {
+    return { ok: false, taskId: '', cancelled: false, error: t('errNoTaskToCancel') }
+  }
+  const res = await cancelRuntimeTask(targetTaskId, hostOverride)
+  if (!res.ok) {
+    return { ok: false, taskId: targetTaskId, cancelled: false, error: resolveErrorMessage(res, t('toastCancelFail')) }
+  }
+  if (targetTaskId === activeArchiveTaskId) activeArchiveTaskId = ''
+  return { ok: true, taskId: targetTaskId, cancelled: Boolean(res.data?.cancelled ?? true) }
+}
+
+/** 浏览归档内容清单（tool_archive_list） */
 export async function inspectArchiveEntries(
   archivePath: string,
+  options: { password?: string } = {},
   hostOverride?: unknown
 ): Promise<ArchiveInspectionResult> {
-  if (!archivePath || !archivePath.trim()) {
+  const cleanPath = String(archivePath || '').trim()
+  const archiveName = cleanPath.split(/[\\/]/).pop() || cleanPath
+  if (!cleanPath || FORBIDDEN_TARGET_PATTERN.test(cleanPath)) {
     return {
       ok: false,
-      archivePath: '',
-      archiveName: '',
-      archiveSizeBytes: 0,
+      archivePath: cleanPath,
+      archiveName,
+      format: 'unknown',
       totalEntries: 0,
       fileCount: 0,
       totalUncompressedBytes: 0,
       totalCompressedBytes: 0,
-      compressionRatio: 0,
       encryptedCount: 0,
       isEncrypted: false,
       traversalRiskCount: 0,
-      hasSingleRootFolder: false,
-      singleRootFolderName: null,
       entries: [],
-      error: t('errArchivePathEmpty')
+      error: cleanPath ? t('forbiddenReason') : t('errArchivePathEmpty')
     }
   }
 
-  const res = await invokeNativeCapability(
-    'ListArchiveEntries',
-    { archivePath: archivePath.trim() },
-    hostOverride
-  )
-  if (!res.ok || !res.data || typeof res.data !== 'object') {
+  const params: Record<string, unknown> = {
+    archive: { path: cleanPath },
+    ...(options.password ? { password: options.password } : {})
+  }
+  const res = await callHostTransport<unknown>('tool_archive_list', params, hostOverride)
+  if (!res.ok) {
     return {
       ok: false,
-      archivePath,
-      archiveName: archivePath.split(/[\\/]/).pop() || archivePath,
-      archiveSizeBytes: 0,
+      archivePath: cleanPath,
+      archiveName,
+      format: 'unknown',
       totalEntries: 0,
       fileCount: 0,
       totalUncompressedBytes: 0,
       totalCompressedBytes: 0,
-      compressionRatio: 0,
       encryptedCount: 0,
       isEncrypted: false,
       traversalRiskCount: 0,
-      hasSingleRootFolder: false,
-      singleRootFolderName: null,
       entries: [],
-      error: resolveErrorMessage(res, t('errInspectFailed'))
+      error: friendlyFileError(resolveErrorMessage(res, t('errInspectFailed')))
     }
   }
 
-  const raw = res.data as Record<string, unknown>
-  const rawEntries = Array.isArray(raw.entries) ? (raw.entries as Array<Record<string, unknown>>) : []
+  const raw = asRecord(res.data)
+  const rawEntries = Array.isArray(raw?.entries) ? raw.entries.map(asRecord).filter((e): e is Record<string, unknown> => Boolean(e)) : []
   const entries: ArchiveEntryItem[] = rawEntries
-    .filter((e) => !e.isDirectory)
+    .filter((e) => !Boolean(e.isDirectory))
     .map((e, idx) => {
-      const entryName = String(e.entryName ?? e.name ?? '')
-      const baseName = String(e.name ?? (entryName.split('/').pop() || entryName))
-      const uncomp = Number(e.uncompressedSize ?? 0)
-      const comp = Number(e.compressedSize ?? 0)
-      const hasRisk = Boolean(e.hasPathTraversalRisk) || isUnsafeEntryPath(entryName)
+      const entryName = String(e.path ?? e.entryName ?? '')
+      const baseName = entryName.split(/[\\/]/).pop() || entryName
+      const uncomp = Number(e.sizeBytes ?? e.uncompressedSize ?? 0)
+      const comp = Number(e.compressedBytes ?? e.compressedSize ?? 0)
+      const safeUncomp = Number.isFinite(uncomp) && uncomp >= 0 ? uncomp : 0
+      const safeComp = Number.isFinite(comp) && comp >= 0 ? comp : 0
+      const ratio = safeUncomp > 0 ? Math.max(0, Math.round((1 - safeComp / safeUncomp) * 100)) : 0
+      const mtimeVal = Number(e.mtimeMs)
       return {
         id: `entry-${idx}-${entryName}`,
         entryName,
         name: baseName,
-        category: String(e.category ?? classifyEntryCategory(baseName, false)),
-        uncompressedSize: uncomp,
-        compressedSize: comp,
-        compressionRatio: Number(e.compressionRatio ?? (uncomp > 0 ? Math.round((1 - comp / uncomp) * 100) : 0)),
-        crc32: String(e.crc32 ?? '00000000'),
+        category: classifyEntryCategory(baseName, false),
+        uncompressedSize: safeUncomp,
+        compressedSize: safeComp,
+        compressionRatio: ratio,
         isDirectory: false,
-        isEncrypted: Boolean(e.isEncrypted),
-        hasPathTraversalRisk: hasRisk,
-        lastModified: String(e.lastModified ?? '')
+        isEncrypted: Boolean(e.encrypted ?? e.isEncrypted),
+        hasPathTraversalRisk: isUnsafeEntryPath(entryName),
+        mtimeMs: Number.isFinite(mtimeVal) && mtimeVal > 0 ? mtimeVal : null
       }
     })
-    .sort((a, b) => b.uncompressedSize - a.uncompressedSize)
 
   const traversalRiskCount = entries.filter((e) => e.hasPathTraversalRisk).length
   const encryptedCount = entries.filter((e) => e.isEncrypted).length
+  const totalUncompressedBytes = Number(raw?.totalUncompressedBytes ?? entries.reduce((acc, e) => acc + e.uncompressedSize, 0))
+  const totalCompressedBytes = entries.reduce((acc, e) => acc + e.compressedSize, 0)
 
   return {
     ok: true,
-    archivePath: String(raw.archivePath ?? archivePath),
-    archiveName: String(raw.archiveName ?? (archivePath.split(/[\\/]/).pop() || archivePath)),
-    archiveSizeBytes: Number(raw.archiveSizeBytes ?? 0),
-    totalEntries: Number(raw.totalEntries ?? entries.length),
+    archivePath: cleanPath,
+    archiveName,
+    format: typeof raw?.format === 'string' ? raw.format : 'zip',
+    totalEntries: Number(raw?.totalEntries ?? entries.length),
     fileCount: entries.length,
-    totalUncompressedBytes: Number(
-      raw.totalUncompressedBytes ?? entries.reduce((acc, e) => acc + e.uncompressedSize, 0)
-    ),
-    totalCompressedBytes: Number(
-      raw.totalCompressedBytes ?? entries.reduce((acc, e) => acc + e.compressedSize, 0)
-    ),
-    compressionRatio: Number(raw.compressionRatio ?? 0),
+    totalUncompressedBytes: Number.isFinite(totalUncompressedBytes) && totalUncompressedBytes >= 0 ? totalUncompressedBytes : 0,
+    totalCompressedBytes,
     encryptedCount,
-    isEncrypted: Boolean(raw.isEncrypted) || encryptedCount > 0,
-    traversalRiskCount: Math.max(Number(raw.traversalRiskCount ?? 0), traversalRiskCount),
-    hasSingleRootFolder: Boolean(raw.hasSingleRootFolder),
-    singleRootFolderName: typeof raw.singleRootFolderName === 'string' ? raw.singleRootFolderName : null,
+    isEncrypted: Boolean(raw?.encrypted) || encryptedCount > 0,
+    traversalRiskCount,
     entries
   }
 }
 
+/** 解压归档（整包或勾选条目，tool_archive_extract） */
 export async function extractArchiveEntries(
   archivePath: string,
   options: {
-    entryNames?: string[]
-    targetDir?: string
-    smartUnwrap?: boolean
-    flattenSelected?: boolean
+    outputDir?: string
+    entries?: string[]
+    password?: string
+    overwrite?: boolean
   } = {},
   hostOverride?: unknown
-): Promise<{
-  ok: boolean
-  targetDir?: string
-  extractedCount: number
-  extractedFiles: string[]
-  blockedEntries: string[]
-  error?: string
-}> {
-  if (Array.isArray(options.entryNames) && options.entryNames.some((n) => isUnsafeEntryPath(n))) {
+): Promise<ArchiveExtractResult> {
+  const cleanArchive = String(archivePath || '').trim()
+  if (!cleanArchive || FORBIDDEN_TARGET_PATTERN.test(cleanArchive)) {
     return {
       ok: false,
+      taskId: '',
+      targetDir: '',
       extractedCount: 0,
-      extractedFiles: [],
-      blockedEntries: options.entryNames.filter((n) => isUnsafeEntryPath(n)),
-      error: `ZIP_SLIP_BLOCKED: ${t('forbiddenReason')}`
-    }
-  }
-
-  const res = await invokeNativeCapability(
-    'ExtractArchiveEntries',
-    {
-      archivePath,
-      ...(options.entryNames && options.entryNames.length > 0 ? { entryNames: options.entryNames } : {}),
-      ...(options.targetDir ? { targetDir: options.targetDir } : {}),
-      smartUnwrap: options.smartUnwrap !== false,
-      flattenSelected: Boolean(options.flattenSelected)
-    },
-    hostOverride
-  )
-
-  if (!res.ok) {
-    return {
-      ok: false,
-      extractedCount: 0,
-      extractedFiles: [],
+      totalBytes: 0,
       blockedEntries: [],
-      error: resolveErrorMessage(res, t('errExtractFailed'))
+      error: cleanArchive ? t('forbiddenReason') : t('errArchivePathEmpty')
+    }
+  }
+  const outputDir = options.outputDir?.trim() || buildDefaultExtractDir(cleanArchive)
+  if (FORBIDDEN_TARGET_PATTERN.test(outputDir)) {
+    return {
+      ok: false,
+      taskId: '',
+      targetDir: outputDir,
+      extractedCount: 0,
+      totalBytes: 0,
+      blockedEntries: [],
+      error: t('forbiddenReason')
+    }
+  }
+  if (Array.isArray(options.entries)) {
+    const blocked = options.entries.filter((n) => isUnsafeEntryPath(n))
+    if (blocked.length > 0) {
+      return {
+        ok: false,
+        taskId: '',
+        targetDir: outputDir,
+        extractedCount: 0,
+        totalBytes: 0,
+        blockedEntries: blocked,
+        error: `ZIP_SLIP_BLOCKED: ${t('forbiddenReason')}`
+      }
     }
   }
 
-  const payload = (res.data ?? {}) as Record<string, unknown>
-  return {
-    ok: true,
-    targetDir: typeof payload.targetDir === 'string' ? payload.targetDir : undefined,
-    extractedCount: Number(payload.extractedCount ?? 0),
-    extractedFiles: Array.isArray(payload.extractedFiles) ? payload.extractedFiles.map(String) : [],
-    blockedEntries: Array.isArray(payload.blockedEntries) ? payload.blockedEntries.map(String) : []
+  const taskId = nextMessageId('arc_extract')
+  const params: Record<string, unknown> = {
+    taskId,
+    archive: { path: cleanArchive },
+    outputDir: { path: outputDir },
+    overwrite: Boolean(options.overwrite)
+  }
+  if (options.password) params.password = options.password
+  if (options.entries && options.entries.length > 0) params.entries = options.entries
+
+  activeArchiveTaskId = taskId
+  try {
+    const res = await callHostTransport<unknown>('tool_archive_extract', params, hostOverride)
+    if (!res.ok) {
+      return {
+        ok: false,
+        taskId,
+        targetDir: outputDir,
+        extractedCount: 0,
+        totalBytes: 0,
+        blockedEntries: [],
+        error: friendlyFileError(resolveErrorMessage(res, t('errExtractFailed')))
+      }
+    }
+    const data = asRecord(res.data)
+    const extractedCount = Number(data?.extractedCount ?? 0)
+    const totalBytes = Number(data?.totalBytes ?? 0)
+    return {
+      ok: true,
+      taskId: typeof data?.taskId === 'string' && data.taskId ? data.taskId : taskId,
+      targetDir: typeof data?.outputDir === 'string' && data.outputDir ? data.outputDir : outputDir,
+      extractedCount: Number.isFinite(extractedCount) && extractedCount >= 0 ? extractedCount : 0,
+      totalBytes: Number.isFinite(totalBytes) && totalBytes >= 0 ? totalBytes : 0,
+      blockedEntries: []
+    }
+  } finally {
+    if (activeArchiveTaskId === taskId) activeArchiveTaskId = ''
+  }
+}
+
+/** 压缩打包文件/目录为归档（tool_archive_create） */
+export async function createArchivePackage(
+  sourcePaths: readonly string[],
+  options: {
+    outputPath?: string
+    format?: ArchiveCreateFormat
+    compressionLevel?: number
+    password?: string
+    overwrite?: boolean
+    capabilities?: ToolRuntimeCapabilitiesSnapshot | null
+  } = {},
+  hostOverride?: unknown
+): Promise<ArchiveCreateResult> {
+  const validSources = sourcePaths
+    .map((p) => String(p || '').trim())
+    .filter((p) => p.length > 0 && !FORBIDDEN_TARGET_PATTERN.test(p))
+  if (validSources.length === 0) {
+    return { ok: false, taskId: '', outputPath: '', outputBytes: 0, entryCount: 0, format: 'zip', error: t('errNoPackSources') }
+  }
+
+  const format: ArchiveCreateFormat = options.format === '7z' || options.format === 'tar' ? options.format : 'zip'
+  const has7z = options.capabilities ? has7zFamilyExtension(options.capabilities) : true
+  if (format === '7z' && !has7z) {
+    return { ok: false, taskId: '', outputPath: '', outputBytes: 0, entryCount: 0, format, error: t('err7zNotSupported') }
+  }
+  const password = String(options.password || '').trim()
+  if (password && !has7z) {
+    return { ok: false, taskId: '', outputPath: '', outputBytes: 0, entryCount: 0, format, error: t('errPasswordNeeds7z') }
+  }
+
+  const outputPath = options.outputPath?.trim() || buildDefaultPackOutputPath(validSources[0]!, format)
+  if (FORBIDDEN_TARGET_PATTERN.test(outputPath)) {
+    return { ok: false, taskId: '', outputPath, outputBytes: 0, entryCount: 0, format, error: t('forbiddenReason') }
+  }
+
+  const levelRaw = options.compressionLevel
+  const compressionLevel =
+    typeof levelRaw === 'number' && Number.isInteger(levelRaw) && levelRaw >= 0 && levelRaw <= 9 ? levelRaw : 5
+
+  const taskId = nextMessageId('arc_create')
+  const params: Record<string, unknown> = {
+    taskId,
+    inputs: validSources.map((p) => ({ path: p })),
+    output: { path: outputPath },
+    format,
+    compressionLevel,
+    overwrite: Boolean(options.overwrite)
+  }
+  if (password) params.password = password
+
+  activeArchiveTaskId = taskId
+  try {
+    const res = await callHostTransport<unknown>('tool_archive_create', params, hostOverride)
+    if (!res.ok) {
+      return {
+        ok: false,
+        taskId,
+        outputPath,
+        outputBytes: 0,
+        entryCount: 0,
+        format,
+        error: friendlyFileError(resolveErrorMessage(res, t('errCreateFailed')))
+      }
+    }
+    const data = asRecord(res.data)
+    const outputBytes = Number(data?.outputBytes ?? 0)
+    const entryCount = Number(data?.entryCount ?? 0)
+    return {
+      ok: true,
+      taskId: typeof data?.taskId === 'string' && data.taskId ? data.taskId : taskId,
+      outputPath,
+      outputBytes: Number.isFinite(outputBytes) && outputBytes >= 0 ? outputBytes : 0,
+      entryCount: Number.isFinite(entryCount) && entryCount >= 0 ? entryCount : 0,
+      format: typeof data?.format === 'string' && data.format ? data.format : format
+    }
+  } finally {
+    if (activeArchiveTaskId === taskId) activeArchiveTaskId = ''
   }
 }
 
@@ -413,107 +579,9 @@ export async function openArchiveLocation(targetPath: string, hostOverride?: unk
   return showRealItemInFolder(targetPath, hostOverride)
 }
 
-export async function trashArchiveFile(
-  archivePath: string,
-  hostOverride?: unknown
-): Promise<{ ok: boolean; error?: string }> {
+export async function trashArchiveFile(archivePath: string, hostOverride?: unknown): Promise<{ ok: boolean; error?: string }> {
   if (!archivePath || FORBIDDEN_TARGET_PATTERN.test(archivePath)) {
     return { ok: false, error: t('forbiddenReason') }
   }
   return trashRealItem(archivePath, hostOverride)
-}
-
-function pathSeparatorOf(p: string): string {
-  return p.includes('\\') ? '\\' : '/'
-}
-
-export function parentDirOf(p: string): string {
-  const clean = String(p || '').replace(/[\\/]+$/, '')
-  const idx = Math.max(clean.lastIndexOf('\\'), clean.lastIndexOf('/'))
-  return idx > 0 ? clean.slice(0, idx) : clean
-}
-
-/**
- * 与客户端的解压规则一致，给出文件实际会写到哪个文件夹，用于解压前的确认提示：
- * - 整包解压且包内只有一个顶层文件夹：解压到压缩包所在目录，文件落在这个顶层文件夹里
- * - 其余情况（含只提取勾选的文件）：解压到压缩包旁的同名文件夹
- */
-export function describeExtractTarget(
-  archivePath: string,
-  meta: { hasSingleRootFolder: boolean; singleRootFolderName: string | null },
-  selective: boolean
-): string {
-  const sep = pathSeparatorOf(archivePath)
-  const parent = parentDirOf(archivePath)
-  const fileName = String(archivePath || '').split(/[\\/]/).pop() || ''
-  const dot = fileName.lastIndexOf('.')
-  const baseName = dot > 0 ? fileName.slice(0, dot) : fileName
-  if (!selective && meta.hasSingleRootFolder && meta.singleRootFolderName) {
-    return `${parent}${sep}${meta.singleRootFolderName}`
-  }
-  return `${parent}${sep}${baseName}`
-}
-
-export interface VerifySummary {
-  ok: boolean
-  title: string
-  message: string
-}
-
-/**
- * 客户端的“校验”只读取压缩包目录、检查越界路径与加密标记，并计算整个文件的 SHA-256，
- * 不会逐个解压校验各文件的 CRC32。提示文字按这个事实写。
- */
-export function summarizeVerifyResult(data: unknown): VerifySummary {
-  const record = (data && typeof data === 'object' ? data : {}) as Record<string, unknown>
-  const sha = typeof record.sha256 === 'string' ? record.sha256 : ''
-  if (!/^[0-9a-f]{64}$/i.test(sha)) {
-    return { ok: false, title: t('verifyInvalidTitle'), message: t('verifyInvalidMsg') }
-  }
-  const risk = Math.max(0, Number(record.traversalRiskCount ?? 0) || 0)
-  const fileCount = Math.max(0, Number(record.fileCount ?? 0) || 0)
-  const encrypted = Boolean(record.isEncrypted)
-  const shaText = t('verifyShaText', { prefix: sha.slice(0, 16) })
-  if (risk > 0) {
-    return {
-      ok: false,
-      title: t('verifyRiskTitle', { count: risk }),
-      message: t('verifyRiskMsg', { sha: shaText })
-    }
-  }
-  return {
-    ok: true,
-    title: t('verifyOkTitle'),
-    message: t('verifyOkMsg', {
-      count: fileCount,
-      enc: encrypted ? t('verifyEncryptedPart') : '',
-      sha: shaText
-    })
-  }
-}
-
-export function summarizeExtractResult(res: {
-  ok: boolean
-  extractedCount: number
-  blockedEntries: string[]
-  targetDir?: string
-  error?: string
-}): VerifySummary {
-  if (!res.ok) return { ok: false, title: t('extractFailedTitle'), message: resolveErrorMessage(res, t('extractFailedDefaultMsg')) }
-  if (res.extractedCount <= 0) {
-    return {
-      ok: false,
-      title: t('extractEmptyTitle'),
-      message:
-        res.blockedEntries.length > 0
-          ? t('extractBlockedMsg', { count: res.blockedEntries.length })
-          : t('extractMissingMsg')
-    }
-  }
-  const blocked = res.blockedEntries.length > 0 ? t('extractBlockedSuffix', { count: res.blockedEntries.length }) : ''
-  return {
-    ok: true,
-    title: t('extractOkTitle', { count: res.extractedCount, blocked }),
-    message: res.targetDir || ''
-  }
 }

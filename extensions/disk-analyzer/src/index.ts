@@ -100,6 +100,24 @@ function dirDisplayName(dirPath: string): string {
   return name || dirPath
 }
 
+/** 路径是否位于指定目录之下（带路径分隔符边界，防止 C:\Data 误匹配 C:\DataBackup） */
+function isPathWithinDirectory(targetPath: string, dirPath: string): boolean {
+  const rawDir = String(dirPath || '').trim()
+  const rawTarget = String(targetPath || '').trim()
+  if (!rawDir || !rawTarget) return false
+  const isPosix = rawDir.startsWith('/')
+  const sep = isPosix ? '/' : '\\'
+  const normDir = isPosix
+    ? (rawDir.replace(/\/+$/, '') || '/').toLowerCase()
+    : rawDir.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+  const normTarget = isPosix
+    ? (rawTarget.replace(/\/+$/, '') || '/').toLowerCase()
+    : rawTarget.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+  if (normTarget === normDir) return true
+  const prefix = normDir.endsWith(sep) ? normDir : `${normDir}${sep}`
+  return normTarget.startsWith(prefix)
+}
+
 export default function DiskAnalyzerCommand() {
   useLocale()
   const [searchText, setSearchText] = useState('')
@@ -120,6 +138,8 @@ export default function DiskAnalyzerCommand() {
   const [sampledScan, setSampledScan] = useState<{ sampled: boolean; scannedEntries: number }>({ sampled: false, scannedEntries: 0 })
   // 未能扫描的目录（用户拒绝访问、外接卷不可读等）：其余目录照常展示，这些目录在左侧单独列出原因
   const [failedScans, setFailedScans] = useState<DiskScanFailure[]>([])
+  // 部分磁盘卷读取失败告警（如 BitLocker 锁定分区、断开的网络卷）
+  const [volumeWarnings, setVolumeWarnings] = useState<string[]>([])
   const [totalCapacity, setTotalCapacity] = useState(0)
   const [totalUsed, setTotalUsed] = useState(0)
   const [totalAvailable, setTotalAvailable] = useState(0)
@@ -147,6 +167,7 @@ export default function DiskAnalyzerCommand() {
       // 分区容量先到先显示；大文件和目录要等扫描完成
       const snap = await fetchDiskAnalysisSnapshot(undefined, summary => {
         setDrives(summary.drives)
+        setVolumeWarnings(Array.isArray(summary.volumeWarnings) ? summary.volumeWarnings : [])
         setTotalCapacity(summary.totalCapacityBytes)
         setTotalUsed(summary.totalUsedBytes)
         setTotalAvailable(summary.totalAvailableBytes)
@@ -158,6 +179,7 @@ export default function DiskAnalyzerCommand() {
       setSampledScan({ sampled: snap.sampled === true, scannedEntries: Number(snap.scannedEntries) || 0 })
       const failed = Array.isArray(snap.failedScans) ? snap.failedScans : []
       setFailedScans(failed)
+      setVolumeWarnings(Array.isArray(snap.volumeWarnings) ? snap.volumeWarnings : [])
       setTotalCapacity(snap.totalCapacityBytes)
       setTotalUsed(snap.totalUsedBytes)
       setTotalAvailable(snap.totalAvailableBytes)
@@ -228,10 +250,9 @@ export default function DiskAnalyzerCommand() {
   const finalFilteredFiles = groupScopedFiles
     .filter(f => {
       if (selectedDirPath !== 'ALL') {
-        const normDir = selectedDirPath.toLowerCase()
         if (
-          !f.path.toLowerCase().startsWith(normDir) &&
-          !f.parentDir.toLowerCase().startsWith(normDir)
+          !isPathWithinDirectory(f.path, selectedDirPath) &&
+          !isPathWithinDirectory(f.parentDir, selectedDirPath)
         ) {
           return false
         }
@@ -651,6 +672,7 @@ export default function DiskAnalyzerCommand() {
         avail: formatBytes(metricAvail)
       }) +
       (sampledScan.sampled ? t('summarySampled', { count: sampledScan.scannedEntries }) : '') +
+      (volumeWarnings.length > 0 ? t('summaryPartialVolumes', { detail: volumeWarnings.join(t('pairSep')) }) : '') +
       (failedScans.length > 0 ? t('summaryFailedDirs', { count: failedScans.length }) : '') +
       (selectedEntries.length > 0 ? t('summarySelected', { count: selectedEntries.length, size: formatBytes(selectedBytes) }) : '')
 
@@ -693,7 +715,20 @@ export default function DiskAnalyzerCommand() {
           style: 'secondary',
           disabled: isScanning,
           onAction: () => refreshAnalysis(true)
-        }
+        },
+        ...(selectedEntries.length > 0
+          ? [
+              {
+                id: 'act-batch-trash',
+                label: t('btnBatchTrash', { trash: defaultTrash, count: selectedEntries.length }),
+                title: t('btnBatchTrash', { trash: defaultTrash, count: selectedEntries.length }),
+                style: 'primary',
+                onAction: () => {
+                  void handleBatchTrashSelected()
+                }
+              }
+            ]
+          : [])
       ]
     },
     subList: {
@@ -705,7 +740,7 @@ export default function DiskAnalyzerCommand() {
           ? false
           : allFilteredChecked
           ? true
-          : selectedEntries.length > 0
+          : selectableInFilter.some(f => selectedSet.has(f.path))
           ? 'indeterminate'
           : false,
       onCheckChange: () => toggleSelectAllFiltered(),
@@ -747,7 +782,7 @@ export default function DiskAnalyzerCommand() {
                 {
                   tag: {
                     value: `${d.usagePercent}%`,
-                    ...(isDanger ? { color: 'red' } : {})
+                    ...(isDanger ? { color: Color.Red } : {})
                   }
                 }
               ],

@@ -1,0 +1,38 @@
+THIRD-PARTY SOFTWARE NOTICES AND INFORMATION
+============================================
+
+Component: ZTools Data Recovery Plugin (`data-recovery` / `lib/DataRecoveryPlugin.dll`)
+Audit Date: 2026-11-27
+
+This plugin bundles and invokes `lib/DataRecoveryPlugin.dll`, which statically links the following
+third-party open-source components. A complete file-by-file license audit confirmed that NO GPL,
+AGPL, or LGPL copyleft components are linked.
+
+1. The Sleuth Kit (libtsk)
+   - Copyright (c) 2002-2024 Brian Carrier, Basis Technology, Sleuth Kit Labs, LLC, @stake Inc.,
+     and IBM Corporation.
+   - Licenses: Common Public License 1.0 (CPL-1.0) and IBM Public License 1.0 (IPL-1.0).
+   - Upstream source: https://github.com/sleuthkit/sleuthkit
+
+2. CrossGuid (`guid.h` / `guid.cpp`, bundled in libtsk)
+   - Copyright (c) 2014 Graeme Hill.
+   - License: MIT License.
+
+3. Apple LZVN Decompressor (`lzvn.c`, bundled in libtsk)
+   - Copyright (c) 2015-2016 Apple Inc.
+   - License: 3-Clause BSD License.
+
+4. Unicode UTF Conversion (`tsk_unicode.c`, bundled in libtsk)
+   - Copyright (c) 2001-2004 Unicode, Inc.
+   - License: Unicode, Inc. Permissive Redistribution License.
+
+5. RSA Data Security MD5 (`md5c.c`, bundled in libtsk)
+   - Copyright (c) 1991-1992 RSA Data Security, Inc.
+   - License: RSA Data Security MD5 License (permissive attribution license).
+
+6. SQLite (`sqlite3.c`) and Public Domain Utilities (`crc.c`, `sha1c.c`, `XGetopt.c`, `decmpfs.c`)
+   - License: Public Domain.
+
+7. JsonCpp
+   - Copyright (c) 2007-2010 Baptiste Lepilleur and The JsonCpp Authors.
+   - License: MIT License / Public Domain.

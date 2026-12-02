@@ -31,7 +31,7 @@ test('真实读取后按来源筛选，入口不自动清理；主界面只用�
   await v.dropdown('process'); assert.deepEqual(v.items().map(i => i.props.id), ['process:PROCESS_ONLY'])
   assert.equal(v.actions(v.item('process:PROCESS_ONLY'))[0].props.title, '复制变量值')
   const clean = await open(commands['env-path-clean']); assert.deepEqual(clean.items().map(i => i.props.id), ['user:PATH']); assert.equal(calls('apply').length, 0)
-  assert.deepEqual(clean.tree().props.filterBar.actions.map(a => a.id), ['refresh', 'new'])
+  assert.deepEqual(clean.tree().props.filterBar.actions.map(a => a.id), ['new', 'refresh'])
 })
 test('读取失败明确保留原因，不显示空配置成功；旧客户端与嵌套失败拒绝', async () => {
   host.ipc.environment_manager = async () => { throw new Error('权限不足，无法读取') }

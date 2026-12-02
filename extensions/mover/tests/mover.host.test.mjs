@@ -351,13 +351,49 @@ test('界面：未勾选时按 Enter 只提示；勾选后需确认并授权，�
     assert.deepEqual(state.relocated, [])
 
     host.setConfirm(true)
-    host.ipc.window_show_select_folder_dialog = () => ({ canceled: true })
+    // 第一步（源目录授权）取消：不触发目标授权，也不迁移
+    let dialogCalls = 0
+    host.ipc.window_show_select_folder_dialog = () => {
+      dialogCalls++
+      return { canceled: true }
+    }
     await view.run(row(), '迁移已勾选的 1 个目录')
+    assert.equal(dialogCalls, 1)
     assert.deepEqual(state.relocated, [])
     assert.match(view.tree().props.filterBar.summaryText, /已取消/)
 
-    host.ipc.window_show_select_folder_dialog = () => ({ canceled: false, folderPath: 'D:\\' })
+    // 第一步（源目录授权）选了越界路径：提示未获源目录授权，不触发目标授权与迁移
+    dialogCalls = 0
+    host.ipc.window_show_select_folder_dialog = () => {
+      dialogCalls++
+      return { canceled: false, folderPath: 'D:\\' }
+    }
     await view.run(row(), '迁移已勾选的 1 个目录')
+    assert.equal(dialogCalls, 1)
+    assert.equal(host.lastToast().style, 'FAILURE')
+    assert.match(host.lastToast().title, /源目录授权/)
+    assert.deepEqual(state.relocated, [])
+
+    // 第一步（源目录授权）通过、第二步（目标分区授权）取消：不迁移
+    dialogCalls = 0
+    host.ipc.window_show_select_folder_dialog = params => {
+      dialogCalls++
+      if (dialogCalls === 1) return { canceled: false, folderPath: params.defaultPath }
+      return { canceled: true }
+    }
+    await view.run(row(), '迁移已勾选的 1 个目录')
+    assert.equal(dialogCalls, 2)
+    assert.deepEqual(state.relocated, [])
+    assert.match(view.tree().props.filterBar.summaryText, /已取消/)
+
+    // 两次授权均通过（先源目录、再目标分区）：正常迁移
+    const pickedDefaults = []
+    host.ipc.window_show_select_folder_dialog = params => {
+      pickedDefaults.push(params.defaultPath)
+      return { canceled: false, folderPath: pickedDefaults.length === 1 ? 'C:\\Users\\U' : 'D:\\' }
+    }
+    await view.run(row(), '迁移已勾选的 1 个目录')
+    assert.deepEqual(pickedDefaults, ['C:\\Users\\U', 'D:\\'])
     assert.deepEqual(state.relocated, [{ sourcePath: 'C:\\Users\\U\\Downloads', targetRoot: 'D:\\ZToolsMoved' }])
     assert.equal(host.lastToast().style, 'SUCCESS')
     assert.equal(host.lastToast().title, '已迁移 1 个目录')
@@ -459,4 +495,124 @@ test('回归：放宽扫描上限至 maxDepth>=16 / maxFiles>=200；触达上限
   } finally {
     view.unmount()
   }
+})
+
+test('回归：系统路径带尾分隔符或正斜杠时仍正确拼接并归入 C 盘可搬迁列表', async () => {
+  installScanHost()
+  host.ipc.system_get_path = ({ name }) => ({
+    home: 'C:/Users/U/',
+    documents: 'C:\\Users\\U\\Documents\\',
+    downloads: 'C:/Users/U/Downloads/',
+    videos: 'D:\\Videos\\',
+    appData: 'C:\\Users\\U\\AppData\\Roaming\\'
+  })[name] || ''
+  const snap = await mover.fetchMoverSnapshot()
+  assert.equal(snap.error, undefined)
+  const wechat = snap.folders.find(f => f.id === 'mover_wechat')
+  assert.equal(wechat?.sourcePath, 'C:\\Users\\U\\Documents\\WeChat Files')
+  assert.equal(wechat?.sizeBytes, 5 * GB)
+})
+
+test('扫描：自动过滤已是目录联接（Junction）的目录，宿主不可用时不阻塞扫描', async () => {
+  installScanHost()
+  let receivedSkipSize = false
+  const state = installMoverHost({
+    sources: ['C:\\Users\\U\\Downloads', 'C:\\Users\\U\\Documents\\WeChat Files']
+  })
+  state.sources.set(lower('C:\\Users\\U\\Documents\\WeChat Files'), { isJunction: true })
+  const origDll = host.ipc.dllplugin_call
+  host.ipc.dllplugin_call = req => {
+    if (req.func === 'scanCandidates' && req.params?.skipSize === true) {
+      receivedSkipSize = true
+    }
+    return origDll(req)
+  }
+
+  const snap = await mover.fetchMoverSnapshot()
+  assert.equal(snap.error, undefined)
+  assert.equal(receivedSkipSize, true)
+  assert.deepEqual(snap.folders.map(f => f.sourcePath), ['C:\\Users\\U\\Downloads'])
+  assert.equal(snap.totalMovableBytes, 3 * GB)
+
+  // 宿主 scanCandidates 报错时不阻塞扫描，保留已扫出目录
+  state.scanError = internalError()
+  const fallbackSnap = await mover.fetchMoverSnapshot()
+  assert.equal(fallbackSnap.error, undefined)
+  assert.deepEqual(
+    fallbackSnap.folders.map(f => f.sourcePath).sort(),
+    ['C:\\Users\\U\\Documents\\WeChat Files', 'C:\\Users\\U\\Downloads']
+  )
+  assert.equal(fallbackSnap.totalMovableBytes, 8 * GB)
+})
+
+test('源目录授权：按最深共同父目录弹框，支持取消、越界拦截与覆盖通过', async () => {
+  const downloads = folder('下载', 'C:\\Users\\U\\Downloads', 3 * GB)
+  const wechat = folder('微信', 'C:\\Users\\U\\Documents\\WeChat Files', 5 * GB)
+
+  // 空列表拒绝
+  assert.match((await mover.authorizeMoveSources([])).error, /请先勾选/)
+
+  // 取消返回 canceled: true
+  installMoverHost({ folderPick: () => ({ canceled: true }) })
+  assert.deepEqual(await mover.authorizeMoveSources([downloads, wechat]), { ok: false, canceled: true })
+
+  // 越界：只选其中一个子目录无法覆盖全部勾选源目录
+  host.ipc.window_show_select_folder_dialog = () => ({ canceled: false, folderPath: 'C:\\Users\\U\\Downloads' })
+  assert.match((await mover.authorizeMoveSources([downloads, wechat])).error, /请选择 C:\\Users\\U/)
+
+  // 越界：选了非源盘符
+  host.ipc.window_show_select_folder_dialog = () => ({ canceled: false, folderPath: 'D:\\' })
+  assert.equal((await mover.authorizeMoveSources([downloads])).ok, false)
+
+  // 多目录时 defaultPath 为最深共同父目录，选择该目录或盘符根均通过
+  host.ipc.window_show_select_folder_dialog = params => {
+    assert.equal(params.defaultPath, 'C:\\Users\\U')
+    return { canceled: false, folderPath: 'c:\\users\\u\\' }
+  }
+  assert.equal((await mover.authorizeMoveSources([downloads, wechat])).ok, true)
+
+  host.ipc.window_show_select_folder_dialog = () => ({ canceled: false, folderPath: 'C:\\' })
+  assert.equal((await mover.authorizeMoveSources([downloads, wechat])).ok, true)
+
+  // 单目录时 defaultPath 为其父目录，选该目录本身同样通过
+  host.ipc.window_show_select_folder_dialog = params => {
+    assert.equal(params.defaultPath, 'C:\\Users\\U')
+    return { canceled: false, folderPath: 'C:\\Users\\U\\Downloads' }
+  }
+  assert.equal((await mover.authorizeMoveSources([downloads])).ok, true)
+
+  // 弹窗异常如实返回错误
+  host.ipc.window_show_select_folder_dialog = () => { throw new Error('源目录窗口异常') }
+  assert.match((await mover.authorizeMoveSources([downloads])).error, /源目录窗口异常/)
+})
+
+test('目标分区：支持全盘符（优先 system_list_volumes，不可用时回退探测 C~Z 识别高盘符 I:）', async () => {
+  installScanHost()
+  // 1) 优先通过 system_list_volumes 获取高盘符 I: 与 J:
+  host.ipc.system_list_volumes = () => ({
+    volumes: [
+      { path: 'C:\\', totalBytes: 256 * GB, availableBytes: 30 * GB },
+      { mount: 'I:\\', total: 2048 * GB, free: 1500 * GB }
+    ]
+  })
+  const snapFromVolumes = await mover.fetchMoverSnapshot()
+  assert.equal(snapFromVolumes.error, undefined)
+  assert.equal(snapFromVolumes.cDriveFreeBytes, 30 * GB)
+  assert.deepEqual(snapFromVolumes.targetDrives.map(d => d.targetRoot), ['I:\\ZToolsMoved'])
+  assert.equal(snapFromVolumes.targetDrives[0].freeBytes, 1500 * GB)
+  assert.ok(!host.ipcCalls.some(([m]) => m === 'system_get_disk_usage'))
+
+  // 2) system_list_volumes 返回空数组时回退 C~Z 探测，识别 I: 分区
+  host.reset()
+  installScanHost()
+  host.ipc.system_list_volumes = () => ({ volumes: [] })
+  host.ipc.system_get_disk_usage = ({ drive }) => {
+    if (drive.startsWith('C:')) return { total: 256 * GB, used: 236 * GB, available: 20 * GB, percent: 92 }
+    if (drive.startsWith('I:')) return { total: 1024 * GB, used: 224 * GB, available: 800 * GB, percent: 22 }
+    return { total: 0, used: 0, available: 0, percent: 0 }
+  }
+  const snapFallback = await mover.fetchMoverSnapshot()
+  assert.equal(snapFallback.error, undefined)
+  assert.deepEqual(snapFallback.targetDrives.map(d => d.targetRoot), ['I:\\ZToolsMoved'])
+  assert.equal(snapFallback.targetDrives[0].freeBytes, 800 * GB)
 })

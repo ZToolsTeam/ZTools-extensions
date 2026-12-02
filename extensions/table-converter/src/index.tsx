@@ -177,7 +177,7 @@ export function TableConverterCommand(props: TableConverterCommandProps = {}) {
         </List.Item.Detail.Metadata>} />}
       actions={target.error ? undefined : <ActionPanel>
         <Action.CopyToClipboard title={t('actionCopyResult')} content={target.fullText} icon={Icon.Clipboard} />
-        <Action.Paste title={t('actionPasteResult')} content={target.fullText} icon={Icon.Text} shortcut={{ modifiers: ['cmd'], key: 'enter' }} />
+        <Action.Paste title={t('actionPasteResult')} content={target.fullText} icon={Icon.Text} shortcut={{ modifiers: ['ctrl'], key: 'enter' }} />
       </ActionPanel>} />)}
   </List>
 }

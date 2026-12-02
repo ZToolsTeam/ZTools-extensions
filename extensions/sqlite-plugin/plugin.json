@@ -2,7 +2,7 @@
   "id": "sqlite-plugin",
   "name": "SQLite 查看器",
   "description": "选择、拖入或从文件夹导入 SQLite 数据库文件，记住最近打开记录，只读查看表结构与分页浏览记录，并导出为 CSV / JSON / SQL INSERT 文本",
-  "version": "2.0.14",
+  "version": "2.0.15",
   "minAppVersion": "1.1.8.7",
   "author": "ZTools Team",
   "entry": "dist/index.js",
@@ -55,7 +55,12 @@
         "viewer",
         "sql",
         "csv",
-        "json"
+        "json",
+        "sqlite viewer",
+        "db viewer",
+        "open db",
+        "sql browser",
+        "inspect sqlite"
       ],
       "features": {
         "sqlite-viewer": {
@@ -83,5 +88,14 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "sqlite",
+    "看数据库",
+    "打开db文件",
+    "sqlite查看器",
+    "数据库查看",
+    "db浏览",
+    "查表"
   ]
 }

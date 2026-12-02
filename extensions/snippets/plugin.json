@@ -1,7 +1,7 @@
 {
   "id": "snippets",
   "name": "快捷短语",
-  "version": "1.2.10",
+  "version": "1.2.11",
   "minAppVersion": "1.1.8.3",
   "description": "管理常用开票税号、收件地址、客服话术与常用模板，支持动态日期/时间/剪贴板宏变量，一键穿透上屏或复制",
   "author": "ZTools Team",
@@ -87,7 +87,11 @@
         "templates",
         "text expander",
         "macros",
-        "replies"
+        "replies",
+        "canned responses",
+        "quick text",
+        "boilerplate",
+        "paste template"
       ],
       "features": {
         "snippets-all": {
@@ -138,5 +142,17 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "快捷短语",
+    "常用语",
+    "文本片段",
+    "开票信息",
+    "常用地址",
+    "一键粘贴",
+    "话术模板",
+    "快速输入",
+    "自动填充",
+    "snippets"
   ]
 }

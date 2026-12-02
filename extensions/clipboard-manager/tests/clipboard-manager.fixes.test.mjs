@@ -269,7 +269,7 @@ test('清空非置顶：宿主库和插件存储都清，置顶的保留', async
   writeStored([localRec('clip-1790000000001', 'L1'), localRec('clip-1790000000002', 'L2', { pinned: true })])
   const view = await mount(ClipboardHistoryCommand)
   await tick(20)
-  await view.run(view.item('h-a'), '清空所有未置顶记录')
+  await view.tree().props.filterBar.actions.find((a) => a.id === 'clear').onAction()
   await tick(20)
   assert.deepEqual(db.rows.map((r) => r.content), ['B'])
   assert.deepEqual(readStored().map((i) => i.content), ['L2'])
@@ -524,17 +524,12 @@ test('清空非置顶前必须确认：取消时宿主库和插件存储都不�
   const view = await mount(ClipboardHistoryCommand)
   await tick(20)
   host.setConfirm(false)
-  await view.run(view.item('h-a'), '清空所有未置顶记录')
+  await view.tree().props.filterBar.actions.find((a) => a.id === 'clear').onAction()
   await tick(20)
   assert.equal(host.confirms.length, 1)
   assert.match(host.confirms[0].message, /置顶的记录会保留/)
   assert.deepEqual(db.rows.map((r) => r.content).sort(), ['A', 'B'])
   assert.deepEqual(readStored().map((i) => i.content), ['L1'])
-  // 状态栏的「清空非置顶」走同一个确认
-  await view.tree().props.filterBar.actions.find((a) => a.id === 'clear').onAction()
-  await tick(20)
-  assert.equal(host.confirms.length, 2)
-  assert.deepEqual(db.rows.map((r) => r.content).sort(), ['A', 'B'])
 })
 
 test('删除单条记录前必须确认（列表与详情页）：取消时不调用宿主删除', async () => {

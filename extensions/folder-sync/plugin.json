@@ -1,7 +1,7 @@
 {
   "id": "folder-sync",
   "name": "目录同步",
-  "version": "1.0.10",
+  "version": "1.0.11",
   "description": "比对普通文件内容后增量或双向同步，覆盖前保留校验备份；macOS 另支持镜像模式，把目标独有文件移入废纸篓（单文件最大 2 GiB）",
   "author": "ZTools Team",
   "entry": "dist/index.js",
@@ -63,7 +63,12 @@
         "directory sync",
         "backup",
         "incremental",
-        "compare folders"
+        "compare folders",
+        "backup folder",
+        "mirror",
+        "sync files",
+        "rsync",
+        "two-way sync"
       ],
       "features": {
         "folder-sync-workbench": {
@@ -98,5 +103,14 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "目录同步",
+    "文件夹同步",
+    "备份文件夹",
+    "双向同步",
+    "增量同步",
+    "镜像备份",
+    "同步目录"
   ]
 }

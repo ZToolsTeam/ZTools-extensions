@@ -1,7 +1,8 @@
 {
   "id": "regex-cron",
   "name": "正则与Cron",
-  "version": "1.0.5",
+  "version": "1.0.6",
+  "minAppVersion": "1.1.8.0",
   "description": "中国本土常用正则速查与实时测试高亮，支持Cron表达式中文语义解析与未来5次执行时间推算",
   "author": "ZTools Team",
   "category": [
@@ -76,7 +77,11 @@
         "cron",
         "crontab",
         "tester",
-        "schedule"
+        "schedule",
+        "regular expression",
+        "cron parser",
+        "regex tester",
+        "pattern"
       ],
       "features": {
         "regex-dict": {
@@ -124,5 +129,15 @@
     {
       "path": "screenshots/03-interactive.png"
     }
+  ],
+  "keywords": [
+    "正则",
+    "正则表达式",
+    "测正则",
+    "cron",
+    "定时任务表达式",
+    "crontab",
+    "正则测试",
+    "regex"
   ]
 }

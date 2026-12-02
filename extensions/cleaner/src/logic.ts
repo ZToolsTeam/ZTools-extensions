@@ -193,6 +193,7 @@ async function scanRealCleanRuleTree(
       maxFiles: 200,
       collectTopN: 20,
       filterExt,
+      ignoreMissing: true,
       hostOverride
     })
     fileCount += res.fileCount

@@ -1,524 +1,575 @@
 /**
- * 视频下载业务逻辑
+ * 公开视频下载业务逻辑层（基于宿主 download.stream 薄原语，彻底去 DLL 化）
  *
- * - 识别链接所属平台（`detectVideoPlatform`）：Bilibili 链接与 BV 号、抖音、快手、YouTube、微博，其余按通用链接处理
- * - 视频直链（.mp4 / .webm / .mkv / .mov / .flv / .m4v）：用户在保存对话框里选好位置后，由客户端 HTTP 下载并加入列表
- * - 平台页面链接：客户端没有视频解析能力，插件不下载，只按所选档位生成 yt-dlp 命令，由用户复制后自行运行
- * - 支持通过「选择文件」「选择文件夹」或拖入导入视频文件，可打开、定位、从列表移除，或在用户确认后移入回收站
+ * - 纯宿主薄原语流媒体架构，不暴露未实现假入口
+ * - 仅用于解析与下载用户有权访问的公开视频链接
+ * - 能力探测：tool_runtime_capabilities / tool_runtime_ensure
+ * - 流媒体解析：tool_download_stream_probe
+ * - 流媒体下载：tool_download_stream_run
+ * - 任务取消：tool_task_cancel
+ * - 下载历史与保存目录偏好持久化到 LocalStorage
  */
 
-import { getHostTransport, getLocale } from "@ztools/declarative-ui";
+import { LocalStorage } from '@ztools/declarative-ui'
+import { t } from './i18n.js'
+import { resolveErrorMessage } from './error-i18n.js'
 import {
   callHostTransport,
-  getRealSystemPath,
-  openRealPath,
-  showRealItemInFolder,
-  trashRealItem,
-  writeRealClipboardText,
+  cancelRuntimeTask,
+  ensureRuntimeCapability,
+  findCapability,
   formatBytes,
-  type NativeInvocationResult
-} from "./native-ipc.js";
-import type { FileImportRules, FileImportTransport, ImportedFile } from "./file-import.js";
-import { t } from "./i18n.js";
-import { resolveErrorMessage } from './error-i18n.js'
+  getRealSystemPath,
+  hasCapabilityExtension,
+  isRealElectronHost,
+  nextMessageId,
+  openRealPath,
+  pickOutputDirectoryDialog,
+  queryRuntimeCapabilities,
+  readRealClipboardText,
+  showRealItemInFolder,
+  writeRealClipboardText,
+  type ToolCapabilityStatus
+} from './tool-runtime.js'
 
-export { formatBytes };
-export type { NativeInvocationResult };
+export { formatBytes, isRealElectronHost }
+
+export const DOWNLOAD_STREAM_PRIMITIVE_ID = 'download.stream' as const
+export const HISTORY_STORAGE_KEY = 'video_downloader_history_v2'
+export const SAVE_DIR_STORAGE_KEY = 'video_downloader_save_dir_v2'
+export const MAX_HISTORY_ITEMS = 100
 
 export const FORBIDDEN_TARGET_PATTERN =
-  /(^|[\\/])(Windows|System32|SysWOW64|Program Files|Program Files \(x86\)|Boot|Recovery)($|[\\/])/i;
-export function getForbiddenReason(): string {
-  return t("forbiddenReason");
+  /(^|[\\/])(Windows|System32|SysWOW64|Program Files|Program Files \(x86\)|Boot|Recovery)($|[\\/])|(^|[\\/])\.\.($|[\\/])/i
+
+export type StreamAudioFormat = 'mp3' | 'flac' | 'm4a'
+export type StreamMergeContainer = 'mp4' | 'mkv' | 'webm'
+
+export interface StreamCapabilityState {
+  status: ToolCapabilityStatus
+  /** 预留特性标识位：仅当宿主 optionalExtensions 包含 'browser-sniff' 时为 true（一期不展示假入口） */
+  supportsBrowserSniff: boolean
+  error?: string
 }
 
-/** 客户端单次请求的最长等待时间（5 分钟）；客户端 HTTP 下载单个文件最大 1 GiB */
-export const DIRECT_DOWNLOAD_TIMEOUT_MS = 300_000;
-
-export type StreamPlatformId =
-  | "bilibili"
-  | "douyin"
-  | "kuaishou"
-  | "youtube"
-  | "weibo"
-  | "m3u8_direct";
-
-export interface StreamPlatformMeta {
-  id: StreamPlatformId;
-  name: string;
-  /** 界面上显示的处理方式标签 */
-  handlerName: string;
-  /** 界面上显示的可识别链接说明 */
-  features: string;
+export interface StreamTrackInfo {
+  trackId: string
+  kind: 'combined' | 'video' | 'audio'
+  container?: string
+  qualityLabel?: string
+  width?: number
+  height?: number
+  frameRate?: number
+  bitrateKbps?: number
+  sizeBytes?: number
 }
 
-export function getStreamPlatforms(): StreamPlatformMeta[] {
-  return [
-    {
-      id: "bilibili",
-      name: t("platBiliName"),
-      handlerName: t("handlerCopyCmd"),
-      features: t("platBiliFeat")
-    },
-    {
-      id: "douyin",
-      name: t("platDouyinName"),
-      handlerName: t("handlerCopyCmd"),
-      features: t("platDouyinFeat")
-    },
-    {
-      id: "kuaishou",
-      name: t("platKuaishouName"),
-      handlerName: t("handlerCopyCmd"),
-      features: t("platKuaishouFeat")
-    },
-    {
-      id: "youtube",
-      name: t("platYoutubeName"),
-      handlerName: t("handlerCopyCmd"),
-      features: t("platYoutubeFeat")
-    },
-    {
-      id: "weibo",
-      name: t("platWeiboName"),
-      handlerName: t("handlerCopyCmd"),
-      features: t("platWeiboFeat")
-    },
-    {
-      id: "m3u8_direct",
-      name: t("platDirectName"),
-      handlerName: t("platDirectHandler"),
-      features: t("platDirectFeat")
-    }
-  ];
+export interface StreamProbeResult {
+  url: string
+  title: string
+  uploader?: string
+  thumbnail?: string
+  webpageUrl?: string
+  durationSec?: number
+  tracks: StreamTrackInfo[]
 }
 
-export type VideoQualityPresetId =
-  | "q_4k_mp4"
-  | "q_1080p_mp4"
-  | "q_720p_mp4"
-  | "q_audio_mp3"
-  | "q_audio_flac"
-  | "q_with_subs";
-
-export interface VideoQualityPreset {
-  id: VideoQualityPresetId;
-  name: string;
-  badge: string;
-  ytDlpArgs: string;
-  description: string;
+export interface StreamDownloadParams {
+  taskId?: string
+  url: string
+  outputDir: string
+  fileName?: string
+  trackId?: string
+  preferAudioOnly?: boolean
+  audioFormat?: StreamAudioFormat
+  mergeContainer?: StreamMergeContainer
+  maxRateBytesPerSec?: number
+  timeoutMs?: number
+  overwrite?: boolean
 }
 
-/** 档位只影响生成的 yt-dlp 命令；视频直链按原文件下载，不区分档位 */
-export function getVideoQualityPresets(): VideoQualityPreset[] {
-  return [
-    {
-      id: "q_4k_mp4",
-      name: t("q4kName"),
-      badge: t("q4kBadge"),
-      ytDlpArgs: '-f "bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best" --merge-output-format mp4',
-      description: t("q4kDesc")
-    },
-    {
-      id: "q_1080p_mp4",
-      name: t("q1080Name"),
-      badge: "1080P",
-      ytDlpArgs: '-f "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080]" --merge-output-format mp4',
-      description: t("q1080Desc")
-    },
-    {
-      id: "q_720p_mp4",
-      name: t("q720Name"),
-      badge: "720P",
-      ytDlpArgs: '-f "bestvideo[height<=720]+bestaudio/best[height<=720]" --merge-output-format mp4',
-      description: t("q720Desc")
-    },
-    {
-      id: "q_audio_mp3",
-      name: t("qMp3Name"),
-      badge: "MP3",
-      ytDlpArgs: "-x --audio-format mp3 --audio-quality 0 --embed-thumbnail --add-metadata",
-      description: t("qMp3Desc")
-    },
-    {
-      id: "q_audio_flac",
-      name: t("qFlacName"),
-      badge: "FLAC",
-      ytDlpArgs: "-x --audio-format flac --audio-quality 0",
-      description: t("qFlacDesc")
-    },
-    {
-      id: "q_with_subs",
-      name: t("qSubsName"),
-      badge: t("qSubsBadge"),
-      ytDlpArgs:
-        '-f "bestvideo[height<=1080]+bestaudio/best" --merge-output-format mp4 --write-subs --write-auto-subs --sub-langs "zh.*,en.*" --write-thumbnail',
-      description: t("qSubsDesc")
-    }
-  ];
+export interface StreamDownloadResult {
+  taskId: string
+  outputFileName: string
+  outputPath: string
+  outputBytes: number
+  durationMs: number
 }
 
-export interface LocalMediaVideoItem {
-  id: string;
-  name: string;
-  path: string;
-  ext: string;
-  sizeBytes: number | null;
-  mtimeMs: number;
-  sourceDirLabel: string;
+export interface StreamHistoryEntry {
+  id: string
+  title: string
+  url: string
+  outputDir: string
+  outputFileName: string
+  outputPath: string
+  outputBytes: number
+  durationMs: number
+  audioOnly: boolean
+  createdAt: number
 }
 
-export interface VideoDownloaderSnapshot {
-  saveDir: string;
-  clipboardUrl: string;
-  detectedPlatform: StreamPlatformMeta;
-  videos: LocalMediaVideoItem[];
-  totalSizeBytes: number;
-  updatedAt: string;
+export interface ActionOutcome<T = unknown> {
+  ok: boolean
+  message: string
+  data?: T
+  error?: string
+  errorCode?: string
 }
 
-export interface VideoLinkInfo {
-  url: string;
-  platform: StreamPlatformMeta;
-  /** 视频直链的扩展名（不含点）；不是直链时为空字符串 */
-  directExt: string;
+const TRAILING_PUNCTUATION = /[，。！？；：）】》」』、‘’“”.,!?;:]+$/
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return value && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null
 }
 
-export function detectVideoPlatform(rawText: string): {
-  url: string;
-  platform: StreamPlatformMeta;
-} {
-  const text = String(rawText || "").trim();
-  const urlMatch = text.match(/https?:\/\/[^\s"'<>]+/i);
-  const bvMatch = text.match(/\b(BV[0-9A-Za-z]{10})\b/);
-  const extractedUrl = urlMatch
-    ? urlMatch[0]
-    : bvMatch
-      ? `https://www.bilibili.com/video/${bvMatch[1]}`
-      : "";
-
-  const platforms = getStreamPlatforms();
-  const lower = (extractedUrl || text).toLowerCase();
-  if (lower.includes("bilibili.com") || lower.includes("b23.tv") || bvMatch) {
-    return { url: extractedUrl, platform: platforms[0] };
-  }
-  if (lower.includes("douyin.com") || lower.includes("iesdouyin.com")) {
-    return { url: extractedUrl, platform: platforms[1] };
-  }
-  if (lower.includes("kuaishou.com") || lower.includes("chenzhongtech.com")) {
-    return { url: extractedUrl, platform: platforms[2] };
-  }
-  if (lower.includes("youtube.com") || lower.includes("youtu.be")) {
-    return { url: extractedUrl, platform: platforms[3] };
-  }
-  if (lower.includes("weibo.com") || lower.includes("weibo.cn")) {
-    return { url: extractedUrl, platform: platforms[4] };
-  }
-  return { url: extractedUrl, platform: platforms[5] };
+function joinOutputPath(outputDir: string, fileName: string): string {
+  const dir = outputDir.trim().replace(/[\\/]+$/, '')
+  if (!dir) return fileName
+  const sep = /^[A-Za-z]:/.test(dir) || dir.includes('\\') ? '\\' : '/'
+  return `${dir}${sep}${fileName}`
 }
 
-/** 返回视频直链的扩展名（mp4 / webm / mkv / mov / flv / m4v）；不是 HTTP(S) 视频直链时返回空字符串 */
-export function directVideoExtension(url: string): string {
-  let pathname = "";
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
-    pathname = parsed.pathname;
-  } catch {
-    return "";
-  }
-  const match = pathname.match(/\.(mp4|webm|mkv|mov|flv|m4v)$/i);
-  return match ? match[1].toLowerCase() : "";
+/** 仅允许安全封面图协议（https / http / data:image） */
+export function sanitizeThumbnailUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  if (!trimmed) return undefined
+  if (trimmed.startsWith('//')) return `https:${trimmed}`
+  if (/^(https?:\/\/|data:image\/)/i.test(trimmed)) return trimmed
+  return undefined
 }
 
-export function describeVideoLink(rawText: string): VideoLinkInfo {
-  const detected = detectVideoPlatform(rawText);
-  return { ...detected, directExt: detected.url ? directVideoExtension(detected.url) : "" };
-}
-
-/** 从直链地址取保存对话框里的默认文件名，非法字符替换为下划线 */
-export function suggestVideoFileName(url: string, ext: string): string {
-  let base = "";
-  try {
-    base = decodeURIComponent(new URL(url).pathname.split("/").pop() || "");
-  } catch {
-    base = "";
-  }
-  const safe = base.replace(/[<>:"/\\|?*\u0000-\u001f]+/g, "_").trim();
-  return safe || `video.${ext || "mp4"}`;
-}
-
-export function buildYtDlpCommand(url: string, saveDir: string, preset: VideoQualityPreset): string {
-  const dirArg = saveDir ? ` -P "${saveDir}"` : "";
-  return `yt-dlp ${preset.ytDlpArgs}${dirArg} -o "%(title)s [%(id)s].%(ext)s" "${url}"`;
-}
-
-function failure(error: string, message: string): NativeInvocationResult {
-  return { ok: false, code: -1, error, message };
-}
-
-export async function readClipboardStreamUrl(hostBridge?: unknown): Promise<{
-  url: string;
-  platform: StreamPlatformMeta;
-}> {
-  const ipcClip = await callHostTransport<unknown>("clipboard_read_text", {}, hostBridge);
-  if (ipcClip.ok && ipcClip.data) {
-    const data = ipcClip.data;
-    const txt =
-      typeof data === "string"
-        ? data
-        : typeof (data as { text?: unknown }).text === "string"
-          ? String((data as { text: string }).text)
-          : "";
-    const detected = detectVideoPlatform(txt);
-    if (detected.url) return detected;
-  }
-  return { url: "", platform: getStreamPlatforms()[5] };
-}
-
-export const VIDEO_EXT_SET = new Set([".mp4", ".mkv", ".mov", ".webm", ".flv", ".avi", ".m4v", ".ts"]);
-export const VIDEO_IMPORT_EXTENSIONS = Array.from(VIDEO_EXT_SET);
-export const VIDEO_IMPORT_SUPPORTED_TEXT = "MP4 / MKV / MOV / WEBM / FLV / AVI / M4V / TS";
-export const VIDEO_IMPORT_RULES: FileImportRules = {
-  extensions: VIDEO_IMPORT_EXTENSIONS,
-  forbiddenPath: FORBIDDEN_TARGET_PATTERN
-};
-
-export function createVideoImportTransport(hostBridge?: unknown): FileImportTransport {
-  return (method, params) => callHostTransport(method, params, hostBridge);
-}
-
-export function toLocalMediaVideoItem(file: ImportedFile, sourceDirLabel = t("sourceManualImport")): LocalMediaVideoItem {
-  return {
-    id: file.path,
-    name: file.name,
-    path: file.path,
-    ext: file.extension,
-    sizeBytes: file.sizeBytes,
-    mtimeMs: file.lastModifiedMs ?? 0,
-    sourceDirLabel
-  };
-}
-
-export function createDownloadedVideoItem(filePath: string, sizeBytes?: number): LocalMediaVideoItem {
-  const name = filePath.split(/[\\/]/).pop() || filePath;
-  const dot = name.lastIndexOf(".");
-  const ext = dot > 0 ? name.slice(dot).toLowerCase() : "";
-  const validSize = typeof sizeBytes === "number" && Number.isFinite(sizeBytes) && sizeBytes >= 0 ? sizeBytes : null;
-  return {
-    id: filePath,
-    name,
-    path: filePath,
-    ext,
-    sizeBytes: validSize,
-    mtimeMs: Date.now(),
-    sourceDirLabel: t("sourceThisDownload")
-  };
-}
-
-/**
- * 读取默认视频保存目录与剪贴板视频链接（只解析路径字符串，不扫描本机目录）
- */
-export async function fetchVideoDownloaderSnapshot(hostBridge?: unknown): Promise<VideoDownloaderSnapshot> {
-  const [videosDir, clipDetected] = await Promise.all([
-    getRealSystemPath("videos", hostBridge),
-    readClipboardStreamUrl(hostBridge)
-  ]);
-
-  return {
-    saveDir: videosDir,
-    clipboardUrl: clipDetected.url,
-    detectedPlatform: clipDetected.platform,
-    videos: [],
-    totalSizeBytes: 0,
-    updatedAt: new Date().toLocaleTimeString(getLocale())
-  };
-}
-
-/**
- * 需要较长时间的宿主调用：客户端里通过带插件身份的通道把超时放宽到 timeoutMs；
- * 测试注入宿主替身或旧客户端没有该通道时，退回普通调用（默认超时）。
- */
-async function callHostLongRunning<T>(
-  method: string,
-  params: Record<string, unknown>,
-  timeoutMs: number,
-  hostBridge?: unknown
-): Promise<{ ok: boolean; data?: T; error?: string }> {
-  if (!hostBridge) {
-    // 旧客户端可能没有这个接口，此时退回普通调用
-    const transport = typeof getHostTransport === "function" ? getHostTransport() : null;
-    if (transport) {
-      try {
-        const data = await transport.call<T>(method, params, { timeoutMs });
-        return { ok: true, data };
-      } catch (err) {
-        return { ok: false, error: err instanceof Error ? err.message : String(err) };
+/** 从用户输入或分享文本中提取规范 HTTP/HTTPS 公开视频链接（兼容 B 站 BV 号） */
+export function extractStreamUrl(rawText: string): string {
+  const text = String(rawText || '').trim()
+  if (!text) return ''
+  const urlMatch = text.match(/https?:\/\/[^\s"'<>，。！？；：（）【】《》「」『』、‘’“”]+/i)
+  if (urlMatch) {
+    const cleaned = urlMatch[0].replace(TRAILING_PUNCTUATION, '').trim()
+    try {
+      const parsed = new URL(cleaned)
+      if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+        return cleaned
       }
+    } catch {
+      return ''
     }
   }
-  return callHostTransport<T>(method, params, hostBridge);
+  const bvMatch = text.match(/\b(BV[0-9A-Za-z]{10})\b/)
+  if (bvMatch) {
+    return `https://www.bilibili.com/video/${bvMatch[1]}`
+  }
+  return ''
 }
 
-interface SaveDialogResult {
-  canceled?: boolean;
-  filePath?: string;
+export function formatDuration(seconds: number | undefined): string {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return t('durationUnknown')
+  const total = Math.round(seconds)
+  const hrs = Math.floor(total / 3600)
+  const mins = Math.floor((total % 3600) / 60)
+  const secs = total % 60
+  if (hrs > 0) return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
 }
 
-interface HttpDownloadResult {
-  path?: string;
-  size?: number;
+export function formatTrackOptionLabel(track: StreamTrackInfo): string {
+  const parts: string[] = []
+  if (track.qualityLabel) {
+    parts.push(track.qualityLabel)
+  } else if (track.width && track.height) {
+    parts.push(`${track.height}p`)
+  } else {
+    parts.push(track.trackId)
+  }
+  const kindText =
+    track.kind === 'combined'
+      ? t('trackKindCombined')
+      : track.kind === 'video'
+        ? t('trackKindVideo')
+        : t('trackKindAudio')
+  parts.push(kindText)
+  if (track.container) parts.push(track.container.toUpperCase())
+  if (typeof track.frameRate === 'number' && track.frameRate > 0) parts.push(`${Math.round(track.frameRate)}fps`)
+  if (typeof track.sizeBytes === 'number' && track.sizeBytes > 0) parts.push(formatBytes(track.sizeBytes))
+  return parts.join(' · ')
 }
 
-/**
- * 下载视频直链：先弹出保存对话框（同名文件由系统对话框确认是否替换），再由客户端 HTTP 下载到所选位置。
- * 用户取消返回 error: "CANCELED"。
- */
-export async function downloadDirectVideo(
-  rawInput: string,
-  saveDir: string,
+/** 探测宿主 download.stream 能力与 optionalExtensions */
+export async function probeStreamCapability(hostBridge?: unknown): Promise<StreamCapabilityState> {
+  if (!isRealElectronHost(hostBridge)) {
+    return {
+      status: 'unsupported',
+      supportsBrowserSniff: false,
+      error: t('errHostRequired')
+    }
+  }
+  const res = await queryRuntimeCapabilities(hostBridge)
+  if (!res.ok || !res.data) {
+    return {
+      status: 'unsupported',
+      supportsBrowserSniff: false,
+      error: resolveErrorMessage(res, t('errHostRequired'))
+    }
+  }
+  const cap = findCapability(res.data, DOWNLOAD_STREAM_PRIMITIVE_ID)
+  if (!cap) {
+    return {
+      status: 'unsupported',
+      supportsBrowserSniff: false,
+      error: t('engineUnsupported')
+    }
+  }
+  return {
+    status: cap.status,
+    supportsBrowserSniff: hasCapabilityExtension(res.data, DOWNLOAD_STREAM_PRIMITIVE_ID, 'browser-sniff')
+  }
+}
+
+/** 按需下载并准备流媒体下载引擎（tool_runtime_ensure） */
+export async function ensureStreamEngine(
   hostBridge?: unknown
-): Promise<NativeInvocationResult> {
-  const link = describeVideoLink(rawInput);
-  if (!link.url) {
-    return failure("INVALID_STREAM_URL", t("errNoStreamUrl"));
+): Promise<ActionOutcome<{ status: ToolCapabilityStatus; provisioned: boolean }>> {
+  if (!isRealElectronHost(hostBridge)) {
+    return { ok: false, errorCode: 'HOST_REQUIRED', error: t('errHostRequired'), message: t('errHostRequired') }
   }
-  if (!link.directExt) {
-    return failure(
-      "NOT_DIRECT_VIDEO_URL",
-      t("errNotDirectUrl", { platform: link.platform.name })
-    );
+  const res = await ensureRuntimeCapability(DOWNLOAD_STREAM_PRIMITIVE_ID, hostBridge)
+  if (!res.ok || !res.data || res.data.status !== 'ready') {
+    const reason = resolveErrorMessage(res, res.data?.status || t('errHostRequired'))
+    return {
+      ok: false,
+      errorCode: res.errorCode || 'PROVISION_FAILED',
+      error: reason,
+      message: t('errProvisionFailed', { error: reason })
+    }
+  }
+  return {
+    ok: true,
+    data: { status: res.data.status, provisioned: res.data.provisioned },
+    message: t('msgProvisionSuccess')
+  }
+}
+
+/** 读取默认系统视频目录与剪贴板公开视频链接 */
+export async function fetchInitialStreamContext(hostBridge?: unknown): Promise<{
+  defaultSaveDir: string
+  clipboardUrl: string
+}> {
+  if (!isRealElectronHost(hostBridge)) {
+    return { defaultSaveDir: '', clipboardUrl: '' }
+  }
+  const [defaultSaveDir, clipText] = await Promise.all([
+    getRealSystemPath('videos', hostBridge),
+    readRealClipboardText(hostBridge)
+  ])
+  return {
+    defaultSaveDir,
+    clipboardUrl: extractStreamUrl(clipText)
+  }
+}
+
+/** 选择视频保存目录（优先 window_show_select_folder_dialog，回退 window_show_open_dialog） */
+export async function selectVideoSaveDir(
+  defaultPath?: string,
+  hostBridge?: unknown
+): Promise<ActionOutcome<{ directoryPath: string }>> {
+  if (!isRealElectronHost(hostBridge)) {
+    return { ok: false, errorCode: 'HOST_REQUIRED', error: t('errHostRequired'), message: t('errHostRequired') }
   }
 
-  const dialogRes = await callHostTransport<SaveDialogResult>(
-    "window_show_save_dialog",
-    {
-      title: t("saveDialogTitle"),
-      ...(saveDir ? { defaultPath: saveDir } : {}),
-      defaultName: suggestVideoFileName(link.url, link.directExt),
-      filters: t("saveDialogFilters", { ext: link.directExt })
+  const folderParams: Record<string, unknown> = { title: t('pickDirTitle') }
+  if (defaultPath) folderParams.defaultPath = defaultPath
+  const folderRes = await callHostTransport<unknown>('window_show_select_folder_dialog', folderParams, hostBridge)
+  if (folderRes.ok) {
+    const rec = asRecord(folderRes.data)
+    if (rec?.canceled === true) {
+      return { ok: false, errorCode: 'CANCELED', error: 'CANCELED', message: t('errPickDirCanceled') }
+    }
+    const folderPath = typeof rec?.folderPath === 'string' ? rec.folderPath.trim() : ''
+    if (folderPath) {
+      if (FORBIDDEN_TARGET_PATTERN.test(folderPath)) {
+        return { ok: false, errorCode: 'FORBIDDEN_TARGET', error: t('forbiddenReason'), message: t('forbiddenReason') }
+      }
+      return { ok: true, data: { directoryPath: folderPath }, message: t('msgDirUpdated', { dir: folderPath }) }
+    }
+  }
+
+  const openRes = await pickOutputDirectoryDialog(
+    { title: t('pickDirTitle'), ...(defaultPath ? { defaultPath } : {}) },
+    hostBridge
+  )
+  if (openRes.canceled) {
+    return { ok: false, errorCode: 'CANCELED', error: 'CANCELED', message: t('errPickDirCanceled') }
+  }
+  if (openRes.error || !openRes.directoryPath) {
+    const reason = resolveErrorMessage(openRes, t('errMissingOutputDir'))
+    return { ok: false, errorCode: openRes.errorCode || 'PICK_DIR_FAILED', error: reason, message: t('errPickDirFailed', { error: reason }) }
+  }
+  if (FORBIDDEN_TARGET_PATTERN.test(openRes.directoryPath)) {
+    return { ok: false, errorCode: 'FORBIDDEN_TARGET', error: t('forbiddenReason'), message: t('forbiddenReason') }
+  }
+  return { ok: true, data: { directoryPath: openRes.directoryPath }, message: t('msgDirUpdated', { dir: openRes.directoryPath }) }
+}
+
+/** 解析公开视频流元数据与可选清晰度/音轨（tool_download_stream_probe） */
+export async function probeVideoStream(
+  rawUrl: string,
+  options: { timeoutMs?: number } = {},
+  hostBridge?: unknown
+): Promise<ActionOutcome<StreamProbeResult>> {
+  if (!isRealElectronHost(hostBridge)) {
+    return { ok: false, errorCode: 'HOST_REQUIRED', error: t('errHostRequired'), message: t('errHostRequired') }
+  }
+  const url = extractStreamUrl(rawUrl)
+  if (!url) {
+    return { ok: false, errorCode: 'INVALID_URL', error: t('errInvalidUrl'), message: t('errInvalidUrl') }
+  }
+
+  const params: Record<string, unknown> = {
+    url,
+    ...(typeof options.timeoutMs === 'number' && options.timeoutMs > 0 ? { timeoutMs: Math.round(options.timeoutMs) } : {})
+  }
+  const res = await callHostTransport<unknown>('tool_download_stream_probe', params, hostBridge)
+  if (!res.ok) {
+    const reason = resolveErrorMessage(res, t('errHostRequired'))
+    return {
+      ok: false,
+      errorCode: res.errorCode || 'PROBE_FAILED',
+      error: reason,
+      message: t('errProbeFailed', { error: reason })
+    }
+  }
+
+  const rec = asRecord(res.data)
+  if (!rec || typeof rec.title !== 'string' || !rec.title.trim()) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_PROBE_RESPONSE',
+      error: 'INVALID_PROBE_RESPONSE',
+      message: t('errProbeFailed', { error: 'INVALID_PROBE_RESPONSE' })
+    }
+  }
+
+  const rawTracks = Array.isArray(rec.tracks) ? rec.tracks : []
+  const tracks: StreamTrackInfo[] = []
+  for (const rawTrack of rawTracks) {
+    const tr = asRecord(rawTrack)
+    if (!tr || typeof tr.trackId !== 'string' || !tr.trackId.trim()) continue
+    const kind = tr.kind === 'combined' || tr.kind === 'video' || tr.kind === 'audio' ? tr.kind : 'combined'
+    const width = typeof tr.width === 'number' && Number.isFinite(tr.width) && tr.width > 0 ? tr.width : undefined
+    const height = typeof tr.height === 'number' && Number.isFinite(tr.height) && tr.height > 0 ? tr.height : undefined
+    const frameRate = typeof tr.frameRate === 'number' && Number.isFinite(tr.frameRate) && tr.frameRate > 0 ? tr.frameRate : undefined
+    const bitrateKbps = typeof tr.bitrateKbps === 'number' && Number.isFinite(tr.bitrateKbps) && tr.bitrateKbps > 0 ? tr.bitrateKbps : undefined
+    const sizeBytes = typeof tr.sizeBytes === 'number' && Number.isFinite(tr.sizeBytes) && tr.sizeBytes > 0 ? tr.sizeBytes : undefined
+    tracks.push({
+      trackId: tr.trackId.trim(),
+      kind,
+      ...(typeof tr.container === 'string' && tr.container.trim() ? { container: tr.container.trim() } : {}),
+      ...(typeof tr.qualityLabel === 'string' && tr.qualityLabel.trim() ? { qualityLabel: tr.qualityLabel.trim() } : {}),
+      ...(width !== undefined ? { width } : {}),
+      ...(height !== undefined ? { height } : {}),
+      ...(frameRate !== undefined ? { frameRate } : {}),
+      ...(bitrateKbps !== undefined ? { bitrateKbps } : {}),
+      ...(sizeBytes !== undefined ? { sizeBytes } : {})
+    })
+  }
+
+  const durationSec =
+    typeof rec.durationSec === 'number' && Number.isFinite(rec.durationSec) && rec.durationSec >= 0
+      ? rec.durationSec
+      : undefined
+  const thumbnail = sanitizeThumbnailUrl(rec.thumbnail)
+
+  const parsed: StreamProbeResult = {
+    url,
+    title: rec.title.trim(),
+    ...(typeof rec.uploader === 'string' && rec.uploader.trim() ? { uploader: rec.uploader.trim() } : {}),
+    ...(thumbnail ? { thumbnail } : {}),
+    ...(typeof rec.webpageUrl === 'string' && rec.webpageUrl.trim() ? { webpageUrl: rec.webpageUrl.trim() } : {}),
+    ...(durationSec !== undefined ? { durationSec } : {}),
+    tracks
+  }
+
+  return {
+    ok: true,
+    data: parsed,
+    message: t('msgParseSuccess', { title: parsed.title })
+  }
+}
+
+/** 下载公开视频或提取音频（tool_download_stream_run） */
+export async function runVideoStreamDownload(
+  params: StreamDownloadParams,
+  hostBridge?: unknown
+): Promise<ActionOutcome<StreamDownloadResult>> {
+  if (!isRealElectronHost(hostBridge)) {
+    return { ok: false, errorCode: 'HOST_REQUIRED', error: t('errHostRequired'), message: t('errHostRequired') }
+  }
+  const url = extractStreamUrl(params.url)
+  if (!url) {
+    return { ok: false, errorCode: 'INVALID_URL', error: t('errInvalidUrl'), message: t('errInvalidUrl') }
+  }
+  const outputDir = String(params.outputDir || '').trim()
+  if (!outputDir) {
+    return { ok: false, errorCode: 'MISSING_OUTPUT_DIR', error: t('errMissingOutputDir'), message: t('errMissingOutputDir') }
+  }
+  if (FORBIDDEN_TARGET_PATTERN.test(outputDir)) {
+    return { ok: false, errorCode: 'FORBIDDEN_TARGET', error: t('forbiddenReason'), message: t('forbiddenReason') }
+  }
+
+  const taskId = params.taskId || nextMessageId('stream')
+  const payload: Record<string, unknown> = {
+    taskId,
+    url,
+    outputDir: { path: outputDir },
+    ...(params.fileName?.trim() ? { fileName: params.fileName.trim() } : {}),
+    ...(params.trackId?.trim() ? { trackId: params.trackId.trim() } : {}),
+    ...(params.preferAudioOnly === true ? { preferAudioOnly: true } : {}),
+    ...(params.preferAudioOnly === true && params.audioFormat ? { audioFormat: params.audioFormat } : {}),
+    ...(params.preferAudioOnly !== true && params.mergeContainer ? { mergeContainer: params.mergeContainer } : {}),
+    ...(typeof params.maxRateBytesPerSec === 'number' && params.maxRateBytesPerSec > 0
+      ? { maxRateBytesPerSec: Math.round(params.maxRateBytesPerSec) }
+      : {}),
+    ...(typeof params.timeoutMs === 'number' && params.timeoutMs > 0 ? { timeoutMs: Math.round(params.timeoutMs) } : {}),
+    ...(params.overwrite === true ? { overwrite: true } : {})
+  }
+
+  const res = await callHostTransport<unknown>('tool_download_stream_run', payload, hostBridge)
+  if (!res.ok) {
+    const code = (res.errorCode || '').toUpperCase()
+    if (code === 'TOOL_TASK_CANCELLED' || code === 'CANCELLED' || code === 'OPERATION_CANCELLED') {
+      return { ok: false, errorCode: 'TOOL_TASK_CANCELLED', error: 'TOOL_TASK_CANCELLED', message: t('msgTaskCancelled') }
+    }
+    const reason = resolveErrorMessage(res, t('errHostRequired'))
+    return {
+      ok: false,
+      errorCode: res.errorCode || 'DOWNLOAD_FAILED',
+      error: reason,
+      message: t('errDownloadFailed', { error: reason })
+    }
+  }
+
+  const rec = asRecord(res.data)
+  const outputFileName = typeof rec?.outputFileName === 'string' ? rec.outputFileName.trim() : ''
+  const outputBytes = Number(rec?.outputBytes)
+  const durationMs = Number(rec?.durationMs)
+  if (!outputFileName || !Number.isFinite(outputBytes) || outputBytes <= 0) {
+    return {
+      ok: false,
+      errorCode: 'INVALID_DOWNLOAD_RESULT',
+      error: 'INVALID_DOWNLOAD_RESULT',
+      message: t('errDownloadFailed', { error: 'INVALID_DOWNLOAD_RESULT' })
+    }
+  }
+
+  const outputPath = joinOutputPath(outputDir, outputFileName)
+  return {
+    ok: true,
+    data: {
+      taskId: typeof rec?.taskId === 'string' && rec.taskId.trim() ? rec.taskId.trim() : taskId,
+      outputFileName,
+      outputPath,
+      outputBytes,
+      durationMs: Number.isFinite(durationMs) && durationMs >= 0 ? durationMs : 0
     },
-    hostBridge
-  );
-  if (!dialogRes.ok) {
-    return failure("SAVE_DIALOG_FAILED", t("errSaveDialogFailed", { err: resolveErrorMessage(dialogRes, t("errClientNoReason")) }));
+    message: t('msgDownloadCompleted', { name: outputFileName, size: formatBytes(outputBytes) })
   }
-  const savePath = typeof dialogRes.data?.filePath === "string" ? dialogRes.data.filePath : "";
-  if (dialogRes.data?.canceled || !savePath) {
-    return failure("CANCELED", t("msgDownloadCancelled"));
-  }
-  if (FORBIDDEN_TARGET_PATTERN.test(savePath)) {
-    return failure("FORBIDDEN_TARGET", t("forbiddenReason"));
-  }
-
-  const dl = await callHostLongRunning<HttpDownloadResult>(
-    "network_http_download",
-    { url: link.url, savePath },
-    DIRECT_DOWNLOAD_TIMEOUT_MS,
-    hostBridge
-  );
-  if (!dl.ok) {
-    return failure("DOWNLOAD_FAILED", t("errDownloadFailed", { err: resolveErrorMessage(dl, t("errClientNoReason")) }));
-  }
-  const finalPath = typeof dl.data?.path === "string" && dl.data.path ? dl.data.path : savePath;
-  const size = Number(dl.data?.size);
-  if (Number.isFinite(size) && size === 0) {
-    return failure("EMPTY_FILE", t("errEmptyFile", { path: finalPath }));
-  }
-  const sizeText = Number.isFinite(size) && size > 0 ? ` (${formatBytes(size)})` : "";
-  return {
-    ok: true,
-    code: 0,
-    message: t("msgDownloadedTo", { path: finalPath, size: sizeText }),
-    data: { path: finalPath, size: Number.isFinite(size) ? size : undefined }
-  };
 }
 
-/** 生成 yt-dlp 命令并复制到剪贴板；插件本身不下载，需要用户自行安装并运行 yt-dlp */
-export async function copyYtDlpCommand(
-  rawInput: string,
-  saveDir: string,
-  qualityPreset: VideoQualityPreset,
+/** 取消正在执行的流媒体下载任务（tool_task_cancel） */
+export async function cancelVideoStreamTask(
+  taskId: string,
   hostBridge?: unknown
-): Promise<NativeInvocationResult> {
-  const link = describeVideoLink(rawInput);
-  if (!link.url) {
-    return failure("INVALID_STREAM_URL", t("errNoStreamUrl"));
+): Promise<ActionOutcome<{ cancelled: boolean }>> {
+  if (!isRealElectronHost(hostBridge)) {
+    return { ok: false, errorCode: 'HOST_REQUIRED', error: t('errHostRequired'), message: t('errHostRequired') }
   }
-  const command = buildYtDlpCommand(link.url, saveDir, qualityPreset);
-  const copied = await writeRealClipboardText(command, hostBridge);
-  if (!copied) {
-    return failure("CLIPBOARD_WRITE_FAILED", t("errClipboardWriteFailed"));
+  const res = await cancelRuntimeTask(taskId, hostBridge)
+  if (!res.ok) {
+    const reason = resolveErrorMessage(res, t('errHostRequired'))
+    return { ok: false, errorCode: res.errorCode, error: reason, message: t('errCancelFailed', { error: reason }) }
   }
   return {
     ok: true,
-    code: 0,
-    message: t("msgCopiedYtDlp", { badge: qualityPreset.badge }),
-    data: { command }
-  };
+    data: { cancelled: res.data?.cancelled === true },
+    message: t('msgTaskCancelled')
+  }
 }
 
-export interface TrashVideoResult {
-  deletedCount: number;
-  freedBytes: number;
-  failed: Array<{ path: string; reason: string }>;
-}
-
-/** 逐个把传入的视频移入回收站；只处理传入的路径，失败的条目如实列出 */
-export async function trashLocalVideoFiles(
-  paths: string[],
-  knownVideos: LocalMediaVideoItem[] = [],
-  hostBridge?: unknown
-): Promise<TrashVideoResult> {
-  const sizeMap = new Map<string, number>();
-  for (const v of knownVideos) {
-    if (v?.path && typeof v.sizeBytes === "number" && Number.isFinite(v.sizeBytes)) {
-      sizeMap.set(v.path.toLowerCase(), Math.max(0, v.sizeBytes));
+/** 读取 LocalStorage 下载历史 */
+export async function loadStreamHistory(): Promise<StreamHistoryEntry[]> {
+  try {
+    const raw = await LocalStorage.getItem<unknown>(HISTORY_STORAGE_KEY)
+    if (!Array.isArray(raw)) return []
+    const out: StreamHistoryEntry[] = []
+    for (const item of raw) {
+      const rec = asRecord(item)
+      if (!rec || typeof rec.id !== 'string' || typeof rec.outputFileName !== 'string') continue
+      out.push({
+        id: rec.id,
+        title: typeof rec.title === 'string' && rec.title.trim() ? rec.title.trim() : rec.outputFileName,
+        url: typeof rec.url === 'string' ? rec.url : '',
+        outputDir: typeof rec.outputDir === 'string' ? rec.outputDir : '',
+        outputFileName: rec.outputFileName,
+        outputPath: typeof rec.outputPath === 'string' ? rec.outputPath : '',
+        outputBytes: typeof rec.outputBytes === 'number' && Number.isFinite(rec.outputBytes) ? rec.outputBytes : 0,
+        durationMs: typeof rec.durationMs === 'number' && Number.isFinite(rec.durationMs) ? rec.durationMs : 0,
+        audioOnly: rec.audioOnly === true,
+        createdAt: typeof rec.createdAt === 'number' && Number.isFinite(rec.createdAt) ? rec.createdAt : Date.now()
+      })
     }
+    return out.slice(0, MAX_HISTORY_ITEMS)
+  } catch {
+    return []
   }
-
-  let deletedCount = 0;
-  let freedBytes = 0;
-  const failed: TrashVideoResult["failed"] = [];
-  for (const p of paths) {
-    if (!p) continue;
-    if (FORBIDDEN_TARGET_PATTERN.test(p)) {
-      failed.push({ path: p, reason: t("forbiddenReason") });
-      continue;
-    }
-    const trashed = await trashRealItem(p, hostBridge);
-    if (trashed.ok) {
-      deletedCount += 1;
-      freedBytes += sizeMap.get(p.toLowerCase()) || 0;
-    } else {
-      failed.push({ path: p, reason: resolveErrorMessage(trashed, t("errTrashFailed")) });
-    }
-  }
-  return { deletedCount, freedBytes, failed };
 }
 
-/** 用系统默认程序打开视频文件或文件夹 */
-export async function openLocalVideoFile(targetPath: string, hostBridge?: unknown): Promise<NativeInvocationResult> {
-  if (!targetPath) {
-    return failure("EMPTY_PATH", t("errEmptyPath"));
-  }
-  if (FORBIDDEN_TARGET_PATTERN.test(targetPath)) {
-    return failure("FORBIDDEN_TARGET", t("forbiddenReason"));
-  }
-  const opened = await openRealPath(targetPath, hostBridge);
-  return opened
-    ? { ok: true, code: 0, message: t("msgOpened", { path: targetPath }) }
-    : failure("OPEN_FAILED", t("errOpenFailed", { path: targetPath }));
+export async function saveStreamHistory(entries: readonly StreamHistoryEntry[]): Promise<void> {
+  await LocalStorage.setItem(HISTORY_STORAGE_KEY, entries.slice(0, MAX_HISTORY_ITEMS))
 }
 
-export async function openLocalVideoFolder(targetPath: string, hostBridge?: unknown): Promise<NativeInvocationResult> {
-  if (!targetPath) {
-    return failure("EMPTY_PATH", t("errEmptyPath"));
+export async function loadSavedVideoDir(): Promise<string> {
+  try {
+    const dir = await LocalStorage.getItem<unknown>(SAVE_DIR_STORAGE_KEY)
+    return typeof dir === 'string' ? dir.trim() : ''
+  } catch {
+    return ''
   }
-  if (FORBIDDEN_TARGET_PATTERN.test(targetPath)) {
-    return failure("FORBIDDEN_TARGET", t("forbiddenReason"));
+}
+
+export async function saveVideoDirPreference(dir: string): Promise<void> {
+  if (!dir.trim()) return
+  await LocalStorage.setItem(SAVE_DIR_STORAGE_KEY, dir.trim())
+}
+
+export async function openVideoPath(targetPath: string, hostBridge?: unknown): Promise<ActionOutcome> {
+  if (!targetPath.trim()) {
+    return { ok: false, errorCode: 'EMPTY_PATH', error: t('errEmptyPath'), message: t('errEmptyPath') }
   }
-  const shown = await showRealItemInFolder(targetPath, hostBridge);
-  return shown
-    ? { ok: true, code: 0, message: t("msgRevealed", { path: targetPath }) }
-    : failure("SHOW_IN_FOLDER_FAILED", t("errRevealFailed", { path: targetPath }));
+  const ok = await openRealPath(targetPath, hostBridge)
+  return ok
+    ? { ok: true, message: t('msgOpened', { path: targetPath }) }
+    : { ok: false, errorCode: 'OPEN_FAILED', error: t('errOpenFailed', { path: targetPath }), message: t('errOpenFailed', { path: targetPath }) }
+}
+
+export async function revealVideoPath(targetPath: string, hostBridge?: unknown): Promise<ActionOutcome> {
+  if (!targetPath.trim()) {
+    return { ok: false, errorCode: 'EMPTY_PATH', error: t('errEmptyPath'), message: t('errEmptyPath') }
+  }
+  const ok = await showRealItemInFolder(targetPath, hostBridge)
+  return ok
+    ? { ok: true, message: t('msgRevealed', { path: targetPath }) }
+    : { ok: false, errorCode: 'REVEAL_FAILED', error: t('errRevealFailed', { path: targetPath }), message: t('errRevealFailed', { path: targetPath }) }
+}
+
+export async function copyVideoUrl(url: string, hostBridge?: unknown): Promise<ActionOutcome> {
+  if (!url.trim()) {
+    return { ok: false, errorCode: 'INVALID_URL', error: t('errInvalidUrl'), message: t('errInvalidUrl') }
+  }
+  const ok = await writeRealClipboardText(url, hostBridge)
+  return ok
+    ? { ok: true, message: t('msgLinkCopied') }
+    : { ok: false, errorCode: 'CLIPBOARD_FAILED', error: t('errClipboardCopyFailed'), message: t('errClipboardCopyFailed') }
 }

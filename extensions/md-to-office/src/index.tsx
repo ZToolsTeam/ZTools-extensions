@@ -18,7 +18,7 @@ function MarkdownForm({ initial, onApply }: { initial: string; onApply: (text: s
     finally { guard.current = false; if (alive.current) setBusy(false) }
   }
   return <Form navigationTitle={t('formNavTitle')} isLoading={busy} actions={<ActionPanel><Action.SubmitForm title={t('formSubmitTitle')} onSubmit={submit} /></ActionPanel>}>
-    <Form.TextArea id="markdown" title={t('formFieldTitle')} value={text} onChange={setText} placeholder={t('formFieldPlaceholder')} />
+    <Form.TextArea id="markdown" title={t('formFieldTitle')} value={text} autoFocus onChange={setText} placeholder={t('formFieldPlaceholder')} />
     <Form.Description title={t('formDescTitle')} text={error || t('formDescHelp')} />
   </Form>
 }
@@ -114,7 +114,13 @@ export function MdToOfficeCommand({ copyImmediately = false }: { copyImmediately
   const copyRich = () => perform(async () => { const result = await client.copy(text, options); if (alive.current) { setStatus(result.warnings.join('; ') || t('statusRichCopied')); await showToast({ style: Toast.Style.Success, title: t('toastRichCopied') }) } })
   const change = (patch: Partial<ConvertOptions>) => { if (!guard.current) setOptions(current => ({ ...current, ...patch })) }
   return <List {...fileInputProps} navigationTitle={t('navTitle')} isShowingDetail={false} isLoading={busy} searchBarPlaceholder={t('searchPlaceholder')} searchText={query} onSearchTextChange={setQuery}
-    filterBar={{ summaryText: status || t('statusReadingClipboard'), actions: [{ id: 'clipboard', title: t('actionReadClipboard'), onAction: () => clipboard() }, { id: 'open', title: t('actionOpenFile'), onAction: openFile }] }}
+    filterBar={{ summaryText: status || t('statusReadingClipboard'), actions: summary ? [
+      { id: 'export', title: t('actionSaveWord'), style: 'primary', onAction: exportFile },
+      { id: 'copy-rich', title: t('actionCopyRich'), onAction: copyRich }
+    ] : [
+      { id: 'open', title: t('actionOpenFile'), style: 'primary', onAction: openFile },
+      { id: 'clipboard', title: t('actionReadClipboard'), onAction: () => clipboard() }
+    ] }}
     workbenchPanel={{ title: t('panelTitle'), fields: [
       { id: 'preset', label: t('fieldPresetLabel'), type: 'select', value: options.preset, options: [{ label: t('presetOfficial'), value: 'official' }, { label: t('presetBusiness'), value: 'business' }, { label: t('presetAcademic'), value: 'academic' }], onChange: (value: unknown) => { if (typeof value === 'string' && ['official','business','academic'].includes(value)) change({ preset: value as ConvertOptions['preset'] }) } },
       { id: 'fontSize', label: t('fieldFontSizeLabel'), type: 'select', value: options.fontSize, options: [{ label: t('fontSize3'), value: 'size-3' }, { label: t('fontSizeS4'), value: 'size-s4' }, { label: t('fontSize5'), value: 'size-5' }], onChange: (value: unknown) => { if (typeof value === 'string' && ['size-3','size-s4','size-5'].includes(value)) change({ fontSize: value as ConvertOptions['fontSize'] }) } },
@@ -127,6 +133,8 @@ export function MdToOfficeCommand({ copyImmediately = false }: { copyImmediately
       {lastExported ? <Action.Open title={t('actionOpenExported')} target={lastExported.path} icon={Icon.Document} /> : null}
       {lastExported ? <Action.ShowInFinder title={t('actionRevealExported')} path={lastExported.path} icon={Icon.Folder} /> : null}
       <Action title={t('actionEditMarkdown')} onAction={() => edit()} />
+      <Action title={t('actionOpenFile')} icon={Icon.Folder} onAction={openFile} />
+      <Action title={t('actionReadClipboard')} icon={Icon.Clipboard} onAction={() => clipboard()} />
       <Action.CopyToClipboard title={t('actionCopyMarkdown')} content={text} />
     </ActionPanel>} /> : query.trim() ? null : <List.Item key="empty" id="empty" title={t('emptyTitle')} subtitle={t('emptySubtitle')} icon={Icon.Document} actions={<ActionPanel><Action title={t('emptyActionInput')} onAction={() => edit()} /></ActionPanel>} />, lastExported ? <List.Item key="exported-file" id="exported-file" title={t('exportedItemTitle', { name: lastExported.name })} subtitle={lastExported.path} icon={Icon.CheckCircle} actions={<ActionPanel>
       <Action.Open title={t('actionOpenExported')} target={lastExported.path} icon={Icon.Document} />

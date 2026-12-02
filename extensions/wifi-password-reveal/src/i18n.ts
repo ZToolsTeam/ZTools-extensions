@@ -50,6 +50,7 @@ export const t = createTranslator(
       toastReadPasswordFailed: "读取 Wi-Fi 密码失败",
       noteAllUnknown: " · 系统未提供加密方式，生成二维码时需手动选择",
       notePartialUnknown: " · 其中 {count} 个未提供加密方式",
+      notePartialConnectionUnknown: " · 其中 {count} 个连接状态未知",
       navTitle: "Wi-Fi 密码查看",
       searchPlaceholder: "搜索已保存的无线网络…",
       summaryLoading: "正在读取无线网络…",
@@ -69,6 +70,7 @@ export const t = createTranslator(
       emptyNoProfiles: "没有已保存的无线网络",
       profileSubtitlePrefix: "配置：{name}",
       tagConnected: "当前连接",
+      tagConnectionUnknown: "连接状态未知",
       tagUnknownSecurity: "加密方式未知",
       actionShowDetail: "查看密码与二维码"
     },
@@ -120,6 +122,7 @@ export const t = createTranslator(
       toastReadPasswordFailed: "Failed to read Wi-Fi password",
       noteAllUnknown: " · Security type unavailable; select manually when generating QR",
       notePartialUnknown: " · {count} without security type",
+      notePartialConnectionUnknown: " · {count} with unknown connection status",
       navTitle: "Wi-Fi Password Reveal",
       searchPlaceholder: "Search saved Wi-Fi networks…",
       summaryLoading: "Loading Wi-Fi networks…",
@@ -139,6 +142,7 @@ export const t = createTranslator(
       emptyNoProfiles: "No saved Wi-Fi networks",
       profileSubtitlePrefix: "Profile: {name}",
       tagConnected: "Connected",
+      tagConnectionUnknown: "Connection Unknown",
       tagUnknownSecurity: "Security Unknown",
       actionShowDetail: "View Password & QR"
     }

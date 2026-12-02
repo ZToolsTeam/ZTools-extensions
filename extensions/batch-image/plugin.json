@@ -1,8 +1,9 @@
 {
   "id": "batch-image",
-  "name": "图片压缩",
-  "description": "批量压缩与转换 PNG/JPG/WebP/BMP/GIF/TIFF/AVIF 图片：支持选择文件、选择文件夹或拖入导入，三档画质重新编码、限制最长边、转 JPG/PNG、扫描件转灰度，报销附件场景会标出仍超过 300KB 的图片；结果另存为原图同目录的 *_opt 文件，不覆盖原图",
-  "version": "1.1.10",
+  "name": "图片压缩与工具",
+  "description": "通过宿主图像与文档薄原语提供单图深度检查与批量图片处理：单图查看尺寸、色彩空间与完整 EXIF/GPS 标签、一键抹除隐私 EXIF、转 Base64 复制、生成 ICO/Favicon；多图批量压缩、缩放、改格式（PNG/JPG/WebP/AVIF/BMP）与真实嵌图合并为 PDF，输出绝不覆盖原图",
+  "version": "2.0.0",
+  "minAppVersion": "1.3.0.4",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -18,23 +19,44 @@
   "keywords": [
     "image",
     "compress",
+    "exif",
+    "metadata",
+    "base64",
+    "ico",
+    "favicon",
+    "pdf",
     "png",
     "jpg",
     "webp",
+    "avif",
     "图片压缩",
+    "图片信息",
+    "清除exif",
     "格式转换",
-    "图片转jpg",
-    "图片缩放"
+    "多图合pdf",
+    "压缩图片",
+    "图片变小",
+    "图片转格式",
+    "转jpg",
+    "转png",
+    "转webp",
+    "批量压图",
+    "图片瘦身",
+    "改图片大小",
+    "报销压图"
   ],
   "features": [
     {
       "code": "preset-lossless",
-      "explain": "图片批量压缩",
+      "explain": "图片批量压缩与单图元数据检查",
       "mode": "view",
       "cmds": [
         "图片压缩",
         "压缩图片",
-        "图片瘦身"
+        "图片工具",
+        "图片元数据",
+        "查看exif",
+        "清除exif"
       ]
     },
     {
@@ -50,31 +72,38 @@
     },
     {
       "code": "preset-to-jpg",
-      "explain": "PNG/WebP/BMP 批量转 JPG",
+      "explain": "批量图片格式转换（JPG/PNG/WebP/AVIF/ICO）",
       "mode": "view",
       "cmds": [
         "图片格式转换",
         "webp转jpg",
         "png转jpg",
-        "转jpg"
+        "生成ico",
+        "图片转base64"
       ]
     },
     {
-      "code": "preset-doc-bw",
-      "explain": "扫描件转灰度",
+      "code": "preset-merge-pdf",
+      "explain": "将多张图片真实嵌入合并为 PDF",
       "mode": "view",
       "cmds": [
-        "扫描件转灰度",
-        "图片转灰度",
-        "黑白扫描件"
+        "图片合pdf",
+        "多图转pdf"
       ]
     }
   ],
+  "requiredCapabilities": [
+    "image.inspect",
+    "image.process",
+    "document.pdf.transform"
+  ],
   "permissions": [
+    "media.read",
+    "media.process",
     "fs",
+    "dialog",
     "clipboard",
-    "shell",
-    "dialog"
+    "shell"
   ],
   "requireAdmin": false,
   "nativeComponents": [],
@@ -86,30 +115,39 @@
       "arch": "any"
     }
   ],
-  "minAppVersion": "1.1.8.9",
   "defaultLocale": "zh-CN",
   "i18n": {
     "en-US": {
-      "name": "Batch Image Compressor",
-      "description": "Batch compress and convert PNG, JPG, WebP, BMP, GIF, TIFF, and AVIF images with 3 quality tiers, max dimension limits, JPG/PNG conversion, and grayscale scanning. Flags images over 300 KB and saves as *_opt copies without overwriting originals.",
+      "name": "Batch Image & Inspector",
+      "description": "Inspect single images (dimensions, color space, EXIF/GPS tags, strip EXIF, copy Base64, generate ICO/Favicon) and batch compress, resize, convert (PNG/JPG/WebP/AVIF/BMP), or embed multiple images into a PDF via host thin primitives without overwriting originals.",
       "keywords": [
         "image",
+        "inspector",
+        "exif",
+        "strip exif",
+        "base64",
+        "ico",
+        "favicon",
         "compress",
         "convert",
         "resize",
-        "png",
-        "jpg",
-        "webp",
-        "grayscale"
+        "images to pdf",
+        "compress image",
+        "image compressor",
+        "shrink photo",
+        "resize image",
+        "batch image",
+        "optimize photo",
+        "reduce size"
       ],
       "features": {
         "preset-lossless": {
-          "explain": "Batch compress images to reduce file size",
+          "explain": "Batch compress images and inspect EXIF metadata",
           "cmds": [
             "compress image",
-            "image compressor",
-            "shrink image",
-            "optimize image"
+            "image inspector",
+            "strip exif",
+            "image metadata"
           ]
         },
         "preset-gov-limit": {
@@ -117,26 +155,22 @@
           "cmds": [
             "300kb image",
             "id photo compress",
-            "expense attachment",
-            "limit 300kb"
+            "expense attachment"
           ]
         },
         "preset-to-jpg": {
-          "explain": "Batch convert PNG, WebP, and BMP images to JPG",
+          "explain": "Convert image formats (JPG/PNG/WebP/AVIF/ICO) or copy Base64",
           "cmds": [
-            "convert to jpg",
-            "webp to jpg",
-            "png to jpg",
-            "image format"
+            "convert image",
+            "image to base64",
+            "favicon ico"
           ]
         },
-        "preset-doc-bw": {
-          "explain": "Convert scanned documents to grayscale",
+        "preset-merge-pdf": {
+          "explain": "Embed multiple images into a single PDF",
           "cmds": [
-            "grayscale",
-            "scan to bw",
-            "black and white",
-            "document grayscale"
+            "images to pdf",
+            "merge images pdf"
           ]
         }
       },

@@ -1,8 +1,8 @@
 {
   "id": "hosts-switcher",
   "name": "域名映射",
-  "version": "1.0.11",
-  "description": "保存并切换多套 Hosts 方案；Mac 写入前预览、校验和备份，通过系统授权应用并支持恢复",
+  "version": "1.0.12",
+  "description": "保存并切换多套 Hosts 方案；写入前预览、校验与备份，经受控提权写应用并支持读回核验与恢复",
   "author": "ZTools Team",
   "category": [
     "网络工具"
@@ -12,6 +12,12 @@
   "icon": "icon.svg",
   "nativeComponents": [],
   "targets": [
+    {
+      "id": "windows-electron-any",
+      "platform": "windows",
+      "runtime": "electron",
+      "arch": "any"
+    },
     {
       "id": "macos-electron-any",
       "platform": "macos",
@@ -59,13 +65,18 @@
   "i18n": {
     "en-US": {
       "name": "Hosts Switcher",
-      "description": "Manage and switch between multiple Hosts profiles. On macOS, previews, validates, and backs up before applying via system authorization with restore support.",
+      "description": "Manage and switch between multiple Hosts profiles across Windows and macOS with preview, validation, backup, readback verification, and restore support.",
       "keywords": [
         "hosts",
         "dns",
         "switchhosts",
         "domain mapping",
-        "network"
+        "network",
+        "hosts switcher",
+        "local dns",
+        "etc hosts",
+        "flush dns",
+        "switch hosts"
       ],
       "features": {
         "hosts-all": {
@@ -108,5 +119,15 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "hosts",
+    "域名映射",
+    "改hosts",
+    "切换hosts",
+    "本地域名",
+    "屏蔽域名",
+    "刷新dns",
+    "hosts管理"
   ]
 }

@@ -1,8 +1,9 @@
 {
   "id": "record",
   "name": "屏幕录制",
-  "description": "录制整个桌面（所有显示器）为 MP4 视频或 GIF 动图，可选帧率；不录制声音，需要本机已安装 ffmpeg",
-  "version": "2.0.10",
+  "description": "通过宿主媒体采集与转码原语录制全屏、指定窗口或自定义区域为 MP4/WebM/GIF，支持系统音频回采与麦克风开关、录制后媒体探测与二次转码裁切、任务取消及引擎按需准备",
+  "version": "2.1.0",
+  "minAppVersion": "1.3.0.2",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -10,8 +11,16 @@
     "图像媒体"
   ],
   "categoryId": "media",
+  "requiredCapabilities": [
+    "media.capture",
+    "media.probe",
+    "media.transcode"
+  ],
   "permissions": [
-    "video",
+    "screen",
+    "media.read",
+    "media.process",
+    "dialog",
     "fs",
     "shell",
     "clipboard"
@@ -30,14 +39,23 @@
   "i18n": {
     "en-US": {
       "name": "Screen Recorder",
-      "description": "Record your full desktop (all displays) to MP4 video or animated GIF with selectable frame rate (no audio; requires local ffmpeg).",
+      "description": "Capture full screen, a specific window, or a custom region to MP4, WebM, or GIF with system audio loopback, microphone toggle, media probing, post-recording transcode/trim, task cancellation, and on-demand engine provisioning.",
       "keywords": [
         "screen record",
         "recorder",
+        "window capture",
+        "region capture",
         "mp4",
+        "webm",
         "gif",
-        "capture",
-        "ffmpeg"
+        "audio loopback",
+        "screen recorder",
+        "record screen",
+        "video capture",
+        "screen capture",
+        "recording",
+        "screencast",
+        "gif recorder"
       ],
       "screenshots": [
         {
@@ -53,5 +71,16 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "录屏",
+    "屏幕录制",
+    "录制视频",
+    "录桌面",
+    "录gif",
+    "录教学",
+    "录像",
+    "电脑录屏",
+    "screen record"
   ]
 }

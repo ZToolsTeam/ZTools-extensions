@@ -5,6 +5,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { Color } from '@ztools/declarative-ui'
 import { createHost, mount, tick } from '../../shared/test-harness.mjs'
 import * as logic from '../dist/logic.js'
 import BatchRenameCommand from '../dist/index.js'
@@ -378,7 +379,9 @@ test('e 项按目录独立冲突检测：不同目录同名文件不算冲突，
   const ctx = setupRenameHost({ folderDialog: [d1, d2] })
   const view = await mount(BatchRenameCommand, ctx.host)
   await pickFolderViaTop(view)
-  await pickFolderViaTop(view)
+  // 已有待改名文件时顶栏切换为主操作「执行重命名」，继续追加第二个文件夹需走动作面板入口
+  assert.equal(view.tree().props.filterBar.actions.some((a) => a.id === 'run-rename'), true)
+  await runAction(view, null, '选择文件夹…')
   await view.search('item->same')
   assert.match(summary(view), /待改名 2 项/)
   assert.doesNotMatch(summary(view), /同名冲突/)
@@ -388,7 +391,7 @@ test('e 项按目录独立冲突检测：不同目录同名文件不算冲突，
 
   // 同目录与子目录 sub 同名拦截
   await view.search('p->sub')
-  assert.equal(subItem(view, 'p').props.accessories.find((a) => a.tag?.color === 'red')?.tag?.value, '同名冲突')
+  assert.equal(subItem(view, 'p').props.accessories.find((a) => a.tag?.color === Color.Red)?.tag?.value, '同名冲突')
   assert.match(summary(view), /1 项同名冲突/)
   view.unmount()
 })

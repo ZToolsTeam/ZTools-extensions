@@ -139,13 +139,12 @@ test('sniffImageMime：只认真实图片魔数', () => {
   assert.equal(sniffImageMime(new Uint8Array([])), null)
 })
 
-test('详情 Markdown：成功时只嵌真实图片；失败时写原因、无图片语法；未知尺寸如实显示', () => {
+test('详情 Markdown：成功时只嵌真实图片且不重复元信息；失败时写原因、无图片语法', () => {
   const it = item('we[ird]`name.png', { path: `${DIR}/a\`b.png` })
   const ready = buildScreenshotDetailMarkdown(it, { status: 'ready', dataUrl: 'data:image/png;base64,AAAA' }, false)
-  assert.match(ready, /^!\[we ird `name\.png\]\(data:image\/png;base64,AAAA\)/)
+  assert.match(ready, /^!\[we ird `name\.png\]\(data:image\/png;base64,AAAA\)$/)
   assert.ok(!ready.includes('svg'))
-  assert.match(ready, /\*\*分辨率\*\*: 未知尺寸/)
-  assert.ok(ready.includes("`/Users/me/Desktop/a'b.png`"))
+  assert.ok(!ready.includes('**分辨率**'), '元信息由 Detail.Metadata 展示，不在正文重复')
 
   const bad = buildScreenshotDetailMarkdown(it, { status: 'unavailable', reason: '读取图片失败: 无权限\n第二行' }, false)
   assert.ok(!bad.includes(']('), '失败时不能出现图片语法')
@@ -214,7 +213,7 @@ test('界面：列表动作「查看截图预览」打开真实图片详情；�
   const detail = await mountPushed(host)
   await tick(10)
   assert.ok(detail.tree().props.markdown.includes(`(data:image/png;base64,${content})`))
-  assert.match(detail.tree().props.markdown, /320 x 180/)
+  assert.match(detail.text(), /320 x 180/)
   detail.unmount()
   view.unmount()
 })

@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHost, mount, mountPushed, tick } from '../../shared/test-harness.mjs'
-import FileCompareCommand from '../dist/index.js'
+import FileCompareCommand, { actionPanelKey } from '../dist/index.js'
 import { diffText, MAX_DIFF_LINES } from '../dist/logic.js'
 
 const host = createHost()
@@ -190,7 +190,7 @@ test('[边界] 交换后变成只缺左侧；表单空侧视为已提交；单�
   await view.run(view.item('need-other'), '清空')
   assert.equal(view.items()[0].props.id, 'start-edit')
 
-  await view.run(view.item('start-edit'), '编辑两段文本…')
+  await view.run(view.item('start-edit'), '编辑对比文本')
   const form = await mountPushed(host)
   await form.fill('left', 'only left')
   await form.run(null, '开始对比')
@@ -212,7 +212,7 @@ test('编辑表单只有「开始对比」一个动作（宿主把它映射到 �
   const view = await mount(FileCompareCommand)
   fs.pickNext('/left.txt')
   await view.run(view.item('start-file'), '选择文件作为左侧…')
-  await view.run(view.item('need-other'), '编辑两段文本…')
+  await view.run(view.item('need-other'), '编辑对比文本')
   const form = await mountPushed(host)
   assert.deepEqual(form.actions().map((a) => a.props.title), ['开始对比'])
   assert.equal(form.field('left').props.value, 'a\nb\n')
@@ -222,28 +222,45 @@ test('编辑表单只有「开始对比」一个动作（宿主把它映射到 �
   assert.equal(host.pushed.length, 0, '提交后返回列表')
   // 左侧未改动：保留文件名；右侧来自表单
   assert.match(view.text(), /left\.txt ↔ 右侧 · 删除 1 行，新增 1 行/)
-  await view.run(view.item('hunk-0'), '编辑两段文本…')
+  await view.run(view.item('hunk-0'), '编辑对比文本')
   const again = await mountPushed(host)
   assert.equal(again.field('left').props.value, 'a\nb\n')
   assert.equal(again.field('right').props.value, 'a\nc\n')
 })
 
-test('搜索框占位里的动作面板快捷键按平台只写一种：macOS 为 ⌘K，Windows 为 Ctrl+K', async () => {
+test('搜索框占位在首屏与结果态展示新版引导文案；actionPanelKey 按平台返回单种快捷键并在 navigator 不可用时兜底', async () => {
   const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
   try {
-    for (const [platform, expected, absent] of [['MacIntel', '⌘K', /Ctrl/], ['Win32', 'Ctrl+K', /⌘/]]) {
+    for (const [platform, expectedKey, absentKey] of [['MacIntel', '⌘K', /Ctrl/], ['Win32', 'Ctrl+K', /⌘/]]) {
       Object.defineProperty(globalThis, 'navigator', { value: { platform, userAgent: '' }, configurable: true })
+      const key = actionPanelKey()
+      assert.equal(key, expectedKey)
+      assert.doesNotMatch(key, absentKey)
       const view = await mount(FileCompareCommand)
       try {
-        const placeholder = view.tree().props.searchBarPlaceholder
-        assert.ok(placeholder.includes(expected), placeholder)
-        assert.doesNotMatch(placeholder, absent)
+        const idlePlaceholder = view.tree().props.searchBarPlaceholder
+        assert.equal(idlePlaceholder, '选择下方对比方式，或点击右上角按钮开始…')
+        assert.doesNotMatch(idlePlaceholder, /⌘K|Ctrl\+K/)
       } finally { view.unmount() }
     }
-    // navigator 不可用时按 Windows 写法兜底，不抛错
+    // navigator 不可用时按 Windows 写法兜底，挂载与结果态占位均不抛错
     Object.defineProperty(globalThis, 'navigator', { value: undefined, configurable: true })
+    assert.equal(actionPanelKey(), 'Ctrl+K')
     const view = await mount(FileCompareCommand)
-    try { assert.match(view.tree().props.searchBarPlaceholder, /Ctrl\+K/) } finally { view.unmount() }
+    try {
+      assert.equal(view.tree().props.searchBarPlaceholder, '选择下方对比方式，或点击右上角按钮开始…')
+      await view.run(view.item('start-edit'), '编辑对比文本')
+      const form = await mountPushed(host)
+      try {
+        await form.fill('left', 'a\nb')
+        await form.fill('right', 'a\nc')
+        await form.run(null, '开始对比')
+      } finally { form.unmount() }
+      await tick()
+      const resultPlaceholder = view.tree().props.searchBarPlaceholder
+      assert.equal(resultPlaceholder, '按回车复制差异报告，或点击行尾 ⋯ 查看更多操作')
+      assert.doesNotMatch(resultPlaceholder, /⌘K|Ctrl\+K/)
+    } finally { view.unmount() }
   } finally {
     if (original) Object.defineProperty(globalThis, 'navigator', original)
   }

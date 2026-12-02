@@ -5,6 +5,7 @@ import {
   Icon,
   useState,
   useEffect,
+  useRef,
   useLocale,
   showToast,
   Toast,
@@ -44,6 +45,8 @@ export default function WechatCleanerCommand() {
   const [selectedFilePaths, setSelectedFilePaths] = useState<string[]>([])
   const [protectedDbBytes, setProtectedDbBytes] = useState(0)
   const [isLoading, setIsLoading] = useState(inRealHost)
+  const [isCleaning, setIsCleaning] = useState(false)
+  const cleaningRef = useRef(false)
   const [scanError, setScanError] = useState('')
 
   const q = searchText.trim().toLowerCase()
@@ -119,6 +122,8 @@ export default function WechatCleanerCommand() {
       selectedSet.has(f.path)
   )
   const targetBytes = targetFiles.reduce((s, f) => s + f.sizeBytes, 0)
+  const currentCategoryCheckedCount = filteredFiles.filter(f => !f.isProtected && selectedSet.has(f.path)).length
+  const isCategoryFiltered = selectedOwnerId !== 'ALL' || Boolean(q)
 
   function toggleSingleFile(filePath: string, nextChecked: boolean) {
     setSelectedFilePaths(prev => {
@@ -142,6 +147,7 @@ export default function WechatCleanerCommand() {
   }
 
   async function handleCleanChecked() {
+    if (cleaningRef.current) return
     if (targetFiles.length === 0) {
       showToast({
         style: Toast.Style.Failure,
@@ -151,40 +157,59 @@ export default function WechatCleanerCommand() {
       return
     }
 
-    const breakdownLines = getOfficialWechatOwnerRules().filter(r => r.ownerId !== 999)
-      .map(rule => {
-        const inCat = targetFiles.filter(f => f.ownerId === rule.ownerId)
-        if (inCat.length === 0) return ''
-        const bytes = inCat.reduce((s, f) => s + f.sizeBytes, 0)
-        return t('breakdownLine', { name: rule.shortName, count: inCat.length, size: formatBytes(bytes) })
+    cleaningRef.current = true
+    setIsCleaning(true)
+    try {
+      const breakdownLines = getOfficialWechatOwnerRules().filter(r => r.ownerId !== 999)
+        .map(rule => {
+          const inCat = targetFiles.filter(f => f.ownerId === rule.ownerId)
+          if (inCat.length === 0) return ''
+          const bytes = inCat.reduce((s, f) => s + f.sizeBytes, 0)
+          return t('breakdownLine', { name: rule.shortName, count: inCat.length, size: formatBytes(bytes) })
+        })
+        .filter(Boolean)
+        .join('\n')
+
+      const crossNote =
+        isCategoryFiltered && targetFiles.length !== currentCategoryCheckedCount
+          ? t('confirmTrashCrossNote', { current: currentCategoryCheckedCount, total: targetFiles.length })
+          : ''
+
+      const confirmed = await confirmAlert({
+        title: t('confirmTrashTitle', { count: targetFiles.length }),
+        message: t('confirmTrashMsg', {
+          scope: selectedAccount === 'ALL' ? t('scopeAllAccounts') : selectedAccount,
+          size: formatBytes(targetBytes),
+          crossNote,
+          breakdown: breakdownLines,
+          forbidden: t('forbiddenReason')
+        }),
+        primaryAction: { title: t('actionMoveToTrash'), style: 'destructive' }
       })
-      .filter(Boolean)
-      .join('\n')
+      if (!confirmed) return
 
-    const confirmed = await confirmAlert({
-      title: t('confirmTrashTitle', { count: targetFiles.length }),
-      message: t('confirmTrashMsg', {
-        scope: selectedAccount === 'ALL' ? t('scopeAllAccounts') : selectedAccount,
-        size: formatBytes(targetBytes),
-        breakdown: breakdownLines,
-        forbidden: t('forbiddenReason')
-      }),
-      primaryAction: { title: t('actionMoveToTrash'), style: 'destructive' }
-    })
-    if (!confirmed) return
+      showToast({
+        style: Toast.Style.Animated,
+        title: t('toastCleaningTitle'),
+        message: t('toastCleaningMsg', { count: targetFiles.length })
+      })
 
-    const res = await executeWechatCleanup(
-      targetFiles.map(f => f.path),
-      targetFiles
-    )
-    const summary = summarizeWechatCleanup(res)
-    showToast({
-      style: summary.success ? Toast.Style.Success : Toast.Style.Failure,
-      title: summary.title,
-      message: summary.message
-    })
-    if (res.deletedCount > 0) {
-      await refreshScan({ keepSelection: true })
+      const res = await executeWechatCleanup(
+        targetFiles.map(f => f.path),
+        targetFiles
+      )
+      const summary = summarizeWechatCleanup(res)
+      showToast({
+        style: summary.success ? Toast.Style.Success : Toast.Style.Failure,
+        title: summary.title,
+        message: summary.message
+      })
+      if (res.deletedCount > 0) {
+        await refreshScan({ keepSelection: true })
+      }
+    } finally {
+      cleaningRef.current = false
+      setIsCleaning(false)
     }
   }
 
@@ -321,7 +346,7 @@ export default function WechatCleanerCommand() {
           label: t('actionCleanChecked', { count: targetFiles.length, size: formatBytes(targetBytes) }),
           title: t('actionCleanChecked', { count: targetFiles.length, size: formatBytes(targetBytes) }),
           style: 'primary',
-          disabled: targetFiles.length === 0,
+          disabled: targetFiles.length === 0 || isCleaning,
           onAction: () => handleCleanChecked()
         },
         {
@@ -329,13 +354,21 @@ export default function WechatCleanerCommand() {
           label: t('actionRescan'),
           title: t('actionRescan'),
           style: 'secondary',
+          disabled: isCleaning,
           onAction: () => refreshScan({ showIndicator: true })
         }
       ]
     },
     subList: {
       title: rightTitle,
-      subtitle: t('subListSubtitle', { shown: shownText, count: targetFiles.length, size: formatBytes(targetBytes) }),
+      subtitle: isCategoryFiltered
+        ? t('subListSubtitleSplit', {
+            shown: shownText,
+            current: currentCategoryCheckedCount,
+            total: targetFiles.length,
+            size: formatBytes(targetBytes)
+          })
+        : t('subListSubtitle', { shown: shownText, count: targetFiles.length, size: formatBytes(targetBytes) }),
       checkable: selectableVisibleFiles.length > 0,
       checked: allVisibleChecked ? true : someVisibleChecked ? 'indeterminate' : false,
       onCheckChange: () => toggleAllVisibleFiles(),

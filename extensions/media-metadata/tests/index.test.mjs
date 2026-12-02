@@ -8,7 +8,7 @@ const summary = { name: '照片.jpg', type: 'JPEG', size: 2048, digest: 'a'.repe
 const result = { success: true, status: 'committed', name: '照片_clean.jpg', size: 1024 }
 const deferred = () => { let resolve; const promise = new Promise(r => { resolve = r }); return { promise, resolve } }
 async function open(command = Command) { const view = await mount(command); views.push(view); return view }
-async function pick(view) { await view.tree().props.filterBar.actions[0].onAction(); await tick() }
+async function pick(view) { await view.tree().props.filterBar.actions.find(a => a.id === 'pick').onAction(); await tick() }
 async function clean(view) { await view.actions(view.item('media'))[0].props.onAction(); await tick() }
 const writes = () => host.ipcCalls.filter(([m, p]) => m === 'media_metadata' && p.action === 'clean')
 test.beforeEach(() => {

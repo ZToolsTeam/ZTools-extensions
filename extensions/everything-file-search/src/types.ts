@@ -1,4 +1,5 @@
 export type SortOption =
+  | "relevance"
   | "name-asc"
   | "name-desc"
   | "size-desc"
@@ -18,6 +19,70 @@ export type TypeFilter =
   | "media" // 向后兼容
   | "app"
   | "other"; // 不属于以上任何一类（以前误归为文档）
+
+export type KindFilter = "all" | "file" | "directory";
+
+export type TimeFilter = "any" | "today" | "7d" | "30d";
+
+export type SizeFilter = "any" | "gt10mb" | "gt100mb" | "empty";
+
+export interface SearchPreferences {
+  sortOption: SortOption;
+  includeHidden: boolean;
+  livePreview: boolean;
+}
+
+export interface SearchBookmark {
+  id: string;
+  title: string;
+  query: string;
+  typeFilter: TypeFilter;
+  kindFilter: KindFilter;
+  timeFilter: TimeFilter;
+  sizeFilter: SizeFilter;
+  pathPrefix: string;
+  sortOption: SortOption;
+  includeHidden: boolean;
+  createdAt: number;
+}
+
+export interface VolumeScope {
+  path: string;
+  label: string;
+  fileSystem: string;
+  totalBytes: number;
+  availableBytes: number;
+}
+
+export interface CommonFolderScope {
+  id: "desktop" | "downloads" | "documents";
+  path: string;
+}
+
+export interface IndexerStats {
+  totalIndexed: number;
+  indexType: string;
+  indexing: boolean;
+  indexedDrives: string[];
+  sidecarState?: string;
+}
+
+export interface IndexRefreshResult {
+  ok: boolean;
+  mode: "sync" | "rebuild";
+  totalIndexed: number;
+  changed?: boolean;
+  addedCount?: number;
+  removedCount?: number;
+  elapsedMs?: number;
+  message: string;
+}
+
+export interface BatchTrashSummary {
+  trashedPaths: string[];
+  skippedDirs: string[];
+  failures: Array<{ path: string; name: string; reason: string }>;
+}
 
 export interface FileRecord {
   name: string;

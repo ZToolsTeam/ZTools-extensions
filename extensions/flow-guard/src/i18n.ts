@@ -57,7 +57,8 @@ const rawT = createTranslator(
       secEndpointDetails: "活动套接字连接明细 ({count})",
       actionCopyTuple: "复制五元组连接信息",
       toastCopiedTuple: "已复制五元组信息",
-      actionFilterByProc: "仅筛选该进程连接"
+      actionFilterByProc: "仅筛选该进程连接",
+      kernelTimeWaitHint: "已关闭待内核回收连接"
     },
     "en-US": {
       notInClientMessage: "Requires ZTools client environment",
@@ -114,7 +115,8 @@ const rawT = createTranslator(
       secEndpointDetails: "Active Socket Endpoints ({count})",
       actionCopyTuple: "Copy 5-Tuple Info",
       toastCopiedTuple: "5-Tuple info copied",
-      actionFilterByProc: "Filter by This Process"
+      actionFilterByProc: "Filter by This Process",
+      kernelTimeWaitHint: "Closed socket awaiting kernel cleanup"
     }
   }
 )

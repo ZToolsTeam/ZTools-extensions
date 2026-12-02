@@ -176,7 +176,9 @@ export function interpretBatteryStatus(res: { ok: boolean; data?: unknown; error
   const hostState = data.batteryState === 'present' || data.batteryState === 'absent' || data.batteryState === 'unknown' ? data.batteryState : null
   const hostSource = data.powerSource === 'ac' || data.powerSource === 'battery' || data.powerSource === 'unknown' ? data.powerSource : null
   const isCharging = data.isCharging === true
-  const batteryState: BatteryState = hostState ?? (exactPercent === null ? 'unknown' : 'present')
+  // 若宿主明确上报 hasBattery: true 且电量未知（如 255 -> percent: null），按有电池但电量未知处理，不误归为无电池或电池状态未知
+  const hasExplicitBatteryWithUnknownPct = data.hasBattery === true && percent === null
+  const batteryState: BatteryState = hostState ?? (exactPercent !== null || hasExplicitBatteryWithUnknownPct ? 'present' : 'unknown')
   const powerSource: PowerSource = hostSource ?? (typeof data.isCharging === 'boolean' ? (isCharging ? 'ac' : 'battery') : 'unknown')
   return { batteryPercent: batteryState === 'present' ? exactPercent : null, isCharging, batteryState, powerSource, readError: null }
 }

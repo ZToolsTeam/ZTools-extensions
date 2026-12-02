@@ -178,6 +178,7 @@ export function ScreenshotsCommand() {
   const ocrEnabled = isOcrSupported();
   const initialList = isRealHost ? [] : [...INITIAL_SCREENSHOTS];
   const [items, setItems] = useState<ScreenshotItem[]>(() => initialList);
+  const [isLoading, setIsLoading] = useState<boolean>(isRealHost);
   // 默认不勾选任何截图：批量清理是破坏性操作，必须由用户主动勾选
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
   const [scanError, setScanError] = useState("");
@@ -200,19 +201,27 @@ export function ScreenshotsCommand() {
 
   useEffect(() => {
     let active = true;
+    setIsLoading(true);
     defaultScreenshotsManager.loadScreenshots().then((list) => {
       if (active) applyList(list);
-    }).catch((error) => { if (active) setScanError(error instanceof Error ? error.message : String(error)); });
+    }).catch((error) => {
+      if (active) setScanError(error instanceof Error ? error.message : String(error));
+    }).finally(() => {
+      if (active) setIsLoading(false);
+    });
     return () => {
       active = false;
     };
   }, [refreshCount]);
 
   const reloadScreenshots = (force = false) => {
+    setIsLoading(true);
     defaultScreenshotsManager.loadScreenshots(force).then(applyList).catch((error) => {
       const message = error instanceof Error ? error.message : String(error);
       setScanError(message);
       void showToast({ style: Toast.Style.Failure, title: t("scanFailedToast"), message });
+    }).finally(() => {
+      setIsLoading(false);
     });
   };
 
@@ -292,6 +301,17 @@ export function ScreenshotsCommand() {
   };
 
   const handleDelete = async (item: ScreenshotItem) => {
+    const confirmed = await confirmAlert({
+      title: t("confirmDeleteTitle", { name: item.filename }),
+      message:
+        item.source === "capture"
+          ? t("confirmDeleteMsgPermanent")
+          : t("confirmDeleteMsgTrash", { trash: trashName() }),
+      primaryAction: { title: t("deleteBtn"), style: "destructive" },
+      dismissAction: { title: t("cancelBtn") }
+    });
+    if (!confirmed) return;
+
     const res = await defaultScreenshotsManager.deleteScreenshot(item);
     if (res.success) {
       setItems((prev) => prev.filter((s) => s.id !== item.id));
@@ -386,7 +406,7 @@ export function ScreenshotsCommand() {
       <Action.Push
         title={t("actionViewPreview")}
         icon={Icon.Eye}
-        shortcut={{ modifiers: ["ctrl"], key: "y" }}
+        shortcut={{ modifiers: [], key: "space" }}
         target={<ScreenshotDetailView item={item} />}
       />
       <Action
@@ -402,22 +422,10 @@ export function ScreenshotsCommand() {
         onAction={() => handleOpenWithDefault(item)}
       />
       <Action
-        title={t("actionCaptureNow")}
-        icon={Icon.Camera}
-        shortcut={{ modifiers: ["ctrl", "shift"], key: "s" }}
-        onAction={handleCaptureScreenNow}
-      />
-      <Action
         title={item.pinned ? t("actionUnpin") : t("actionPin")}
         icon={Icon.Pin}
         shortcut={{ modifiers: ["ctrl"], key: "p" }}
         onAction={() => handleTogglePin(item)}
-      />
-      <Action
-        title={t("actionPasteLatest")}
-        icon={Icon.Clock}
-        shortcut={{ modifiers: ["ctrl", "shift"], key: "v" }}
-        onAction={handlePasteLatest}
       />
       <Action
         title={authorizeTitle}
@@ -427,12 +435,14 @@ export function ScreenshotsCommand() {
       <Action
         title={t("actionBatchClean", { count: batchTargets.length })}
         icon={Icon.Trash}
+        style={Action.Style.Destructive}
         onAction={handleBatchDeleteChecked}
       />
       <Action
         title={t("actionDeleteShot")}
         icon={Icon.Trash}
-        shortcut={{ modifiers: ["ctrl"], key: "x" }}
+        style={Action.Style.Destructive}
+        shortcut={{ modifiers: ["ctrl"], key: "backspace" }}
         onAction={() => handleDelete(item)}
       />
     </ActionPanel>
@@ -481,6 +491,7 @@ export function ScreenshotsCommand() {
 
   return (
     <List
+      isLoading={isLoading}
       isShowingDetail={false}
       searchBarPlaceholder={ocrEnabled ? t("searchWithOcrPlaceholder") : t("searchNoOcrPlaceholder")}
       onSearchTextChange={setSearchText}
@@ -496,21 +507,23 @@ export function ScreenshotsCommand() {
             }),
         actions: [
           {
-            id: "paste-latest",
-            label: t("btnPasteLatest"),
-            title: t("btnPasteLatest"),
+            id: "capture-now",
+            label: t("btnCaptureNow"),
+            title: t("actionCaptureNow"),
+            icon: Icon.Camera,
             style: "primary",
             onAction: () => {
-              void handlePasteLatest();
+              void handleCaptureScreenNow();
             }
           },
           {
-            id: "rescan",
-            label: t("btnRescanQueue"),
-            title: t("btnRescanQueue"),
+            id: "paste-latest",
+            label: t("btnPasteLatest"),
+            title: t("actionPasteLatest"),
+            icon: Icon.Clock,
             style: "secondary",
             onAction: () => {
-              reloadScreenshots(true);
+              void handlePasteLatest();
             }
           }
         ]
@@ -613,7 +626,7 @@ export function ScreenshotsCommand() {
             title={item.filename}
             subtitle={item.dimensions}
             accessories={[
-              ...(item.pinned ? [{ text: "PINNED" }] : []),
+              ...(item.pinned ? [{ tag: t("tagPinned") }] : []),
               { text: item.formattedSize },
               { text: item.formattedDate }
             ]}

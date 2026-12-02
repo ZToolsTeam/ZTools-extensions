@@ -2,7 +2,7 @@
   "id": "network-rescue",
   "name": "网络修复",
   "description": "一键检测断网原因，支持刷新 DNS 缓存、重置网络配置与清除异常代理，快速恢复正常上网",
-  "version": "2.0.10",
+  "version": "2.0.11",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -40,7 +40,14 @@
         "troubleshoot",
         "dns",
         "proxy",
-        "reset"
+        "reset",
+        "network rescue",
+        "fix network",
+        "no internet",
+        "flush dns",
+        "reset network",
+        "repair wifi",
+        "network fix"
       ],
       "screenshots": [
         {
@@ -56,5 +63,16 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "网络修复",
+    "断网修复",
+    "连不上网",
+    "刷新dns",
+    "重置网络",
+    "网络诊断",
+    "修网络",
+    "上不了网",
+    "代理清理"
   ]
 }

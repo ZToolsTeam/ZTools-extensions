@@ -5,15 +5,16 @@ import { runNetworkDiagnostics, executeNetworkRepair } from '../dist/logic.js'
 import { NetworkRescueCommand } from '../dist/index.js'
 import { createHost, mount } from '../../shared/test-harness.mjs'
 
-test('两个诊断接口失败保持未知状态，界面没有健康分或假延迟', async () => {
+test('诊断接口失败保持未知状态，界面没有健康分或假延迟', async () => {
   const h=createHost()
-  for(const method of ['dllplugin_call','network_run_diagnostics']) h.ipc[method]=async()=>{throw new Error('IPC_FAILED')}
+  h.ipc.dllplugin_call=async()=>{throw new Error('IPC_FAILED')}
   const result=await runNetworkDiagnostics()
   assert.equal(result.ok,false)
   assert.equal(result.unknownCount,8)
   assert.equal(result.items.every(i=>i.status==='unknown'),true)
   assert.equal(result.latencyMs,null)
   assert.equal(result.overallHealthScore,undefined)
+  assert.equal(h.ipcCalls.some(([method])=>method==='network_run_diagnostics'),false)
   const ui=await mount(NetworkRescueCommand,h)
   const output=JSON.stringify(ui.tree())
   assert.doesNotMatch(output,/IPC_FAILED/)
@@ -35,7 +36,7 @@ test('部分与畸形诊断不会把未检测项补成健康', async () => {
 
 test('i18n 热切换回归：列表标题与状态随语言实时切换，不固化初始语言', async () => {
   const h = createHost()
-  for (const method of ['dllplugin_call', 'network_run_diagnostics']) h.ipc[method] = async () => ({ checks: [] })
+  h.ipc.dllplugin_call = async () => ({ checks: [] })
   try {
     setRuntimeLocale('zh-CN')
     const ui = await mount(NetworkRescueCommand, h)

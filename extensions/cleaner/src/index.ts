@@ -5,6 +5,7 @@ import {
   Icon,
   useState,
   useEffect,
+  useRef,
   showToast,
   Toast,
   confirmAlert,
@@ -41,12 +42,15 @@ export default function CleanerCommand() {
   const inRealHost = isRealElectronHost()
   const [searchText, setSearchText] = useState('')
   const [viewMode, setViewMode] = useState<'groups' | 'files'>('groups')
+  const [drillGroupId, setDrillGroupId] = useState<string | null>(null)
   const [classIdFilter, setClassIdFilter] = useState<number>(0)
   const [riskFilter, setRiskFilter] = useState<string>('all')
   const [groups, setGroups] = useState<CleanGroupItem[]>([])
   const [checkedFilePaths, setCheckedFilePaths] = useState<string[]>([])
   const [summary, setSummary] = useState<CleanSummaryData>(() => computeCleanSummary([]))
   const [isLoading, setIsLoading] = useState(inRealHost)
+  const [isCleaning, setIsCleaning] = useState(false)
+  const cleaningRef = useRef(false)
   const [scanError, setScanError] = useState('')
 
   /**
@@ -103,6 +107,11 @@ export default function CleanerCommand() {
     )
     .sort((a, b) => b.sizeBytes - a.sizeBytes)
 
+  const drillGroup = drillGroupId ? filtered.find(g => g.id === drillGroupId) ?? null : null
+  const displayedSampleFiles: SampleRow[] = drillGroup
+    ? allSampleFiles.filter(f => f.groupId === drillGroup.id)
+    : allSampleFiles
+
   // 清理范围：当前筛选（分类、安全等级、搜索）下显示的规则里，用户勾选的样本文件
   const targetFiles = allSampleFiles.filter(f => checkedFileSet.has(f.path))
   const targetBytes = targetFiles.reduce((s, f) => s + f.sizeBytes, 0)
@@ -131,6 +140,7 @@ export default function CleanerCommand() {
   }
 
   async function handleCleanSelected() {
+    if (cleaningRef.current) return
     if (targetFiles.length === 0) {
       showToast({
         style: Toast.Style.Failure,
@@ -140,69 +150,104 @@ export default function CleanerCommand() {
       return
     }
 
-    const breakdownLines = filtered
-      .map(g => {
-        const inGroup = targetFiles.filter(f => f.groupId === g.id)
-        if (inGroup.length === 0) return ''
-        const bytes = inGroup.reduce((s, f) => s + f.sizeBytes, 0)
-        return t('confirmCleanBreakdown', { name: g.name, count: inGroup.length, size: formatBytes(bytes) })
+    cleaningRef.current = true
+    setIsCleaning(true)
+    try {
+      const breakdownLines = filtered
+        .map(g => {
+          const inGroup = targetFiles.filter(f => f.groupId === g.id)
+          if (inGroup.length === 0) return ''
+          const bytes = inGroup.reduce((s, f) => s + f.sizeBytes, 0)
+          return t('confirmCleanBreakdown', { name: g.name, count: inGroup.length, size: formatBytes(bytes) })
+        })
+        .filter(Boolean)
+        .join('\n')
+      const hasCaution = filtered.some(
+        g => g.riskLevel === 'caution' && targetFiles.some(f => f.groupId === g.id)
+      )
+
+      const confirmed = await confirmAlert({
+        title: t('confirmCleanTitle', { count: targetFiles.length }),
+        message: t('confirmCleanMsg', {
+          size: formatBytes(targetBytes),
+          breakdown: breakdownLines,
+          caution: hasCaution ? t('confirmCleanCaution') : ''
+        }),
+        primaryAction: { title: t('actionMoveToTrash'), style: 'destructive' }
       })
-      .filter(Boolean)
-      .join('\n')
-    const hasCaution = filtered.some(
-      g => g.riskLevel === 'caution' && targetFiles.some(f => f.groupId === g.id)
-    )
+      if (!confirmed) return
 
-    const confirmed = await confirmAlert({
-      title: t('confirmCleanTitle', { count: targetFiles.length }),
-      message: t('confirmCleanMsg', {
-        size: formatBytes(targetBytes),
-        breakdown: breakdownLines,
-        caution: hasCaution ? t('confirmCleanCaution') : ''
-      }),
-      primaryAction: { title: t('actionMoveToTrash'), style: 'destructive' }
-    })
-    if (!confirmed) return
+      showToast({
+        style: Toast.Style.Animated,
+        title: t('toastCleaningTitle'),
+        message: t('toastCleaningMsg', { count: targetFiles.length })
+      })
 
-    const res = await executeCleanFiles(
-      targetFiles.map(f => f.path),
-      targetFiles
-    )
-    const toast = summarizeCleanResult(res)
-    showToast({
-      style: toast.success ? Toast.Style.Success : Toast.Style.Failure,
-      title: toast.title,
-      message: toast.message
-    })
-    if (res.deletedCount > 0) {
-      await refreshData({ keepSelection: true })
+      const res = await executeCleanFiles(
+        targetFiles.map(f => f.path),
+        targetFiles
+      )
+      const toast = summarizeCleanResult(res)
+      showToast({
+        style: toast.success ? Toast.Style.Success : Toast.Style.Failure,
+        title: toast.title,
+        message: toast.message
+      })
+      if (res.deletedCount > 0) {
+        await refreshData({ keepSelection: true })
+      }
+    } finally {
+      cleaningRef.current = false
+      setIsCleaning(false)
     }
   }
 
   async function handleEmptyRecycleBin() {
-    const confirmed = await confirmAlert({
-      title: t('confirmEmptyBinTitle'),
-      message: t('confirmEmptyBinMsg'),
-      primaryAction: { title: t('actionEmptyBin'), style: 'destructive' }
-    })
-    if (!confirmed) return
+    if (cleaningRef.current) return
+    cleaningRef.current = true
+    setIsCleaning(true)
+    try {
+      const confirmed = await confirmAlert({
+        title: t('confirmEmptyBinTitle'),
+        message: t('confirmEmptyBinMsg'),
+        primaryAction: { title: t('actionEmptyBin'), style: 'destructive' }
+      })
+      if (!confirmed) return
 
-    const res = await emptyRecycleBin()
-    if (!res.ok) {
-      showToast({ style: Toast.Style.Failure, title: t('emptyBinFailedDefault'), message: res.error })
-      return
+      showToast({
+        style: Toast.Style.Animated,
+        title: t('toastEmptyingBinTitle')
+      })
+
+      const res = await emptyRecycleBin()
+      if (!res.ok) {
+        showToast({ style: Toast.Style.Failure, title: t('emptyBinFailedDefault'), message: res.error })
+        return
+      }
+      showToast({
+        style: Toast.Style.Success,
+        title: t('emptyBinOkTitle'),
+        message: res.message || (typeof res.removedCount === 'number' ? t('emptyBinOkCount', { count: res.removedCount }) : undefined)
+      })
+      await refreshData({ keepSelection: true })
+    } finally {
+      cleaningRef.current = false
+      setIsCleaning(false)
     }
-    showToast({
-      style: Toast.Style.Success,
-      title: t('emptyBinOkTitle'),
-      message: res.message || (typeof res.removedCount === 'number' ? t('emptyBinOkCount', { count: res.removedCount }) : undefined)
-    })
-    await refreshData({ keepSelection: true })
   }
 
   async function locate(path: string) {
-    const ok = await showRealItemInFolder(path)
-    if (!ok) showToast({ style: Toast.Style.Failure, title: t('revealFailedTitle'), message: path })
+    if (!path) {
+      showToast({ style: Toast.Style.Failure, title: t('revealFailedTitle'), message: t('dirNotFound') })
+      return
+    }
+    try {
+      const ok = await showRealItemInFolder(path)
+      if (!ok) showToast({ style: Toast.Style.Failure, title: t('revealFailedTitle'), message: path })
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      showToast({ style: Toast.Style.Failure, title: t('revealFailedTitle'), message: message || path })
+    }
   }
 
   if (!inRealHost) {
@@ -221,11 +266,11 @@ export default function CleanerCommand() {
 
   const cleanActionTitle = t('actionCleanSelected', { count: targetFiles.length, size: formatBytes(targetBytes) })
   const maxGroupBytes = Math.max(1, filtered[0]?.totalSizeBytes || 1)
-  const maxSampleFileBytes = Math.max(1, allSampleFiles[0]?.sizeBytes || 1)
+  const maxSampleFileBytes = Math.max(1, displayedSampleFiles[0]?.sizeBytes || 1)
 
   const rightSubListItems =
     viewMode === 'files'
-      ? allSampleFiles.map(file => {
+      ? displayedSampleFiles.map(file => {
           const fileName = file.path.split(/[\\/]/).pop() || file.path
           const volRatio = Math.max(8, Math.min(100, Math.round((file.sizeBytes / maxSampleFileBytes) * 100)))
           const isChecked = checkedFileSet.has(file.path)
@@ -256,6 +301,18 @@ export default function CleanerCommand() {
                   icon: Icon.Checkmark,
                   onAction: () => setPathsChecked([file.path], !isChecked)
                 }),
+                ...(drillGroup
+                  ? [
+                      Action({
+                        title: t('actionBackToRules'),
+                        icon: Icon.ArrowLeft,
+                        onAction: () => {
+                          setDrillGroupId(null)
+                          setViewMode('groups')
+                        }
+                      })
+                    ]
+                  : []),
                 Action({
                   title: cleanActionTitle,
                   icon: Icon.Trash,
@@ -298,6 +355,14 @@ export default function CleanerCommand() {
             actions: ActionPanel({
               title: item.name,
               children: [
+                Action({
+                  title: t('actionViewSampleFiles'),
+                  icon: Icon.Document,
+                  onAction: () => {
+                    setDrillGroupId(item.id)
+                    setViewMode('files')
+                  }
+                }),
                 ...(item.sampleFiles.length > 0
                   ? [
                       Action({
@@ -307,11 +372,6 @@ export default function CleanerCommand() {
                       })
                     ]
                   : []),
-                Action({
-                  title: t('actionViewSampleFiles'),
-                  icon: Icon.Document,
-                  onAction: () => setViewMode('files')
-                }),
                 ...(locatePath
                   ? [
                       Action({
@@ -331,6 +391,7 @@ export default function CleanerCommand() {
                 Action({
                   title: t('actionEmptySysBin'),
                   icon: Icon.Trash,
+                  style: Action.Style.Destructive,
                   onAction: () => handleEmptyRecycleBin()
                 }),
                 Action.CopyToClipboard({
@@ -345,15 +406,19 @@ export default function CleanerCommand() {
   const activeClassMeta = cleanClasses.find(c => c.classId === classIdFilter)
   const rightTitle =
     viewMode === 'files'
-      ? t('rightTitleFiles')
+      ? drillGroup
+        ? t('rightTitleGroupFiles', { name: drillGroup.name })
+        : t('rightTitleFiles')
       : activeClassMeta
       ? t('rightTitleClass', { name: activeClassMeta.name })
       : t('rightTitleAll')
 
   const checkableGroups = filtered.filter(g => g.sampleFiles.length > 0)
-  const scopePaths = allSampleFiles.map(f => f.path)
-  const allScopeChecked = scopePaths.length > 0 && targetFiles.length === scopePaths.length
-  const someScopeChecked = targetFiles.length > 0 && !allScopeChecked
+  const scopeFiles = viewMode === 'files' ? displayedSampleFiles : allSampleFiles
+  const scopePaths = scopeFiles.map(f => f.path)
+  const scopeCheckedCount = scopeFiles.filter(f => checkedFileSet.has(f.path)).length
+  const allScopeChecked = scopePaths.length > 0 && scopeCheckedCount === scopePaths.length
+  const someScopeChecked = scopeCheckedCount > 0 && !allScopeChecked
   const diskText = summary.diskTotalSizeBytes > 0 ? t('diskFreeText', { size: formatBytes(summary.diskFreeSizeBytes) }) : ''
 
   return List({
@@ -396,7 +461,7 @@ export default function CleanerCommand() {
           label: cleanActionTitle,
           title: cleanActionTitle,
           style: 'primary',
-          disabled: targetFiles.length === 0,
+          disabled: targetFiles.length === 0 || isCleaning,
           onAction: () => handleCleanSelected()
         },
         {
@@ -404,6 +469,7 @@ export default function CleanerCommand() {
           label: t('btnRescan'),
           title: t('btnRescan'),
           style: 'secondary',
+          disabled: isCleaning,
           onAction: () => refreshData({ showIndicator: true })
         }
       ]
@@ -412,9 +478,9 @@ export default function CleanerCommand() {
       title: rightTitle,
       subtitle:
         viewMode === 'files'
-          ? t('subListSubFiles', { total: allSampleFiles.length, checked: targetFiles.length, size: formatBytes(targetBytes) })
+          ? t('subListSubFiles', { total: displayedSampleFiles.length, checked: targetFiles.length, size: formatBytes(targetBytes) })
           : t('subListSubGroups', { total: filtered.length, checked: targetFiles.length, size: formatBytes(targetBytes) }),
-      checkable: viewMode === 'files' ? allSampleFiles.length > 0 : checkableGroups.length > 0,
+      checkable: viewMode === 'files' ? displayedSampleFiles.length > 0 : checkableGroups.length > 0,
       checked: allScopeChecked ? true : someScopeChecked ? 'indeterminate' : false,
       onCheckChange: () => setPathsChecked(scopePaths, !allScopeChecked),
       emptyText: isLoading
@@ -436,6 +502,7 @@ export default function CleanerCommand() {
             accessories: [{ text: formatBytes(summary.totalSizeBytes) }],
             onSelect: () => {
               setClassIdFilter(0)
+              setDrillGroupId(null)
               setViewMode('groups')
             }
           }),
@@ -445,7 +512,10 @@ export default function CleanerCommand() {
             subtitle: t('navFilesSub', { count: allSampleFiles.length }),
             icon: { source: Icon.Document },
             accessories: [{ text: t('itemCountText', { count: allSampleFiles.length }) }],
-            onSelect: () => setViewMode('files')
+            onSelect: () => {
+              setDrillGroupId(null)
+              setViewMode('files')
+            }
           })
         ]
       }),
@@ -462,6 +532,7 @@ export default function CleanerCommand() {
             accessories: [{ text: formatBytes(clsBytes) }],
             onSelect: () => {
               setClassIdFilter(cls.classId)
+              setDrillGroupId(null)
               setViewMode('groups')
             }
           })

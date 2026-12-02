@@ -18,6 +18,7 @@ import {
   fetchContextMenuEntries,
   toggleContextMenuEntry,
   switchWin11ClassicMenu,
+  restartWindowsExplorer,
   filterContextMenuEntries,
   buildSummaryText,
   win11ModeLabel
@@ -50,15 +51,19 @@ function scanErrorSection(scanError: string, hasEntries: boolean, onRescan: () =
   })
 }
 
-/** Win11 菜单模式行：状态未识别时两个方向都提供，已知时只提供切换到另一种 */
-function win11Section(mode: boolean | null, onSwitch: (useClassic: boolean) => Promise<void>) {
+function win11Section(
+  mode: boolean | null,
+  onSwitch: (useClassic: boolean) => Promise<void>,
+  onRestartExplorer: () => Promise<void>
+) {
   const actions = [
     mode !== true
       ? Action({ title: t('action.switchToClassic'), icon: Icon.List, onAction: () => onSwitch(true) })
       : null,
     mode !== false
       ? Action({ title: t('action.restoreWin11'), icon: Icon.ArrowClockwise, onAction: () => onSwitch(false) })
-      : null
+      : null,
+    Action({ title: t('action.restartExplorer'), icon: Icon.ArrowClockwise, onAction: onRestartExplorer })
   ].filter(Boolean)
   return List.Section({
     title: t('section.systemSettings'),
@@ -75,19 +80,32 @@ function win11Section(mode: boolean | null, onSwitch: (useClassic: boolean) => P
   })
 }
 
+function buildEntrySubtitle(item: ContextMenuEntry): string {
+  const parts: string[] = []
+  if (item.publisher) parts.push(item.publisher)
+  if (item.dllPath) parts.push(item.dllPath)
+  else if (item.command) parts.push(item.command)
+  if (parts.length === 0) return item.registryKey
+  if (item.sourceKind === 'shell') return `${item.registryKey} · ${parts.join(' · ')}`
+  return parts.join(' · ')
+}
+
 function entryItem(
   item: ContextMenuEntry,
   onToggle: (item: ContextMenuEntry) => Promise<void>,
   onCopy: (text: string, successTitle: string) => Promise<void>
 ) {
-  const canToggle = item.enabled !== null && Boolean(item.registryKey)
+  const canToggle = item.canToggle && item.enabled !== null
+  const moduleOrCommand = item.dllPath || item.command
   return List.Item({
     id: item.id,
     title: item.title,
-    subtitle: item.command ? `${item.registryKey} · ${item.command}` : item.registryKey,
+    subtitle: buildEntrySubtitle(item),
     icon: item.enabled === null ? Icon.QuestionMark : item.enabled ? Icon.Checkmark : Icon.XMarkCircle,
     accessories: [
+      { tag: { value: item.sourceLabel } },
       { tag: { value: item.scopeLabel } },
+      ...(item.requiresAdmin ? [{ tag: { value: t('tag.admin') } }] : []),
       { text: item.enabled === null ? t('status.unknown') : item.enabled ? t('status.enabled') : t('status.disabled') }
     ],
     actions: ActionPanel({
@@ -107,12 +125,19 @@ function entryItem(
               onAction: () => onCopy(item.registryKey, t('toast.copiedRegPath'))
             })
           : null,
-        item.command
+        moduleOrCommand
           ? Action({
               title: t('action.copyCommand'),
               icon: Icon.Code,
               shortcut: { modifiers: ['cmd', 'shift'], key: 'c' },
-              onAction: () => onCopy(item.command, t('toast.copiedCommand'))
+              onAction: () => onCopy(moduleOrCommand, t('toast.copiedCommand'))
+            })
+          : null,
+        item.clsid
+          ? Action({
+              title: t('action.copyClsid'),
+              icon: Icon.Clipboard,
+              onAction: () => onCopy(item.clsid!, t('toast.copiedClsid'))
             })
           : null
       ].filter(Boolean)
@@ -127,8 +152,9 @@ export function ContextMenuCommand() {
   const [entries, setEntries] = useState<ContextMenuEntry[]>([])
   const [scanError, setScanError] = useState('')
   const [truncatedLocations, setTruncatedLocations] = useState<string[]>([])
-  // 宿主扫描不返回 Win11 经典菜单状态：未成功切换过之前一律显示未识别，不假设任何一种模式
   const [win11Classic, setWin11Classic] = useState<boolean | null>(null)
+  const [isAdmin, setIsAdmin] = useState(false)
+  const [privilegedServiceReady, setPrivilegedServiceReady] = useState(false)
   const [isLoading, setIsLoading] = useState(true)
   const generation = useRef(0)
   const pendingIds = useRef(new Set<string>())
@@ -140,7 +166,6 @@ export function ContextMenuCommand() {
       const snap = await fetchContextMenuEntries()
       if (request !== generation.current) return
       if (!snap.ok) {
-        // 扫描失败不能当成没有菜单项：保留上次结果并显示错误
         setScanError(resolveErrorMessage(snap, t('item.scanFailed')))
         showToast({ style: Toast.Style.Failure, title: t('item.scanFailed'), message: snap.error })
         return
@@ -148,6 +173,8 @@ export function ContextMenuCommand() {
       setScanError('')
       setEntries(snap.entries)
       setTruncatedLocations(snap.truncatedLocations)
+      setIsAdmin(snap.isAdmin)
+      setPrivilegedServiceReady(snap.privilegedServiceReady)
       if (snap.win11ClassicEnabled !== null) setWin11Classic(snap.win11ClassicEnabled)
       if (showNotice) {
         showToast({
@@ -170,7 +197,7 @@ export function ContextMenuCommand() {
   }, [])
 
   async function handleToggleEntry(item: ContextMenuEntry) {
-    if (item.enabled === null || !item.registryKey || pendingIds.current.has(item.id)) return
+    if (!item.canToggle || item.enabled === null || pendingIds.current.has(item.id)) return
     pendingIds.current.add(item.id)
     try {
       const res = await toggleContextMenuEntry(item.id, !item.enabled, undefined, item.registryKey, item.title)
@@ -201,6 +228,19 @@ export function ContextMenuCommand() {
     }
   }
 
+  async function handleRestartExplorer() {
+    try {
+      const res = await restartWindowsExplorer()
+      if (res.ok) {
+        showToast({ style: Toast.Style.Success, title: res.message })
+      } else {
+        showToast({ style: Toast.Style.Failure, title: t('toast.restartExplorerFailed'), message: res.message })
+      }
+    } catch (err) {
+      showToast({ style: Toast.Style.Failure, title: t('toast.restartExplorerFailed'), message: errorText(err) })
+    }
+  }
+
   async function copyText(text: string, successTitle: string) {
     try {
       await Clipboard.copy(text)
@@ -226,6 +266,9 @@ export function ContextMenuCommand() {
       onChange: (val: string) => setFilterMode(val as ContextMenuFilterMode),
       children: [
         List.Dropdown.Item({ title: t('filter.all'), value: 'all' }),
+        List.Dropdown.Item({ title: t('filter.shell'), value: 'shell' }),
+        List.Dropdown.Item({ title: t('filter.shellex'), value: 'shellex' }),
+        List.Dropdown.Item({ title: t('filter.packaged'), value: 'packaged' }),
         List.Dropdown.Item({ title: t('filter.file'), value: 'file' }),
         List.Dropdown.Item({ title: t('filter.directory'), value: 'directory' }),
         List.Dropdown.Item({ title: t('filter.background'), value: 'background' }),
@@ -233,7 +276,14 @@ export function ContextMenuCommand() {
       ]
     }),
     filterBar: {
-      summaryText: buildSummaryText({ entries, scanError, isLoading, truncatedLocations }),
+      summaryText: buildSummaryText({
+        entries,
+        scanError,
+        isLoading,
+        truncatedLocations,
+        isAdmin,
+        privilegedServiceReady
+      }),
       actions: [
         {
           id: 'rescan-reg',
@@ -247,7 +297,7 @@ export function ContextMenuCommand() {
     },
     children: [
       scanError ? scanErrorSection(scanError, entries.length > 0, () => refreshEntries(true)) : null,
-      showWin11Row ? win11Section(win11Classic, handleSwitchWin11) : null,
+      showWin11Row ? win11Section(win11Classic, handleSwitchWin11, handleRestartExplorer) : null,
       List.Section({
         title: t('section.entries', { count: filtered.length }),
         subtitle: t('section.entriesSubtitle'),

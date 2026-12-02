@@ -19,6 +19,7 @@ import {
   detectClipboardCandidatePath,
   extractDroppedUnlockPath,
   filterLockingProcesses,
+  finishWindowsUnlockSession,
   inspectTargetLocks,
   loadRemovableDrives,
   looksLikeFilePath,
@@ -130,6 +131,7 @@ export default function FileUnlockCommand(props?: {
       alive.current = false
       ++inspectSeq.current
       ++targetEpoch.current
+      void finishWindowsUnlockSession('close', props?.hostOverride).catch((e) => console.warn('Windows 文件解锁关闭未确认', e))
     }
   }, [props?.initialPath, props?.featureCode, props?.hostOverride])
 
@@ -452,20 +454,46 @@ export default function FileUnlockCommand(props?: {
         actions: [
           {
             id: 'pick-file',
+            label: t('actionPickFileInspect'),
             title: t('actionPickFileInspect'),
-            style: 'secondary',
+            icon: Icon.Document,
+            style: 'primary',
             onAction: () => {
               void handlePickTarget(false)
             }
           },
-          {
-            id: 'pick-folder',
-            title: t('actionPickFolderInspect'),
-            style: 'secondary',
-            onAction: () => {
-              void handlePickTarget(true)
-            }
-          }
+          targetPath
+            ? {
+                id: 'rescan',
+                label: t('btnRefresh'),
+                title: t('actionRescanLocks'),
+                icon: Icon.ArrowClockwise,
+                style: 'secondary',
+                onAction: () => {
+                  void runInspection(targetPath)
+                }
+              }
+            : isUsbEntry
+              ? {
+                  id: 'refresh-drives',
+                  label: t('btnRefresh'),
+                  title: t('actionRefreshDrives'),
+                  icon: Icon.ArrowClockwise,
+                  style: 'secondary',
+                  onAction: () => {
+                    void refreshRemovableDrives()
+                  }
+                }
+              : {
+                  id: 'pick-folder',
+                  label: t('actionPickFolderInspect'),
+                  title: t('actionPickFolderInspect'),
+                  icon: Icon.Folder,
+                  style: 'secondary',
+                  onAction: () => {
+                    void handlePickTarget(true)
+                  }
+                }
         ]
       }}
     >
@@ -629,6 +657,7 @@ export default function FileUnlockCommand(props?: {
                     title={t('actionKillAndDelete')}
                     icon={Icon.Trash}
                     style={Action.Style.Destructive}
+                    shortcut={{ modifiers: ['ctrl'], key: 'return' }}
                     onAction={() => {
                       void handleUnlockSingle(proc, true)
                     }}

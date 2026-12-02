@@ -2,7 +2,8 @@
   "id": "disk-analyzer",
   "name": "磁盘空间分析",
   "description": "快速分析各磁盘分区空间占用，按文件夹大小与大文件排行直观找出占满硬盘的文件",
-  "version": "2.0.15",
+  "version": "2.0.16",
+  "minAppVersion": "1.1.8.0",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -16,7 +17,8 @@
   ],
   "permissions": [
     "fs",
-    "system"
+    "system",
+    "shell"
   ],
   "requireAdmin": false,
   "nativeComponents": [],
@@ -45,7 +47,14 @@
         "space",
         "analyzer",
         "large files",
-        "folders"
+        "folders",
+        "disk analyzer",
+        "disk space",
+        "big files",
+        "disk usage",
+        "drive full",
+        "space analyzer",
+        "cleanup"
       ],
       "screenshots": [
         {
@@ -58,5 +67,17 @@
     {
       "path": "screenshots/01.png"
     }
+  ],
+  "keywords": [
+    "磁盘分析",
+    "空间分析",
+    "找大文件",
+    "大文件清理",
+    "c盘满了",
+    "硬盘满了",
+    "磁盘空间",
+    "占空间",
+    "空间扫描",
+    "大文件"
   ]
 }

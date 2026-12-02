@@ -111,9 +111,8 @@ Examples:
 
 | Plugin | Platform | Highlight |
 | --- | --- | --- |
-| [`process-monitor`](../../extensions/process-monitor/src/index.ts) | Cross-platform | Full-width list + single-line status bar |
+| [`process-monitor`](../../extensions/process-monitor/src/index.ts) | Cross-platform | Full-width list + dropdown filter + single-line status bar + kill action |
 | [`clipboard-manager`](../../extensions/clipboard-manager/src/index.tsx) | Cross-platform | Right-hand preview of actual clipboard content |
-| [`kill-process`](../../extensions/kill-process/src/index.tsx) | Windows only | Dropdown filter + status bar + kill action |
 
 ### Layout 2: Left Navigation + Right Checkable Detail List
 

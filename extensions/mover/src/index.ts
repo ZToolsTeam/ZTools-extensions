@@ -2,7 +2,7 @@
  * C 盘搬家（布局二：左侧目录分类 + 右侧可勾选目录明细）
  *
  * - 搜索框右侧下拉框选择目标分区（<盘符>\ZToolsMoved）
- * - 目录默认不勾选；迁移只作用于已勾选的目录，执行前确认，并在系统窗口里授权目标分区
+ * - 目录默认不勾选；迁移只作用于已勾选的目录，执行前确认，并在系统窗口里依次授权源目录与目标分区
  * - 左侧分类只用来筛选，不触发迁移
  */
 
@@ -22,6 +22,7 @@ import {
 import { isRealElectronHost } from "./native-ipc.js";
 import { t } from "./i18n.js";
 import {
+  authorizeMoveSources,
   authorizeMoveTarget,
   createEmptyMoverSnapshot,
   destinationPathFor,
@@ -139,6 +140,15 @@ export function MoverCommand() {
         primaryAction: { title: t("confirmMovePrimary"), style: "destructive" }
       });
       if (!confirmed) return;
+      const sourceGrant = await authorizeMoveSources(folders);
+      if (!sourceGrant.ok) {
+        if (sourceGrant.canceled) {
+          setStatusBanner(t("statusCanceled"));
+        } else {
+          await showToast({ style: Toast.Style.Failure, title: t("noSourceAuthTitle"), message: sourceGrant.error });
+        }
+        return;
+      }
       const grant = await authorizeMoveTarget(targetRoot);
       if (!grant.ok) {
         if (grant.canceled) {

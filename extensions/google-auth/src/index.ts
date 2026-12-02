@@ -124,11 +124,6 @@ export function CreateAccountForm({ onCreated }: { onCreated: (account: AuthAcco
           title: t("saveAccountAction"),
           icon: Icon.Check,
           onSubmit: handleSubmit
-        }),
-        Action({
-          title: t("backToListAction"),
-          icon: Icon.ArrowLeft,
-          onAction: () => pop()
         })
       ])
     },
@@ -139,6 +134,7 @@ export function CreateAccountForm({ onCreated }: { onCreated: (account: AuthAcco
         placeholder: t("fieldNamePlaceholder"),
         value: name,
         error,
+        autoFocus: true,
         onChange: (val) => {
           setName(val);
           if (error) setError(undefined);
@@ -601,12 +597,14 @@ export default function GoogleAuthCommand() {
     Action({
       title: t("addAccountAction"),
       icon: Icon.Plus,
+      shortcut: { modifiers: ["ctrl"], key: "n" },
       onAction: handleOpenAddForm
     });
   const importAction = () =>
     Action({
       title: t("importClipboardAction"),
       icon: Icon.CopyClipboard,
+      shortcut: { modifiers: ["ctrl", "shift"], key: "v" },
       onAction: handleImportFromClipboard
     });
 
@@ -734,6 +732,30 @@ export default function GoogleAuthCommand() {
       searchBarPlaceholder: t("searchPlaceholder"),
       searchText: searchQuery,
       onSearchTextChange: (val) => setSearchQuery(val),
+      filterBar: {
+        actions: [
+          {
+            id: "add-account",
+            label: t("addAccountBtn"),
+            title: t("addAccountAction"),
+            icon: Icon.Plus,
+            style: "primary",
+            onAction: () => {
+              void handleOpenAddForm();
+            }
+          },
+          {
+            id: "import-clipboard",
+            label: t("importClipboardBtn"),
+            title: t("importClipboardAction"),
+            icon: Icon.CopyClipboard,
+            style: "secondary",
+            onAction: () => {
+              void handleImportFromClipboard();
+            }
+          }
+        ]
+      },
       actions: ActionPanel({ title: t("globalActionsTitle") }, [
         addAction(),
         importAction(),
@@ -793,18 +815,16 @@ export default function GoogleAuthCommand() {
                         })
                       ]),
                   Action({
-                    title: t("addNewAccountAction"),
-                    icon: Icon.Plus,
-                    onAction: handleOpenAddForm
-                  }),
-                  Action({
                     title: t("copySecretAction"),
                     icon: Icon.Key,
+                    shortcut: { modifiers: ["ctrl", "shift"], key: "c" },
                     onAction: () => handleCopySecret(account)
                   }),
                   Action({
                     title: t("deleteAccountAction"),
                     icon: Icon.Trash,
+                    style: Action.Style.Destructive,
+                    shortcut: { modifiers: ["ctrl"], key: "backspace" },
                     onAction: () => handleDeleteAccount(account.id, account.name)
                   })
                 ])

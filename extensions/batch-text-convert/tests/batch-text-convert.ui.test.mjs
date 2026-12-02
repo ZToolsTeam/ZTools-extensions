@@ -12,7 +12,7 @@ const sectionTitle = (view) => view.tree().children.find((c) => c.type === 'List
 const ids = (view) => view.items().map((i) => i.props.id)
 const encodedOf = (view, id) => view.item(id).props.title
 
-test('[issue-1] 打开时搜索框为空，只显示引导项，不拿看不见的示例冒充结果', async () => {
+test('打开时搜索框为空，只显示引导项，不拿看不见的示例冒充结果', async () => {
   const view = await mount(BatchTextConvertCommand)
   assert.equal(view.tree().props.searchText, '')
   assert.deepEqual(ids(view), ['empty-guide'])
@@ -27,7 +27,7 @@ test('[issue-1] 打开时搜索框为空，只显示引导项，不拿看不见�
   assert.deepEqual(ids(view), ['empty-guide'])
 })
 
-test('[issue-1] 输入后显示 4 种结果，清空后回到同一个引导项（不出现“未找到”）', async () => {
+test('输入后显示 4 种结果，清空后回到同一个引导项（不出现“未找到”）', async () => {
   const view = await mount(BatchTextConvertCommand)
   await view.search('你好')
   assert.deepEqual(ids(view), ['unicode-escape', 'utf8-hex', 'base64', 'url-encode'])
@@ -39,7 +39,7 @@ test('[issue-1] 输入后显示 4 种结果，清空后回到同一个引导项�
   assert.equal(view.tree().props.searchText, '')
 })
 
-test('[issue-2] 清单描述与关键字只写真实能力，能按 base64 / hex / url 搜到，不再出现 GBK、ASCII、互转、批量', () => {
+test('清单描述与关键字只写真实能力，能按 base64 / hex / url 搜到，不再出现 GBK、ASCII、互转、批量', () => {
   const manifest = JSON.parse(fs.readFileSync(new URL('../plugin.json', import.meta.url), 'utf8'))
   const pkg = JSON.parse(fs.readFileSync(new URL('../package.json', import.meta.url), 'utf8'))
   for (const desc of [manifest.description, pkg.description]) {
@@ -52,7 +52,7 @@ test('[issue-2] 清单描述与关键字只写真实能力，能按 base64 / hex
   assert.equal(pkg.version, manifest.version)
 })
 
-test('[issue-3] 次动作不再绑定 ctrl+c / ⌘C，任何动作都没有快捷键覆盖系统复制', async () => {
+test('次动作不再绑定 ctrl+c / ⌘C，任何动作都没有快捷键覆盖系统复制', async () => {
   const view = await mount(BatchTextConvertCommand)
   await view.search('hello world')
   for (const item of view.items()) {
@@ -65,7 +65,7 @@ test('[issue-3] 次动作不再绑定 ctrl+c / ⌘C，任何动作都没有快�
   assert.equal(host.lastToast().style, Toast.Style.Success)
 })
 
-test('[issue-7] 复制成功后才提示“已复制”，内容与列表显示一致', async () => {
+test('复制成功后才提示“已复制”，内容与列表显示一致', async () => {
   const view = await mount(BatchTextConvertCommand)
   await view.search('a b')
   await view.run(view.item('url-encode'), '复制编码结果')
@@ -75,7 +75,7 @@ test('[issue-7] 复制成功后才提示“已复制”，内容与列表显示�
   assert.match(host.lastToast().title, /已复制 URL 编码/)
 })
 
-test('[issue-7][故障] 宿主拒绝写入（超过 8 MiB）时提示复制失败，不提示成功、不抛未处理异常', async () => {
+test('[故障] 宿主拒绝写入（超过 8 MiB）时提示复制失败，不提示成功、不抛未处理异常', async () => {
   const view = await mount(BatchTextConvertCommand)
   // 300 万个 a 的 Hex 结果约 9M 字符，超过宿主 8 MiB 上限
   await view.search('a'.repeat(3_000_000))
@@ -88,7 +88,7 @@ test('[issue-7][故障] 宿主拒绝写入（超过 8 MiB）时提示复制失�
   assert.match(host.lastToast().message, /8 MiB/)
 })
 
-test('[issue-7][故障] 宿主 IPC 抛出非标准错误时，次动作同样提示失败', async () => {
+test('[故障] 宿主 IPC 抛出非标准错误时，次动作同样提示失败', async () => {
   const view = await mount(BatchTextConvertCommand)
   await view.search('x')
   const bridge = getDeclarativeBridge()
@@ -106,7 +106,7 @@ test('[issue-7][故障] 宿主 IPC 抛出非标准错误时，次动作同样提
   assert.ok(!host.toasts.some((t) => t.style === Toast.Style.Success))
 })
 
-test('[issue-v1] 读取剪贴板多行文本，保留 \\n 与 \\r\\n 后再编码，并提示含换行', async () => {
+test('读取剪贴板多行文本，保留 \\n 与 \\r\\n 后再编码，并提示含换行', async () => {
   const view = await mount(BatchTextConvertCommand)
   const source = 'line1\nline2\r\nline3'
   host.clipboard.text = source
@@ -130,7 +130,7 @@ test('[issue-v1] 读取剪贴板多行文本，保留 \\n 与 \\r\\n 后再编�
   assert.equal(encodedOf(view, 'url-encode'), 'line1line2line3x')
 })
 
-test('[issue-v1] 从任意结果行的动作面板也能读取剪贴板，替换当前输入', async () => {
+test('从任意结果行的动作面板也能读取剪贴板，替换当前输入', async () => {
   const view = await mount(BatchTextConvertCommand)
   await view.search('old')
   host.clipboard.text = '{\n  "a": 1\n}'
@@ -138,7 +138,7 @@ test('[issue-v1] 从任意结果行的动作面板也能读取剪贴板，替换
   assert.equal(encodedOf(view, 'url-encode'), encodeURIComponent('{\n  "a": 1\n}'))
 })
 
-test('[issue-v1][故障] 剪贴板读取失败 / 为空 / 过长时提示原因，保留原输入', async () => {
+test('[故障] 剪贴板读取失败 / 为空 / 过长时提示原因，保留原输入', async () => {
   const view = await mount(BatchTextConvertCommand)
   await view.search('keep')
   const bridge = getDeclarativeBridge()

@@ -35,7 +35,7 @@ export function JwtSignForm({ initialPayload = '{}', onCreated }: { initialPaylo
 
   return <Form navigationTitle={t('signFormNavTitle')} isLoading={saving}
     actions={<ActionPanel><Action.SubmitForm title={t('signFormSubmitAction')} onSubmit={submit} /></ActionPanel>}>
-    <Form.TextArea id="payload" title="Payload JSON" value={payload} onChange={setPayload} info={t('fieldPayloadInfo')} />
+    <Form.TextArea id="payload" title="Payload JSON" value={payload} onChange={setPayload} info={t('fieldPayloadInfo')} autoFocus={true} />
     <Form.TextArea id="header" title="Header JSON" value={header} onChange={setHeader} info={t('fieldHeaderInfo')} />
     <Form.PasswordField id="secret" title={t('fieldSecretTitle')} value={secret} onChange={setSecret} info={t('fieldSecretInfo')} />
   </Form>

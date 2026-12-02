@@ -13,7 +13,7 @@ const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'plugin.j
 const host = createHost()
 test.beforeEach(() => {
   host.reset()
-  host.ipc.window_manage_list_actions = async () => WINDOW_ACTIONS.filter(action => action.id !== 'restore').map(action => ({ name: action.id }))
+  host.ipc.window_manage_list_actions = async () => WINDOW_ACTIONS.map(action => ({ name: action.id }))
 })
 
 test('窗口列表：宿主拒绝执行时显示失败原因，绝不静默报成功', async () => {

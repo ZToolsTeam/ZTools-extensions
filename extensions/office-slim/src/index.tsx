@@ -95,7 +95,10 @@ export function OfficeSlim({ featureCode = 'office-slim-workbench' }: { featureC
   const visible = summary && summary.name.toLowerCase().includes(search.trim().toLowerCase())
   return <List {...fileInputProps} isLoading={loading} isShowingDetail={false} searchText={search} onSearchTextChange={setSearch} searchBarPlaceholder={t('searchPlaceholder')}
     actions={<ActionPanel><Action title={t('actionPickDocEllipsis')} icon={Icon.Folder} onAction={pick} /></ActionPanel>}
-    filterBar={{ summaryText: error || (result ? t('summarySaved', { name: result.name, size: formatOfficeBytes(result.size), originalSize: formatOfficeBytes(result.originalSize) }) : t('summaryDefault')), actions: [{ id: 'pick', title: t('btnPickDoc'), onAction: pick }] }}
+    filterBar={{ summaryText: error || (result ? t('summarySaved', { name: result.name, size: formatOfficeBytes(result.size), originalSize: formatOfficeBytes(result.originalSize) }) : t('summaryDefault')), actions: summary ? [
+      { id: 'pick', title: t('btnPickDoc'), style: 'secondary', onAction: pick },
+      { id: 'process', title: mode === 'extract' ? t('btnExtractZip') : t('btnProcessSave'), style: 'primary', disabled: loading, onAction: process }
+    ] : [{ id: 'pick', title: t('btnPickDoc'), style: 'secondary', onAction: pick }] }}
     workbenchPanel={{ title: mode === 'extract' ? t('panelTitleExtract') : t('panelTitleSlim'), subtitle: t('panelSubtitle'), fields: [
       { id: 'method', label: t('fieldMethodLabel'), type: 'info', value: mode === 'extract' ? t('fieldMethodExtract') : t('fieldMethodSlim') },
       ...(mode === 'slim' ? [{ id: 'clean', label: t('fieldCleanLabel'), type: 'toggle' as const, value: clean, onChange: (value: unknown) => { if (!operation.current) setClean(value === true) } }] : []),

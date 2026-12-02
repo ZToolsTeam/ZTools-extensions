@@ -509,6 +509,63 @@ export default function ProcessMonitorCommand({ initialView = 'memory' }: { init
           const procServices = services[proc.pid] || []
           const svcHint = procServices.length > 0 ? t('svcHint', { count: procServices.length }) : ''
 
+          const viewProfileAction = Action({
+            title: t('actionViewProfile'),
+            icon: Icon.MagnifyingGlass,
+            shortcut: { modifiers: ['ctrl'], key: 'i' },
+            onAction: () => handleShowProfile(proc)
+          })
+          const locateDirAction = Action({
+            title: t('actionLocateDir'),
+            icon: Icon.Folder,
+            shortcut: { modifiers: ['ctrl'], key: 'o' },
+            onAction: () => handleOpenLocation(proc)
+          })
+          const copyActions = [
+            Action({
+              title: t('actionCopyPid'),
+              icon: Icon.Key,
+              shortcut: { modifiers: ['ctrl'], key: 'c' },
+              onAction: () => copyWithToast(String(proc.pid), t('copiedPidTitle'), String(proc.pid))
+            }),
+            Action({
+              title: t('actionCopyExecPath'),
+              icon: Icon.Document,
+              shortcut: { modifiers: ['ctrl', 'shift'], key: 'c' },
+              onAction: () => {
+                const targetPath = details[proc.pid]?.path || proc.path
+                if (targetPath) {
+                  return copyWithToast(targetPath, t('copiedExecPathTitle'), targetPath)
+                }
+                showToast({
+                  style: Toast.Style.Failure,
+                  title: t('pathUnavailableTitle'),
+                  message: t('pathUnavailableMsg')
+                })
+              }
+            }),
+            Action({
+              title: t('actionCopyCmdLine'),
+              icon: Icon.Terminal,
+              onAction: () => {
+                // 只复制系统真实给出的命令行；没有时如实提示，不拿路径或进程名冒充
+                const cmdLine = details[proc.pid]?.commandLine || proc.commandLine
+                if (cmdLine) return copyWithToast(cmdLine, t('copiedCmdLineTitle'), cmdLine)
+                showToast({
+                  style: Toast.Style.Failure,
+                  title: t('noCmdLineTitle'),
+                  message: t('noCmdLineMsg', { name: proc.name, pid: proc.pid })
+                })
+              }
+            }),
+            Action({
+              title: t('refreshListBtn'),
+              icon: Icon.ArrowClockwise,
+              shortcut: { modifiers: ['ctrl'], key: 'r' },
+              onAction: handleRefresh
+            })
+          ]
+
           return List.Item({
             id: String(proc.pid),
             title: proc.name,
@@ -532,81 +589,31 @@ export default function ProcessMonitorCommand({ initialView = 'memory' }: { init
             ],
             actions: ActionPanel({
               title: `${proc.name} (PID: ${proc.pid})`,
-              children: [
-                Action({
-                  title: t('actionEndProcess'),
-                  icon: Icon.XMarkCircle,
-                  style: 'destructive',
-                  onAction: () => handleTerminate(proc, 'force')
-                }),
-                Action({
-                  title: t('actionForceEndTree'),
-                  icon: Icon.Trash,
-                  style: 'destructive',
-                  shortcut: { modifiers: ['ctrl'], key: 'return' },
-                  onAction: () => handleTerminate(proc, 'tree')
-                }),
-                Action({
-                  title: t('actionLocateDir'),
-                  icon: Icon.Folder,
-                  shortcut: { modifiers: ['ctrl'], key: 'o' },
-                  onAction: () => handleOpenLocation(proc)
-                }),
-                Action({
-                  title: t('actionCopyPid'),
-                  icon: Icon.Key,
-                  shortcut: { modifiers: ['ctrl'], key: 'c' },
-                  onAction: () => copyWithToast(String(proc.pid), t('copiedPidTitle'), String(proc.pid))
-                }),
-                Action({
-                  title: t('actionGracefulClose'),
-                  icon: Icon.Stop,
-                  onAction: () => handleTerminate(proc, 'graceful')
-                }),
-                Action({
-                  title: t('actionViewProfile'),
-                  icon: Icon.MagnifyingGlass,
-                  shortcut: { modifiers: ['ctrl'], key: 'i' },
-                  onAction: () => handleShowProfile(proc)
-                }),
-                Action({
-                  title: t('actionCopyExecPath'),
-                  icon: Icon.Document,
-                  shortcut: { modifiers: ['ctrl', 'shift'], key: 'c' },
-                  onAction: () => {
-                    const targetPath = details[proc.pid]?.path || proc.path
-                    if (targetPath) {
-                      return copyWithToast(targetPath, t('copiedExecPathTitle'), targetPath)
-                    } else {
-                      showToast({
-                        style: Toast.Style.Failure,
-                        title: t('pathUnavailableTitle'),
-                        message: t('pathUnavailableMsg')
-                      })
-                    }
-                  }
-                }),
-                Action({
-                  title: t('actionCopyCmdLine'),
-                  icon: Icon.Terminal,
-                  onAction: () => {
-                    // 只复制系统真实给出的命令行；没有时如实提示，不拿路径或进程名冒充
-                    const cmdLine = details[proc.pid]?.commandLine || proc.commandLine
-                    if (cmdLine) return copyWithToast(cmdLine, t('copiedCmdLineTitle'), cmdLine)
-                    showToast({
-                      style: Toast.Style.Failure,
-                      title: t('noCmdLineTitle'),
-                      message: t('noCmdLineMsg', { name: proc.name, pid: proc.pid })
-                    })
-                  }
-                }),
-                Action({
-                  title: t('refreshListBtn'),
-                  icon: Icon.ArrowClockwise,
-                  shortcut: { modifiers: ['ctrl'], key: 'r' },
-                  onAction: handleRefresh
-                })
-              ]
+              children: isCrit
+                ? [viewProfileAction, locateDirAction, ...copyActions]
+                : [
+                    Action({
+                      title: t('actionGracefulClose'),
+                      icon: Icon.Stop,
+                      onAction: () => handleTerminate(proc, 'graceful')
+                    }),
+                    Action({
+                      title: t('actionEndProcess'),
+                      icon: Icon.XMarkCircle,
+                      style: 'destructive',
+                      onAction: () => handleTerminate(proc, 'force')
+                    }),
+                    Action({
+                      title: t('actionForceEndTree'),
+                      icon: Icon.Trash,
+                      style: 'destructive',
+                      shortcut: { modifiers: ['ctrl'], key: 'return' },
+                      onAction: () => handleTerminate(proc, 'tree')
+                    }),
+                    locateDirAction,
+                    viewProfileAction,
+                    ...copyActions
+                  ]
             })
           })
         })

@@ -10,26 +10,20 @@ const QR_HOST_MESSAGES: Record<string, {
   methodFailed: (method: string) => string;
   saveDialogTitle: string;
   saveDialogFilters: string;
-  imagePathEmpty: string;
-  decodeFailed: string;
 }> = {
   "zh-CN": {
     methodUnsupported: (method) => `当前环境不支持 ${method}`,
     unrecognizedResult: "宿主返回了无法识别的结果",
     methodFailed: (method) => `${method} 调用失败`,
     saveDialogTitle: "保存二维码图片",
-    saveDialogFilters: "PNG 图片|png",
-    imagePathEmpty: "二维码图片路径不能为空",
-    decodeFailed: "未能从图片中识别出二维码"
+    saveDialogFilters: "PNG 图片|png"
   },
   "en-US": {
     methodUnsupported: (method) => `${method} is not supported in the current environment`,
     unrecognizedResult: "Host returned an unrecognized result",
     methodFailed: (method) => `${method} call failed`,
     saveDialogTitle: "Save QR Code Image",
-    saveDialogFilters: "PNG Image|png",
-    imagePathEmpty: "QR code image path cannot be empty",
-    decodeFailed: "No QR code detected in the image"
+    saveDialogFilters: "PNG Image|png"
   }
 };
 
@@ -82,31 +76,4 @@ export async function savePngFile(pngBase64: string, defaultName: string): Promi
   if (!picked || picked.canceled || !picked.filePath) return null;
   await callHost("filesystem_write_file", { path: picked.filePath, content: pngBase64, encoding: "base64" });
   return picked.filePath;
-}
-
-/** 调用宿主识别图片文件中的二维码内容 */
-export async function decodeQrImageFile(filePath: string): Promise<string> {
-  const s = qrHostStrings();
-  const normalizedPath = (filePath ?? "").trim();
-  if (!normalizedPath) throw new Error(s.imagePathEmpty);
-  const raw = await callHost<unknown>("qr_scan", { path: normalizedPath, imagePath: normalizedPath });
-  if (typeof raw === "string" && raw.trim()) return raw.trim();
-  if (isRecord(raw)) {
-    const candidate =
-      typeof raw.text === "string"
-        ? raw.text
-        : typeof raw.content === "string"
-        ? raw.content
-        : typeof raw.data === "string"
-        ? raw.data
-        : Array.isArray(raw.results) && raw.results.length > 0
-        ? typeof raw.results[0] === "string"
-          ? raw.results[0]
-          : isRecord(raw.results[0]) && typeof raw.results[0].text === "string"
-          ? raw.results[0].text
-          : ""
-        : "";
-    if (candidate.trim()) return candidate.trim();
-  }
-  throw new Error(s.decodeFailed);
 }

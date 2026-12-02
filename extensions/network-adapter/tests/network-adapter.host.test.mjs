@@ -13,34 +13,41 @@ import {
 setRuntimeLocale('zh-CN')
 
 /**
- * 按客户端内置网卡服务的真实行为模拟 dllplugin_call：
- * - 函数名不区分大小写：getAdapters / listAdapters / getNetworkInterfaces 读列表，flushDns 刷新缓存，setDns / applyPreset 改 DNS；
- * - 其他任何函数名都会落到读取网卡列表并返回成功，所以插件用错函数名时只能靠记录的调用发现；
- * - 返回值与客户端一致：结果对象再在 data 里复制一份。
+ * 按客户端专用 network_adapter IPC 的真实行为模拟：
+ * - action 严格白名单：listAdapters / setDns / flushDns；
+ * - 严禁再触发 dllplugin_call 或 shell_exec。
  */
 function createHostLikeNetworkService(options = {}) {
   const {
     adapters = [],
     listError = null,
-    setDnsResult = () => ({ ok: true, success: true, output: '' }),
-    flushResult = () => ({ ok: true, success: true, output: 'Windows IP 配置\n已成功刷新 DNS 解析缓存。' })
+    setDnsResult = (params) => ({
+      success: true,
+      adapterName: params.adapterName,
+      isDhcp: !params.primaryDns,
+      dnsServers: params.primaryDns ? (params.secondaryDns ? [params.primaryDns, params.secondaryDns] : [params.primaryDns]) : []
+    }),
+    flushResult = () => ({ success: true, flushed: true })
   } = options
   const calls = []
   const shellCalls = []
-  const wrap = (record) => ({ ...record, data: { ...record } })
   const host = {
-    dllplugin_call: async ({ plugin, func, params }) => {
-      calls.push({ plugin, func, params })
-      const fn = String(func).toLowerCase()
-      if (fn === 'flushdns') return wrap(flushResult())
-      if (fn === 'setdns' || fn === 'applypreset') {
-        if (!String(params.adapterName ?? params.name ?? '')) return wrap({ ok: false, success: false, error: '未指定网卡名称' })
-        return wrap(setDnsResult(params))
+    network_adapter: async (params) => {
+      calls.push(params)
+      if (params.action === 'flushDns') return flushResult()
+      if (params.action === 'setDns') {
+        if (!String(params.adapterName ?? '')) return { success: false, error: '未指定网卡名称' }
+        return setDnsResult(params)
       }
-      if (listError) return wrap({ ok: false, success: false, errorCode: 'ADAPTER_LIST_FAILED', error: listError })
-      return wrap({ ok: true, success: true, adapters })
+      if (params.action === 'listAdapters') {
+        if (listError) return { success: false, errorCode: 'ADAPTER_LIST_FAILED', error: listError }
+        return { success: true, adapters }
+      }
+      throw new Error(`未预期的 network_adapter action: ${params.action}`)
     },
-    // 客户端不允许插件执行任意命令（shell_exec 恒定拒绝）；插件不应再尝试
+    dllplugin_call: async () => {
+      throw new Error('network-adapter 严禁再调用 dllplugin_call')
+    },
     shell_exec: async (params) => {
       shellCalls.push(params)
       throw new Error('Electron 不允许 renderer 执行任意 shell 命令')
@@ -84,18 +91,15 @@ test('network-adapter: 真实网卡列表聚合、DNS 预设切换与无管理�
   assert.equal(snap.primaryIpv4, '192.168.50.10')
   assert.equal(snap.primaryGateway, '192.168.50.1')
   assert.equal(snap.primaryDns, '192.168.50.1')
-  assert.equal(svc.calls[0].plugin, 'NetworkAdapterPlugin')
-  assert.equal(svc.calls[0].func, 'getAdapters')
+  assert.deepEqual(svc.calls[0], { action: 'listAdapters' })
 
-  // 正常切换 DNS：必须调用客户端实际支持的 setDns，且只传首选 DNS
+  // 正常切换 DNS：调用专用 network_adapter.setDns
   svc.calls.length = 0
   const okDns = await applyDnsPreset('Ethernet 2', '223.5.5.5', undefined, svc.host)
   assert.equal(okDns.ok, true)
   assert.deepEqual(okDns.dnsServers, ['223.5.5.5'])
   assert.equal(svc.calls.length, 1)
-  assert.equal(svc.calls[0].func, 'setDns')
-  assert.equal(svc.calls[0].params.adapterName, 'Ethernet 2')
-  assert.equal(svc.calls[0].params.primaryDns, '223.5.5.5')
+  assert.deepEqual(svc.calls[0], { action: 'setDns', adapterName: 'Ethernet 2', primaryDns: '223.5.5.5' })
 
   // 异常场景 1：非法 DNS IPv4 格式拦截
   const badIp = await applyDnsPreset('Ethernet 2', '999.999.1.1', '', svc.host)
@@ -114,7 +118,7 @@ test('network-adapter: 真实网卡列表聚合、DNS 预设切换与无管理�
 
   // 异常场景 4：flushSystemDnsCache 当宿主失败时返回 ok: false，且不再尝试执行命令
   const failSvc = createHostLikeNetworkService({
-    flushResult: () => ({ ok: false, success: false, output: '无法刷新 DNS 解析缓存: 执行期间，函数出了问题。' })
+    flushResult: () => ({ success: false, error: '无法刷新 DNS 解析缓存: 执行期间，函数出了问题。' })
   })
   const failFlush = await flushSystemDnsCache(failSvc.host)
   assert.equal(failFlush.ok, false)
@@ -123,7 +127,7 @@ test('network-adapter: 真实网卡列表聚合、DNS 预设切换与无管理�
 
   const okFlush = await flushSystemDnsCache(svc.host)
   assert.equal(okFlush.ok, true)
-  assert.equal(svc.calls.at(-1).func, 'flushDns')
+  assert.deepEqual(svc.calls.at(-1), { action: 'flushDns' })
 })
 
 test('network-adapter: 客户端读取网卡失败时如实返回错误，不用 127.0.0.1 或示例网卡冒充', async () => {
@@ -162,7 +166,7 @@ test('network-adapter: 没有客户端时读取、改 DNS、刷新缓存都返�
 
 test('network-adapter: 客户端返回无法识别的数据结构时报错，不当成空列表', async () => {
   const host = {
-    dllplugin_call: async () => ({ ok: true, success: true, items: 'oops', data: { ok: true, success: true, items: 'oops' } })
+    network_adapter: async () => ({ success: true, items: 'oops' })
   }
   const snap = await fetchNetworkAdapters(host)
   assert.equal(snap.ok, false)
@@ -234,18 +238,27 @@ test('network-adapter: 主网卡优先选已连接且有网关的物理网卡，
   assert.equal(pickPrimaryAdapter([adapters[0], adapters[1]]).id, 'b')
 })
 
-test('network-adapter: 备选 DNS 直接拒绝且不调用客户端，恢复自动获取时传空首选 DNS', async () => {
+test('network-adapter: 支持同时设置主备 DNS 并校验非法/重复备选 DNS，恢复自动获取时传空首选 DNS', async () => {
   const svc = createHostLikeNetworkService()
   const both = await applyDnsPreset('Ethernet 2', '223.5.5.5', '119.29.29.29', svc.host)
-  assert.equal(both.ok, false)
-  assert.match(both.message, /不支持同时设置备选 DNS/)
-  assert.equal(svc.calls.length, 0)
+  assert.equal(both.ok, true)
+  assert.deepEqual(both.dnsServers, ['223.5.5.5', '119.29.29.29'])
+  assert.deepEqual(svc.calls[0], { action: 'setDns', adapterName: 'Ethernet 2', primaryDns: '223.5.5.5', secondaryDns: '119.29.29.29' })
+
+  const badSecondary = await applyDnsPreset('Ethernet 2', '223.5.5.5', 'not-an-ip', svc.host)
+  assert.equal(badSecondary.ok, false)
+  assert.match(badSecondary.message, /备选 DNS 地址格式不合法/)
+  assert.equal(svc.calls.length, 1)
+
+  const dupSecondary = await applyDnsPreset('Ethernet 2', '223.5.5.5', '223.5.5.5', svc.host)
+  assert.equal(dupSecondary.ok, false)
+  assert.match(dupSecondary.message, /不能与首选 DNS 相同/)
+  assert.equal(svc.calls.length, 1)
 
   const dhcp = await applyDnsPreset('Ethernet 2', 'DHCP', undefined, svc.host)
   assert.equal(dhcp.ok, true)
   assert.deepEqual(dhcp.dnsServers, [])
-  assert.equal(svc.calls[0].func, 'setDns')
-  assert.equal(svc.calls[0].params.primaryDns, '', '客户端以空首选 DNS 表示恢复 DHCP')
+  assert.deepEqual(svc.calls[1], { action: 'setDns', adapterName: 'Ethernet 2', primaryDns: '' })
   assert.match(dhcp.message, /恢复为自动获取/)
 })
 

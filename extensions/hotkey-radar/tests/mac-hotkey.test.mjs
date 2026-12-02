@@ -50,11 +50,23 @@ test('Mac 结果把宿主的 Alt 显示和复制为 Option，按 Option 搜索�
  await v.search('option');assert.ok(v.item('probe-Alt+Command+Escape'))
  await v.dropdown('probe:unavailable');assert.ok(v.item('probe-Alt+Command+Escape'))
 })
-test('Windows 宿主未给出占用程序时不拿常见软件冒充占用来源',async()=>{
+test('Windows 端统一走 hotkey_probe，不调用 dllplugin_call，也不拿常见软件冒充占用来源',async()=>{
  const {probeGlobalHotkeys}=await import('../dist/hotkey-service.js')
- const hostOverride={dllplugin_call:async()=>({ok:true,results:[{keyCombo:'Ctrl+Alt+A',probeStatus:'occupied'}]})}
- const [item]=await probeGlobalHotkeys([{id:'shot',keyCombo:'Ctrl+Alt+A',commonVictim:'截图',typicalCulprit:'微信 / QQ / 钉钉全局截图',modifyGuide:'检查设置'}],undefined,hostOverride)
- assert.equal(item.isOccupied,true);assert.equal(item.suspectApp,'系统未提供占用程序');assert.doesNotMatch(item.subtitle,/占用来源: 微信/)
+ const calls=[]
+ const hostOverride={
+  hotkey_probe:async(p)=>{calls.push(p.combos);return {success:true,checkedAt:new Date().toISOString(),results:[{combo:'Control+Alt+A',status:'occupied'},{combo:'Command+L',status:'system'},{combo:'Control+Shift+K',status:'registered'}]}},
+  dllplugin_call:async()=>{throw new Error('不应调用 dllplugin_call')}
+ }
+ const items=await probeGlobalHotkeys([
+  {id:'shot',keyCombo:'Ctrl+Alt+A',commonVictim:'截图',typicalCulprit:'微信 / QQ / 钉钉全局截图',modifyGuide:'检查设置'},
+  {id:'lock',keyCombo:'Win+L',commonVictim:'锁屏',typicalCulprit:'Windows 系统',modifyGuide:'不可覆盖'},
+  {id:'free',keyCombo:'Ctrl+Shift+K',commonVictim:'空闲测试',typicalCulprit:'无',modifyGuide:'可绑定'}
+ ],undefined,hostOverride)
+ assert.deepEqual(calls,[['Control+Alt+A','Command+L','Control+Shift+K']])
+ const shot=items.find(i=>i.id==='shot'),lock=items.find(i=>i.id==='lock'),free=items.find(i=>i.id==='free')
+ assert.equal(shot.isOccupied,true);assert.equal(shot.suspectApp,'系统未提供占用程序');assert.doesNotMatch(shot.subtitle,/占用来源: 微信/)
+ assert.equal(lock.isSystemReserved,true);assert.equal(lock.probeStatus,'reserved')
+ assert.equal(free.isOccupied,false);assert.equal(free.probeStatus,'free')
 })
 test('Mac 速查与检测统一用 ⌃⌥⇧⌘ 符号；输入符号写法也能检测；说明按实际只写 Mac',async()=>{
  const {macSymbols,macPlusForm}=await import('../dist/index.js')

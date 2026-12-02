@@ -77,7 +77,7 @@ test('默认勾选安全缓存，WPS 备份与“下载”里的文件默认不�
   assert.match(host.confirms[0].title, /把 2 个文件移入回收站/)
   assert.deepEqual(trashed.sort(), [`${TEMP}\\a.tmp`, `${TEMP}\\b.tmp`])
   assert.equal(host.dllCalls.length, 0, '清理不能走整类清理接口')
-  const done = host.toasts.find(t => /回收站/.test(t.title))
+  const done = host.toasts.filter(t => /回收站/.test(t.title)).at(-1)
   assert.equal(done.style, Toast.Style.Success)
   assert.equal(done.title, '已移入回收站 2 个文件')
 })
@@ -218,11 +218,11 @@ test('安全红线：分组行与文件行 Enter 主动作不触发全局清理�
   const view = await mount(CleanerCommand)
   await waitFor(view, loaded)
 
-  // 1. 分组行主动作应切换勾选（或查看样本），而非全局清理
+  // 1. 分组行主动作应钻取当前规则的样本文件明细，而非全局清理
   const temp = subItems(view).find(it => it.props.id === 'group-sys-temp')
   const groupActions = view.actions(temp)
   assert.ok(!groupActions[0].props.title.startsWith('清理已勾选'), '分组行 Enter 主动作不能触发全局清理')
-  assert.match(groupActions[0].props.title, /勾选此项/)
+  assert.match(groupActions[0].props.title, /查看样本文件明细/)
   const groupCleanAct = cleanAction(view, temp)
   assert.ok(groupCleanAct && groupCleanAct.props.shortcut, '清理动作应作为次动作并带快捷键')
 
@@ -242,4 +242,84 @@ test('安全红线：分组行与文件行 Enter 主动作不触发全局清理�
   assert.equal(fileActions[0].props.title, '在资源管理器定位')
   const fileCleanAct = cleanAction(view, fileRow)
   assert.ok(fileCleanAct && fileCleanAct.props.shortcut)
+})
+
+test('回归：ENOENT 缺失目录不记入扫描 error，PERMISSION_DENIED 仍报错', async () => {
+  const host = createHost()
+  installCleanerHost(host)
+  host.ipc.system_search_files = async ({ query }) => {
+    const dir = String(query).slice(4)
+    if (dir === TEMP) {
+      const files = [entry(`${TEMP}\\a.tmp`, 1024)]
+      return { files, subdirs: [], total_matches: 1, total_bytes: 1024 }
+    }
+    throw Object.assign(new Error('Directory does not exist'), { code: 'ENOENT' })
+  }
+  const okScan = await logic.fetchCleanRulesAndScan()
+  assert.equal(okScan.error, undefined, '可选目录 ENOENT 不应触发扫描不完整红错')
+  assert.equal(okScan.groups.find(g => g.id === 'group-sys-temp').fileCount, 1)
+
+  host.ipc.system_search_files = async ({ query }) => {
+    const dir = String(query).slice(4)
+    if (dir === TEMP) {
+      const files = [entry(`${TEMP}\\a.tmp`, 1024)]
+      return { files, subdirs: [], total_matches: 1, total_bytes: 1024 }
+    }
+    if (dir.includes('Chrome')) {
+      throw Object.assign(new Error('PERMISSION_DENIED: chrome cache'), { code: 'PERMISSION_DENIED' })
+    }
+    throw Object.assign(new Error('Directory does not exist'), { code: 'ENOENT' })
+  }
+  host.ipc.filesystem_get_directory_contents = async () => {
+    throw Object.assign(new Error('PERMISSION_DENIED: chrome cache'), { code: 'PERMISSION_DENIED' })
+  }
+  const permScan = await logic.fetchCleanRulesAndScan()
+  assert.match(permScan.error || '', /PERMISSION_DENIED/, '权限拒绝必须照常报错')
+})
+
+test('回归：filterExt 命中超过 20 个文件时 fileCount 与 totalSizeBytes 不被 collectTopN 截断', async () => {
+  const host = createHost()
+  installCleanerHost(host)
+  const exeFiles = Array.from({ length: 30 }, (_, i) => entry(`${DOWNLOADS}\\pkg_${i}.exe`, 1000 + i))
+  const noiseFiles = Array.from({ length: 5 }, (_, i) => entry(`${DOWNLOADS}\\note_${i}.txt`, 500))
+  const expectedTotalBytes = exeFiles.reduce((sum, f) => sum + f.size, 0)
+  host.ipc.system_search_files = async ({ query }) => {
+    const dir = String(query).slice(4)
+    if (dir === DOWNLOADS) {
+      const all = [...exeFiles, ...noiseFiles]
+      return {
+        files: all,
+        subdirs: [],
+        total_matches: all.length,
+        total_bytes: all.reduce((sum, f) => sum + f.size, 0)
+      }
+    }
+    if (dir === TEMP) {
+      return { files: [entry(`${TEMP}\\a.tmp`, 100)], subdirs: [], total_matches: 1, total_bytes: 100 }
+    }
+    throw Object.assign(new Error('Directory does not exist'), { code: 'ENOENT' })
+  }
+  const res = await logic.fetchCleanRulesAndScan()
+  assert.equal(res.error, undefined)
+  const dl = res.groups.find(g => g.id === 'group-downloads-installers')
+  assert.ok(dl)
+  assert.equal(dl.fileCount, 30, 'fileCount 应保留全部 30 个命中文件，不能被 collectTopN=20 截断')
+  assert.equal(dl.totalSizeBytes, expectedTotalBytes, 'totalSizeBytes 应统计全部 30 个命中文件总大小')
+  assert.equal(dl.sampleFiles.length, 20, 'sampleFiles 仍按 collectTopN=20 裁剪')
+})
+
+test('回归：无样本文件的规则点击定位失败时弹出明确失败 Toast，不静默失败', async () => {
+  const host = createHost()
+  installCleanerHost(host)
+  host.ipc.shell_show_item_in_folder = async () => ({ success: false, error: '路径不存在' })
+  const view = await mount(CleanerCommand)
+  await waitFor(view, loaded)
+
+  const edge = subItems(view).find(it => it.props.id === 'group-browser-edge')
+  assert.ok(edge, '应存在无样本文件的 Edge 规则项')
+  await view.run(edge, '在资源管理器定位')
+  const toast = host.lastToast()
+  assert.equal(toast.style, Toast.Style.Failure)
+  assert.equal(toast.title, '无法在资源管理器中定位')
+  assert.match(toast.message, /Microsoft\\Edge\\User Data\\Default\\Cache/)
 })

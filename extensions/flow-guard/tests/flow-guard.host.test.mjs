@@ -8,6 +8,7 @@ const {
   default: FlowGuardCommand,
   getNotInClientMessage,
   fetchFlowGuardSnapshot,
+  resolveProcessName,
   terminateNetworkProcess,
   openNetworkProcessLocation
 } = await import('../dist/index.js')
@@ -147,4 +148,113 @@ test('flow-guard: 定位程序失败或不在客户端里时返回 false', async
     shell_open_path: async () => ({ success: false, error: { message: '未授权' } })
   }
   assert.equal(await openNetworkProcessLocation('C:\\Tools\\curl.exe', failing), false)
+})
+
+test('flow-guard: 大量 PID 0 (TIME_WAIT) 沉底且规范命名，真实活跃联网进程排在最前并显示进程名', async () => {
+  const timeWaitPorts = Array.from({ length: 15 }, (_, idx) => ({
+    protocol: 'TCP',
+    localAddress: '198.18.0.1',
+    localPort: 50000 + idx,
+    remoteAddress: `106.52.160.${10 + idx}`,
+    remotePort: 443,
+    state: 'TIME_WAIT',
+    pid: 0,
+    processName: ''
+  }))
+  const chromeEstablished = {
+    protocol: 'TCP',
+    localAddress: '192.168.1.10',
+    localPort: 51001,
+    remoteAddress: '142.250.72.14',
+    remotePort: 443,
+    state: 'ESTABLISHED',
+    pid: 2048,
+    processName: ''
+  }
+  const chromeTimeWait = {
+    protocol: 'TCP',
+    localAddress: '192.168.1.10',
+    localPort: 51002,
+    remoteAddress: '142.250.72.15',
+    remotePort: 443,
+    state: 'TIME_WAIT',
+    pid: 2048,
+    processName: ''
+  }
+  const systemListen = {
+    protocol: 'TCP',
+    localAddress: '0.0.0.0',
+    localPort: 445,
+    remoteAddress: '0.0.0.0',
+    remotePort: 0,
+    state: 'LISTENING',
+    pid: 4,
+    processName: ''
+  }
+
+  const snap = await fetchFlowGuardSnapshot({
+    process_list_ports: async () => ({
+      success: true,
+      data: [...timeWaitPorts, chromeTimeWait, systemListen, chromeEstablished],
+      source: 'windows-netstat'
+    }),
+    dllplugin_call: async () => ({
+      success: true,
+      data: {
+        processes: [
+          { pid: 0, name: '[System Process]', path: '' },
+          { pid: 4, name: 'System', path: '' },
+          { pid: 2048, name: 'chrome.exe', path: 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe' }
+        ]
+      }
+    })
+  })
+
+  assert.equal(snap.error, undefined)
+  assert.equal(snap.activeProcessCount, 2)
+  assert.equal(snap.groups.length, 3)
+  // 真实公网已建立进程排第一，System 监听排第二，PID 0（尽管公网 TIME_WAIT 数量最多）必须沉底
+  assert.deepEqual(snap.groups.map((g) => g.pid), [2048, 4, 0])
+  assert.equal(snap.groups[0].processName, 'chrome.exe')
+  assert.equal(snap.groups[0].endpoints[0].state, 'ESTABLISHED')
+  assert.equal(snap.groups[0].endpoints[1].state, 'TIME_WAIT')
+  assert.equal(snap.groups[1].processName, 'System')
+  assert.equal(snap.groups[2].processName, 'System Idle Process')
+  assert.equal(snap.groups[2].timeWaitCount, 15)
+  assert.equal(snap.groups[2].activePublicCount, 0)
+})
+
+test('flow-guard: 完整快照缺漏部分活跃 PID 时自动用 process_list 补齐进程名，且不给系统进程误加 .exe', async () => {
+  let basicCalls = 0
+  const snap = await fetchFlowGuardSnapshot({
+    process_list_ports: async () => [
+      { protocol: 'TCP', localAddress: '127.0.0.1', localPort: 7890, remoteAddress: '1.1.1.1', remotePort: 443, state: 'ESTABLISHED', pid: 3301, processName: '' },
+      { protocol: 'TCP', localAddress: '127.0.0.1', localPort: 8080, remoteAddress: '0.0.0.0', remotePort: 0, state: 'LISTENING', pid: 3302, processName: '' },
+      { protocol: 'TCP', localAddress: '127.0.0.1', localPort: 9090, remoteAddress: '0.0.0.0', remotePort: 0, state: 'LISTENING', pid: 3303, processName: '' }
+    ],
+    dllplugin_call: async () => ({
+      success: true,
+      data: {
+        processes: [
+          { pid: 3301, name: '', path: 'D:\\Apps\\mihomo.exe' }
+        ]
+      }
+    }),
+    process_list: async () => {
+      basicCalls += 1
+      return [
+        { pid: 3302, name: 'node.exe', path: '' },
+        { pid: 3303, name: 'Registry', path: '' }
+      ]
+    }
+  })
+
+  assert.equal(basicCalls, 1)
+  const byPid = new Map(snap.groups.map((g) => [g.pid, g.processName]))
+  assert.equal(byPid.get(3301), 'mihomo.exe')
+  assert.equal(byPid.get(3302), 'node.exe')
+  assert.equal(byPid.get(3303), 'Registry')
+  assert.equal(resolveProcessName(0, '', undefined), 'System Idle Process')
+  assert.equal(resolveProcessName(4, '', undefined), 'System')
+  assert.equal(resolveProcessName(99999, '', undefined), 'PID-99999')
 })

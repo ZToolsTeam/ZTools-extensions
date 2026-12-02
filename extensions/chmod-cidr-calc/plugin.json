@@ -1,7 +1,8 @@
 {
   "id": "chmod-cidr-calc",
   "name": "网段与权限计算",
-  "version": "1.0.6",
+  "version": "1.0.7",
+  "minAppVersion": "1.1.8.0",
   "description": "IPv4 CIDR 子网掩码/可用地址池/32 位二进制掩码计算与 Linux chmod 八进制/符号权限位双向推演工具",
   "author": "ZTools Team",
   "category": [
@@ -55,7 +56,11 @@
         "ipcalc",
         "netmask",
         "permissions",
-        "ipv4"
+        "ipv4",
+        "ip calculator",
+        "linux permissions",
+        "network mask",
+        "umask"
       ],
       "features": {
         "chmod-cidr-calc": {
@@ -81,5 +86,18 @@
     {
       "path": "screenshots/01.png"
     }
+  ],
+  "keywords": [
+    "权限计算",
+    "网段计算",
+    "子网掩码",
+    "ip计算",
+    "chmod",
+    "cidr",
+    "子网划分",
+    "linux权限",
+    "755",
+    "644",
+    "掩码"
   ]
 }

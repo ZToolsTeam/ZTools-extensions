@@ -1,45 +1,101 @@
 /**
- * 批量音频转换、响度标准化与音效工坊业务逻辑层 (BatchAudio 2.0 Logic)
- * 通过 Windows 原生插件提供 12 大核心音频批处理能力
- * 音频由用户通过选择文件、选择文件夹或拖入导入，对接 BatchAudioPlugin 与 FFmpeg 声学滤镜链
+ * 批量音频转换业务逻辑层（基于宿主 media.probe / media.transcode 薄原语）
+ *
+ * - 零原生 DLL 依赖，严格走 tool_runtime_capabilities / tool_runtime_ensure / tool_media_probe / tool_media_transcode_run / tool_task_cancel
+ * - 决策 7 特性探测门禁：
+ *   * audioGainDb / audioFade 仅当宿主 optionalExtensions 包含 'audio-filters' 时才允许展示与发送
+ *   * speedFactor 仅当宿主 optionalExtensions 包含 'speed' 时才允许展示与发送
  */
 
-import { getHostTransport } from '@ztools/declarative-ui'
 import {
+  asRecord,
   callHostTransport,
-  invokeDllPluginCapability,
-  showRealItemInFolder
-} from './native-ipc.js'
+  cancelRuntimeTask,
+  ensureRuntimeCapabilities,
+  findCapability,
+  formatBytes,
+  hasCapabilityExtension,
+  isRealElectronHost,
+  nextMessageId,
+  queryRuntimeCapabilities,
+  runMediaTranscodeTask,
+  showRealItemInFolder,
+  type ToolCapabilityStatus
+} from './tool-runtime.js'
 import {
   collectFolderFiles,
-  friendlyFileError,
   isVolumeRoot,
-  pickFolder
+  pickFolder,
+  type FileImportOptions,
+  type FileImportResult,
+  type FileImportRules,
+  type FileImportTransport,
+  type ImportedFile
 } from './file-import.js'
-import type { FileImportOptions, FileImportResult, FileImportRules, FileImportTransport, ImportedFile } from './file-import.js'
-import { t } from './i18n.js'
 import { resolveErrorMessage } from './error-i18n.js'
+import { t } from './i18n.js'
 
-export { formatBytes } from './native-ipc.js'
+export { formatBytes, isRealElectronHost }
 
-export interface CapabilityActionItem {
-  id: string
-  title: string
-  subtitle: string
-  tag: string
-  method: string
-  params: Record<string, unknown>
-  ffmpegFilter?: string
+export const MEDIA_PROBE_PRIMITIVE_ID = 'media.probe' as const
+export const MEDIA_TRANSCODE_PRIMITIVE_ID = 'media.transcode' as const
+export const OUTPUT_SUFFIX = '_audio'
+
+export const FORBIDDEN_TARGET_PATTERN =
+  /(?:^|[\\/])Windows[\\/]System32(?:[\\/]|$)|(?:^|[\\/])\.\.(?:[\\/]|$)/i
+
+export const AUDIO_IMPORT_EXTENSIONS = ['.mp3', '.flac', '.wav', '.aac', '.m4a', '.ogg', '.wma', '.opus', '.aiff'] as const
+export const AUDIO_IMPORT_SUPPORTED_TEXT = 'MP3 / FLAC / WAV / AAC / M4A / OGG / WMA / OPUS / AIFF'
+
+export const AUDIO_IMPORT_RULES: FileImportRules = {
+  extensions: AUDIO_IMPORT_EXTENSIONS,
+  forbiddenPath: FORBIDDEN_TARGET_PATTERN
 }
 
-export interface NativeInvocationResult {
-  ok: boolean
-  pluginName: string
-  method: string
-  data?: unknown
+export type AudioContainer = 'mp3' | 'flac' | 'wav' | 'aac' | 'ogg'
+export type AudioCodec = 'mp3' | 'flac' | 'pcm' | 'aac' | 'opus'
+
+export interface AudioExtensionsSupport {
+  audioFilters: boolean
+  speed: boolean
+}
+
+export interface AudioCapabilityState {
+  probeStatus: ToolCapabilityStatus
+  transcodeStatus: ToolCapabilityStatus
+  overallStatus: ToolCapabilityStatus
+  extensions: AudioExtensionsSupport
   error?: string
-  fromFallback?: boolean
 }
+
+export interface AudioProbeMetadata {
+  displayName: string
+  container?: string
+  durationSec?: number
+  sizeBytes: number
+  bitrateBps?: number
+  codec?: string
+  sampleRateHz?: number
+  channels?: number
+}
+
+export interface AudioTranscodeSettings {
+  container: AudioContainer
+  audioBitrateKbps?: number
+  audioSampleRateHz?: number
+  audioChannels?: number
+  /** 仅当 optionalExtensions 包含 'audio-filters' 时生效 */
+  audioGainDb?: number
+  /** 仅当 optionalExtensions 包含 'audio-filters' 时生效 */
+  fadeSec?: number
+  /** 仅当 optionalExtensions 包含 'speed' 时生效 */
+  speedFactor?: number
+}
+
+export type AudioItemOutcome =
+  | { status: 'done'; outputPath: string; outputBytes: number; durationMs: number }
+  | { status: 'cancelled' }
+  | { status: 'failed'; error: string }
 
 export interface RealAudioFileItem {
   id: string
@@ -47,364 +103,421 @@ export interface RealAudioFileItem {
   path: string
   parentDir: string
   extension: string
-  /** 字节数；宿主未授权读取或不可用时为 null（界面显示「大小未识别」） */
   sizeBytes: number | null
-}
-
-export const DLL_PLUGIN_NAME = 'BatchAudioPlugin'
-export const FORBIDDEN_TARGET_PATTERN = /(?:^|[\\/])Windows[\\/]System32(?:[\\/]|$)|(?:^|[\\/])\.\.(?:[\\/]|$)/i
-export function getForbiddenReason(): string {
-  return t('forbiddenReason')
-}
-/** 合并模式（BatchMergeAudio）宿主上限：单次最多 100 个文件、总大小 2 GiB */
-export const MERGE_MAX_FILES = 100
-export const MERGE_MAX_TOTAL_BYTES = 2 * 1024 * 1024 * 1024
-export function getMergeLimitError(): string {
-  return t('mergeLimitError')
-}
-
-/**
- * 通过 Windows 原生插件提供 12 大核心音频处理模式
- */
-export function getAudioWorkshopModes(): CapabilityActionItem[] {
-  return [
-    {
-      id: 'audio-convert-mp3',
-      title: t('mode01Title'),
-      subtitle: t('mode01Sub'),
-      tag: t('mode01Tag'),
-      method: 'BatchConvertFormat',
-      params: { format: 'mp3', bitrate: '320k', sampleRate: 44100 },
-      ffmpegFilter: '-c:a libmp3lame -b:a 320k -ar 44100'
-    },
-    {
-      id: 'audio-convert-flac',
-      title: t('mode02Title'),
-      subtitle: t('mode02Sub'),
-      tag: t('mode02Tag'),
-      method: 'BatchConvertFormat',
-      params: { format: 'flac', compressionLevel: 8 },
-      ffmpegFilter: '-c:a flac -compression_level 8'
-    },
-    {
-      id: 'audio-loudnorm',
-      title: t('mode03Title'),
-      subtitle: t('mode03Sub'),
-      tag: t('mode03Tag'),
-      method: 'BatchLoudnorm',
-      params: { targetI: -16, targetTp: -1.5, targetLra: 11 },
-      ffmpegFilter: '-af "loudnorm=I=-16:TP=-1.5:LRA=11"'
-    },
-    {
-      id: 'audio-gain',
-      title: t('mode04Title'),
-      subtitle: t('mode04Sub'),
-      tag: t('mode04Tag'),
-      method: 'BatchAdjustVolume',
-      params: { gainDb: 3.5 },
-      ffmpegFilter: '-af "volume=3.5dB"'
-    },
-    {
-      id: 'audio-silence',
-      title: t('mode05Title'),
-      subtitle: t('mode05Sub'),
-      tag: t('mode05Tag'),
-      method: 'BatchTrimAudio',
-      params: { stripSilence: true, thresholdDb: -50 },
-      ffmpegFilter: '-af "silenceremove=start_periods=1:start_silence=0.3:start_threshold=-50dB,areverse,silenceremove=start_periods=1:start_silence=0.3:start_threshold=-50dB,areverse"'
-    },
-    {
-      id: 'audio-trim-ends',
-      title: t('mode06Title'),
-      subtitle: t('mode06Sub'),
-      tag: t('mode06Tag'),
-      method: 'BatchTrimDuration',
-      params: { skipStartSec: 2, skipEndSec: 2 },
-      ffmpegFilter: '-ss 00:00:02 -c:a copy'
-    },
-    {
-      id: 'audio-fade',
-      title: t('mode07Title'),
-      subtitle: t('mode07Sub'),
-      tag: t('mode07Tag'),
-      method: 'BatchFadeInOut',
-      params: { fadeInSec: 3, fadeOutSec: 3 },
-      ffmpegFilter: '-af "afade=t=in:st=0:d=3,afade=t=out:st=180:d=3"'
-    },
-    {
-      id: 'audio-eq-vocal',
-      title: t('mode08Title'),
-      subtitle: t('mode08Sub'),
-      tag: t('mode08Tag'),
-      method: 'BatchEqualizer',
-      params: { preset: 'vocal_clarity', lowCutHz: 90, boost3kHzDb: 4 },
-      ffmpegFilter: '-af "highpass=f=90,equalizer=f=3000:width_type=q:w=1.2:g=4"'
-    },
-    {
-      id: 'audio-compressor',
-      title: t('mode09Title'),
-      subtitle: t('mode09Sub'),
-      tag: t('mode09Tag'),
-      method: 'BatchCompressor',
-      params: { thresholdDb: -18, ratio: 4, attackMs: 20, releaseMs: 250 },
-      ffmpegFilter: '-af "acompressor=threshold=-18dB:ratio=4:attack=20:release=250"'
-    },
-    {
-      id: 'audio-denoise',
-      title: t('mode10Title'),
-      subtitle: t('mode10Sub'),
-      tag: t('mode10Tag'),
-      method: 'BatchDenoise',
-      params: { noiseReductionDb: 14, noiseFloorDb: -45 },
-      ffmpegFilter: '-af "afftdn=nr=14:nf=-45"'
-    },
-    {
-      id: 'audio-merge',
-      title: t('mode11Title'),
-      subtitle: t('mode11Sub'),
-      tag: t('mode11Tag'),
-      method: 'BatchMergeAudio',
-      params: { normalizeBeforeMerge: true },
-      ffmpegFilter: '-filter_complex "concat=n=2:v=0:a=1"'
-    },
-    {
-      id: 'audio-id3',
-      title: t('mode12Title'),
-      subtitle: t('mode12Sub'),
-      tag: t('mode12Tag'),
-      method: 'BatchWriteMetadata',
-      params: { artist: 'ZTools Audio Studio', year: '2026' },
-      ffmpegFilter: '-metadata artist="ZTools Audio Studio" -metadata date="2026"'
-    }
-  ]
-}
-
-export function getCapabilityItems(): CapabilityActionItem[] {
-  return getAudioWorkshopModes().map(item => ({
-    ...item,
-    params: { ...item.params }
-  }))
-}
-
-export function filterCapabilityItems(items: CapabilityActionItem[], query: string): CapabilityActionItem[] {
-  if (!Array.isArray(items)) return []
-  const q = typeof query === 'string' ? query.trim().toLowerCase() : ''
-  if (!q) return items
-  return items.filter(item => {
-    if (!item || typeof item.title !== 'string') return false
-    return (
-      item.title.toLowerCase().includes(q) ||
-      item.subtitle.toLowerCase().includes(q) ||
-      item.tag.toLowerCase().includes(q) ||
-      item.method.toLowerCase().includes(q)
-    )
-  })
-}
-
-const AUDIO_METHODS = new Set([
-  'BatchConvertFormat',
-  'BatchLoudnorm',
-  'BatchAdjustVolume',
-  'BatchTrimAudio',
-  'BatchTrimDuration',
-  'BatchFadeInOut',
-  'BatchEqualizer',
-  'BatchCompressor',
-  'BatchDenoise',
-  'BatchMergeAudio',
-  'BatchWriteMetadata'
-])
-
-function isAudioPath(value: unknown): value is string {
-  return typeof value === 'string' && value.trim().length > 0 && value.length <= 4096 &&
-    !value.includes('\0') && /^(?:[A-Za-z]:[\\/]|\\\\[^\\]+\\[^\\]+|\/)/.test(value) &&
-    !/(?:^|[\\/])\.\.(?:[\\/]|$)/.test(value)
-}
-
-/** 这里只接受音频处理契约；数值滤镜范围由实际执行它的宿主统一校验。 */
-export function validateInvocationPayload(method: string, params: unknown): { valid: boolean; error?: string } {
-  const reject = (error: string) => ({ valid: false, error })
-  if (!AUDIO_METHODS.has(method)) return reject(t('errInvalidMethod'))
-  if (!params || typeof params !== 'object' || Array.isArray(params)) return reject(t('errInvalidParams'))
-  const record = params as Record<string, unknown>
-  const inputs = record.files === undefined ? [record.inputPath] : record.files
-  if (!Array.isArray(inputs) || !inputs.length) return reject(t('errInvalidFilesEmpty'))
-  for (const input of inputs) {
-    if (!isAudioPath(input)) return reject(t('errInvalidFilesPath'))
-  }
-  if (method === 'BatchMergeAudio' && inputs.length < 2) return reject(t('errMergeMinFiles'))
-  if (method === 'BatchMergeAudio' && inputs.length > MERGE_MAX_FILES) return reject(`INVALID_FILES: ${t('mergeLimitError')}`)
-  for (const key of ['outputDir', 'outputPath']) {
-    if (record[key] === undefined) continue
-    if (!isAudioPath(record[key])) return reject(t('errInvalidOutputPath', { key }))
-    if (FORBIDDEN_TARGET_PATTERN.test(record[key])) return reject(`SECURITY_INTERCEPTED: ${t('forbiddenReason')}`)
-  }
-  if (record.outputPath !== undefined && inputs.length > 1 && method !== 'BatchMergeAudio') {
-    return reject(t('errMultiOutputSingle'))
-  }
-  return { valid: true }
-}
-
-export async function invokeNativeCapability(
-  method: string,
-  params: Record<string, unknown>,
-  hostBridge?: unknown
-): Promise<NativeInvocationResult> {
-  const check = validateInvocationPayload(method, params)
-  if (!check.valid) {
-    throw new Error(resolveErrorMessage(check, t('errValidationFailed')))
-  }
-  const transport = hostBridge ? null : getHostTransport()
-  if (transport) {
-    try {
-      const raw = await transport.call<Record<string, unknown>>('dllplugin_call', {
-        plugin: DLL_PLUGIN_NAME, func: method, params
-      }, { timeoutMs: 300_000 })
-      const data = raw?.data && typeof raw.data === 'object' ? raw.data as Record<string, unknown> : raw
-      const ok = data?.ok === true && data.success !== false
-      return { ok, pluginName: DLL_PLUGIN_NAME, method, data, fromFallback: false,
-        ...(ok ? {} : { error: String(resolveErrorMessage(data, t('errHostUnconfirmed'))) }) }
-    } catch (err) {
-      return { ok: false, pluginName: DLL_PLUGIN_NAME, method, error: err instanceof Error ? err.message : String(err) }
-    }
-  }
-  const res = await invokeDllPluginCapability(DLL_PLUGIN_NAME, method, params, hostBridge)
-  return {
-    ok: res.ok,
-    pluginName: DLL_PLUGIN_NAME,
-    method: method.trim(),
-    data: res.data ?? undefined,
-    error: res.error,
-    fromFallback: res.fromFallback
-  }
+  probe?: AudioProbeMetadata
+  outcome?: AudioItemOutcome
+  progressPercent?: number
 }
 
 export interface AudioBatchResult {
   completed: number
   failed: number
+  cancelled: number
   outputs: string[]
   errors: string[]
 }
 
-/**
- * 合并模式执行前预检：单次最多 100 个文件、总计 2 GiB；
- * 未知大小（null）计入文件数量，不计入已知体积总量。
- */
-export function checkMergeAudioLimits(
-  files: ReadonlyArray<Pick<RealAudioFileItem, 'sizeBytes'>>
-): string | null {
-  if (files.length > MERGE_MAX_FILES) return t('mergeLimitError')
-  let knownBytes = 0
-  for (const file of files) {
-    if (typeof file.sizeBytes === 'number' && Number.isFinite(file.sizeBytes) && file.sizeBytes >= 0) {
-      knownBytes += file.sizeBytes
-    }
-  }
-  if (knownBytes > MERGE_MAX_TOTAL_BYTES) return t('mergeLimitError')
-  return null
+const CONTAINER_CODEC_MAP: Readonly<Record<AudioContainer, AudioCodec>> = {
+  mp3: 'mp3',
+  flac: 'flac',
+  wav: 'pcm',
+  aac: 'aac',
+  ogg: 'opus'
 }
 
-/** 合并一次提交全部输入；独立任务逐个记录回执，支持跳过处理中移除的条目，部分失败不冒充全部完成。 */
-export async function processAudioSelection(
-  method: string,
-  params: Record<string, unknown>,
-  files: RealAudioFileItem[],
-  hostOverride?: unknown,
-  options: {
-    shouldSkip?: (id: string) => boolean
-    onStart?: (ids: string[]) => void
-    onDone?: (ids: string[]) => void
-  } = {}
-): Promise<AudioBatchResult> {
-  const result: AudioBatchResult = { completed: 0, failed: 0, outputs: [], errors: [] }
-  const merge = method === 'BatchMergeAudio'
-  if (!files.length || (merge && files.length < 2)) {
-    return { ...result, failed: files.length || 1, errors: [t('errMinAudioForRun')] }
+function splitAudioPath(filePath: string): { dirWithSep: string; dir: string; fileName: string; base: string; ext: string } {
+  const sepIdx = Math.max(filePath.lastIndexOf('\\'), filePath.lastIndexOf('/'))
+  const dirWithSep = sepIdx >= 0 ? filePath.slice(0, sepIdx + 1) : ''
+  const dir = sepIdx >= 0 ? filePath.slice(0, sepIdx) : ''
+  const fileName = sepIdx >= 0 ? filePath.slice(sepIdx + 1) : filePath
+  const dot = fileName.lastIndexOf('.')
+  const base = dot > 0 ? fileName.slice(0, dot) : fileName
+  const ext = dot > 0 ? fileName.slice(dot).toLowerCase() : '.mp3'
+  return { dirWithSep, dir: /^[A-Za-z]:$/.test(dir) ? `${dir}\\` : dir, fileName, base, ext }
+}
+
+export function fileNameOf(filePath: string): string {
+  return splitAudioPath(filePath).fileName
+}
+
+export function formatDuration(seconds: number | undefined): string {
+  if (typeof seconds !== 'number' || !Number.isFinite(seconds) || seconds < 0) return t('durationUnknown')
+  const total = Math.round(seconds)
+  const hrs = Math.floor(total / 3600)
+  const mins = Math.floor((total % 3600) / 60)
+  const secs = total % 60
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
   }
-  if (merge) {
-    const limitError = checkMergeAudioLimits(files)
-    if (limitError) {
-      return { ...result, failed: files.length, errors: [limitError] }
+  return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
+}
+
+/** 探测宿主 media.probe 与 media.transcode 能力及 optionalExtensions */
+export async function probeAudioCapabilities(hostOverride?: unknown): Promise<AudioCapabilityState> {
+  if (!isRealElectronHost(hostOverride)) {
+    return {
+      probeStatus: 'unsupported',
+      transcodeStatus: 'unsupported',
+      overallStatus: 'unsupported',
+      extensions: { audioFilters: false, speed: false },
+      error: t('errHostDisconnected')
     }
   }
-  const groups = merge ? [files] : files.map(file => [file])
-  for (const group of groups) {
-    if (!merge && group.every(file => options.shouldSkip?.(file.id))) continue
-    const groupIds = group.map(file => file.id)
-    options.onStart?.(groupIds)
-    try {
-      const res = await invokeNativeCapability(method, { ...params, files: group.map(file => file.path) }, hostOverride)
-      const data = res.data as { results?: Array<{ outputPath?: unknown; sizeBytes?: unknown }>; errors?: unknown[] } | undefined
-      const output = data?.results?.[0]
-      if (!res.ok || data?.errors?.length || !output || typeof output.outputPath !== 'string' || !output.outputPath.trim() || !(Number(output.sizeBytes) > 0)) {
-        throw new Error(friendlyFileError(resolveErrorMessage(res, t('errNoValidOutput'))))
+  const res = await queryRuntimeCapabilities(hostOverride)
+  if (!res.ok || !res.data) {
+    return {
+      probeStatus: 'unsupported',
+      transcodeStatus: 'unsupported',
+      overallStatus: 'unsupported',
+      extensions: { audioFilters: false, speed: false },
+      error: resolveErrorMessage(res, t('errHostDisconnected'))
+    }
+  }
+  const probeCap = findCapability(res.data, MEDIA_PROBE_PRIMITIVE_ID)
+  const transcodeCap = findCapability(res.data, MEDIA_TRANSCODE_PRIMITIVE_ID)
+  const probeStatus: ToolCapabilityStatus = probeCap?.status ?? 'unsupported'
+  const transcodeStatus: ToolCapabilityStatus = transcodeCap?.status ?? 'unsupported'
+
+  let overallStatus: ToolCapabilityStatus = 'ready'
+  if (probeStatus === 'unsupported' || transcodeStatus === 'unsupported') {
+    overallStatus = 'unsupported'
+  } else if (probeStatus === 'needs_provisioning' || transcodeStatus === 'needs_provisioning') {
+    overallStatus = 'needs_provisioning'
+  }
+
+  return {
+    probeStatus,
+    transcodeStatus,
+    overallStatus,
+    extensions: {
+      audioFilters: hasCapabilityExtension(res.data, MEDIA_TRANSCODE_PRIMITIVE_ID, 'audio-filters'),
+      speed: hasCapabilityExtension(res.data, MEDIA_TRANSCODE_PRIMITIVE_ID, 'speed')
+    }
+  }
+}
+
+/** 按需下载并准备音频引擎组件（tool_runtime_ensure） */
+export async function ensureAudioEngine(
+  hostOverride?: unknown
+): Promise<{ ok: boolean; status: ToolCapabilityStatus; provisioned: boolean; message: string }> {
+  if (!isRealElectronHost(hostOverride)) {
+    return { ok: false, status: 'unsupported', provisioned: false, message: t('errHostDisconnected') }
+  }
+  const result = await ensureRuntimeCapabilities([MEDIA_PROBE_PRIMITIVE_ID, MEDIA_TRANSCODE_PRIMITIVE_ID], hostOverride)
+  if (!result.ok) {
+    const errText = resolveErrorMessage(result, result.status || t('errHostDisconnected'))
+    return {
+      ok: false,
+      status: result.status,
+      provisioned: result.provisioned,
+      message: t('errProvisionFailed', { error: errText })
+    }
+  }
+  return { ok: true, status: 'ready', provisioned: result.provisioned, message: t('msgProvisionSuccess') }
+}
+
+/** 探测单文件或多文件音频元数据（tool_media_probe） */
+export async function probeAudioFiles(
+  filePaths: readonly string[],
+  hostOverride?: unknown
+): Promise<{ ok: boolean; items: AudioProbeMetadata[]; error?: string }> {
+  if (!filePaths.length) return { ok: true, items: [] }
+  if (!isRealElectronHost(hostOverride)) {
+    return { ok: false, items: [], error: t('errHostDisconnected') }
+  }
+  const res = await callHostTransport<unknown>(
+    'tool_media_probe',
+    { inputs: filePaths.map((p) => ({ path: p })) },
+    hostOverride
+  )
+  if (!res.ok) {
+    return {
+      ok: false,
+      items: [],
+      error: t('errProbeFailed', { error: resolveErrorMessage(res, t('errHostDisconnected')) })
+    }
+  }
+  const rec = asRecord(res.data)
+  const rawItems = Array.isArray(rec?.items) ? rec.items : []
+  const items: AudioProbeMetadata[] = rawItems.map((raw) => {
+    const item = asRecord(raw) ?? {}
+    const streams = Array.isArray(item.streams) ? item.streams : []
+    const audioStream = streams.map(asRecord).find((s) => s?.kind === 'audio') ?? null
+    const durationSec = typeof item.durationSec === 'number' && Number.isFinite(item.durationSec) ? item.durationSec : undefined
+    const sizeBytes = typeof item.sizeBytes === 'number' && Number.isFinite(item.sizeBytes) && item.sizeBytes >= 0 ? item.sizeBytes : 0
+    const bitrateBps = typeof item.bitrateBps === 'number' && Number.isFinite(item.bitrateBps) ? item.bitrateBps : undefined
+    const sampleRateHz =
+      typeof audioStream?.sampleRateHz === 'number' && Number.isFinite(audioStream.sampleRateHz)
+        ? audioStream.sampleRateHz
+        : undefined
+    const channels =
+      typeof audioStream?.channels === 'number' && Number.isFinite(audioStream.channels)
+        ? audioStream.channels
+        : undefined
+    return {
+      displayName: typeof item.displayName === 'string' ? item.displayName : '',
+      ...(typeof item.container === 'string' ? { container: item.container } : {}),
+      ...(durationSec !== undefined ? { durationSec } : {}),
+      sizeBytes,
+      ...(bitrateBps !== undefined ? { bitrateBps } : {}),
+      ...(typeof audioStream?.codec === 'string' ? { codec: audioStream.codec } : {}),
+      ...(sampleRateHz !== undefined ? { sampleRateHz } : {}),
+      ...(channels !== undefined ? { channels } : {})
+    }
+  })
+  return { ok: true, items }
+}
+
+/**
+ * 构建 tool_media_transcode_run 请求体。
+ * 严格执行决策 7 特性探测门禁：
+ * - extensions.audioFilters 为 false 时，绝对不包含 audioGainDb / audioFade 键
+ * - extensions.speed 为 false 时，绝对不包含 speedFactor 键
+ */
+export function buildAudioTranscodeRequest(
+  inputPath: string,
+  outputPath: string,
+  settings: AudioTranscodeSettings,
+  extensions: AudioExtensionsSupport,
+  options: { taskId?: string; totalDurationSec?: number } = {}
+): Record<string, unknown> {
+  const codec = CONTAINER_CODEC_MAP[settings.container]
+  const isLossless = settings.container === 'flac' || settings.container === 'wav'
+
+  const payload: Record<string, unknown> = {
+    ...(options.taskId ? { taskId: options.taskId } : {}),
+    input: { path: inputPath },
+    output: { path: outputPath },
+    overwrite: false,
+    container: settings.container,
+    audioCodec: codec,
+    extractAudioOnly: true
+  }
+
+  if (!isLossless && typeof settings.audioBitrateKbps === 'number' && Number.isFinite(settings.audioBitrateKbps) && settings.audioBitrateKbps > 0) {
+    payload.audioBitrateKbps = Math.round(settings.audioBitrateKbps)
+  }
+  if (typeof settings.audioSampleRateHz === 'number' && Number.isFinite(settings.audioSampleRateHz) && settings.audioSampleRateHz > 0) {
+    payload.audioSampleRateHz = Math.round(settings.audioSampleRateHz)
+  }
+  if (typeof settings.audioChannels === 'number' && Number.isInteger(settings.audioChannels) && settings.audioChannels >= 1) {
+    payload.audioChannels = settings.audioChannels
+  }
+
+  // 严格门禁：仅当宿主声明支持 'audio-filters' 时发送音频增益与淡入淡出字段
+  if (extensions.audioFilters) {
+    if (typeof settings.audioGainDb === 'number' && Number.isFinite(settings.audioGainDb) && settings.audioGainDb !== 0) {
+      payload.audioGainDb = settings.audioGainDb
+    }
+    if (typeof settings.fadeSec === 'number' && Number.isFinite(settings.fadeSec) && settings.fadeSec > 0) {
+      payload.audioFade = {
+        fadeInSec: settings.fadeSec,
+        fadeOutSec: settings.fadeSec,
+        ...(typeof options.totalDurationSec === 'number' && options.totalDurationSec > 0
+          ? { totalDurationSec: options.totalDurationSec }
+          : {})
       }
-      result.completed += group.length
-      result.outputs.push(output.outputPath)
-    } catch (err) {
-      result.failed += group.length
-      result.errors.push(
-        t('errItemPrefix', {
-          names: group.map(file => file.name).join(t('errItemJoinSep')),
-          msg: friendlyFileError(err)
-        })
-      )
-    } finally {
-      options.onDone?.(groupIds)
+    }
+  }
+
+  // 严格门禁：仅当宿主声明支持 'speed' 时发送变速字段
+  if (extensions.speed) {
+    if (typeof settings.speedFactor === 'number' && Number.isFinite(settings.speedFactor) && settings.speedFactor > 0 && settings.speedFactor !== 1) {
+      payload.speedFactor = settings.speedFactor
+    }
+  }
+
+  return payload
+}
+
+async function checkFileExists(filePath: string, hostOverride?: unknown): Promise<'exists' | 'missing' | 'unknown'> {
+  const res = await callHostTransport<unknown>('filesystem_file_exists', { path: filePath }, hostOverride)
+  if (res.ok) {
+    if (typeof res.data === 'boolean') return res.data ? 'exists' : 'missing'
+    const rec = asRecord(res.data)
+    if (typeof rec?.exists === 'boolean') return rec.exists ? 'exists' : 'missing'
+  }
+  return 'unknown'
+}
+
+export async function chooseAudioOutputPath(
+  sourcePath: string,
+  ext: AudioContainer,
+  reserved: Set<string>,
+  hostOverride?: unknown
+): Promise<string> {
+  const { dirWithSep, base } = splitAudioPath(sourcePath)
+  const key = (p: string) => p.replace(/\//g, '\\').toLowerCase()
+  const sourceKey = key(sourcePath)
+  const usable = (candidate: string) => !reserved.has(key(candidate)) && key(candidate) !== sourceKey
+  const take = (candidate: string) => {
+    reserved.add(key(candidate))
+    return candidate
+  }
+
+  for (let n = 1; n <= 30; n++) {
+    const suffix = n === 1 ? OUTPUT_SUFFIX : `${OUTPUT_SUFFIX}_${n}`
+    const candidate = `${dirWithSep}${base}${suffix}.${ext}`
+    if (!usable(candidate)) continue
+    const state = await checkFileExists(candidate, hostOverride)
+    if (state === 'missing') return take(candidate)
+    if (state === 'unknown') break
+  }
+
+  const stamp = String(Date.now())
+  for (let n = 1; n <= 20; n++) {
+    const suffix = n === 1 ? `${OUTPUT_SUFFIX}_${stamp}` : `${OUTPUT_SUFFIX}_${stamp}_${n}`
+    const candidate = `${dirWithSep}${base}${suffix}.${ext}`
+    if (!usable(candidate)) continue
+    const state = await checkFileExists(candidate, hostOverride)
+    if (state === 'exists') continue
+    return take(candidate)
+  }
+  throw new Error(t('errCannotGenUniqueName'))
+}
+
+/** 取消正在运行的音频转码任务（tool_task_cancel） */
+export async function cancelAudioTask(
+  taskId: string,
+  hostOverride?: unknown
+): Promise<{ ok: boolean; cancelled: boolean; error?: string }> {
+  if (!isRealElectronHost(hostOverride)) {
+    return { ok: false, cancelled: false, error: t('errHostDisconnected') }
+  }
+  const res = await cancelRuntimeTask(taskId, hostOverride)
+  if (!res.ok) {
+    return {
+      ok: false,
+      cancelled: false,
+      error: t('errCancelFailed', { error: resolveErrorMessage(res, t('errHostDisconnected')) })
+    }
+  }
+  return { ok: true, cancelled: res.data?.cancelled === true }
+}
+
+/** 转换单个音频文件 */
+export async function transcodeAudioFile(
+  file: Pick<RealAudioFileItem, 'path' | 'probe'>,
+  settings: AudioTranscodeSettings,
+  extensions: AudioExtensionsSupport,
+  reserved: Set<string>,
+  options: { taskId?: string; hostOverride?: unknown } = {}
+): Promise<AudioItemOutcome> {
+  if (!isRealElectronHost(options.hostOverride)) {
+    return { status: 'failed', error: t('errHostDisconnected') }
+  }
+  if (!(settings.container in CONTAINER_CODEC_MAP)) {
+    return { status: 'failed', error: t('errUnsupportedContainer', { format: settings.container }) }
+  }
+  if (FORBIDDEN_TARGET_PATTERN.test(file.path)) {
+    return { status: 'failed', error: t('forbiddenReason') }
+  }
+
+  let outputPath: string
+  try {
+    outputPath = await chooseAudioOutputPath(file.path, settings.container, reserved, options.hostOverride)
+  } catch (err) {
+    return { status: 'failed', error: err instanceof Error ? err.message : String(err) }
+  }
+
+  if (FORBIDDEN_TARGET_PATTERN.test(outputPath)) {
+    return { status: 'failed', error: t('forbiddenReason') }
+  }
+
+  const taskId = options.taskId || nextMessageId('audio')
+  const payload = buildAudioTranscodeRequest(file.path, outputPath, settings, extensions, {
+    taskId,
+    totalDurationSec: file.probe?.durationSec
+  })
+
+  const transcodeRes = await runMediaTranscodeTask(payload, options.hostOverride)
+  if (transcodeRes.status === 'cancelled') return { status: 'cancelled' }
+  if (transcodeRes.status === 'failed') {
+    const reason =
+      transcodeRes.error === 'EMPTY_OUTPUT'
+        ? 'EMPTY_OUTPUT'
+        : resolveErrorMessage(transcodeRes, t('errHostDisconnected'))
+    return { status: 'failed', error: t('errTranscodeFailed', { error: reason }) }
+  }
+  return {
+    status: 'done',
+    outputPath,
+    outputBytes: transcodeRes.outputBytes,
+    durationMs: transcodeRes.durationMs
+  }
+}
+
+/** 批量顺序转换选中音频，支持中途实时取消 */
+export async function processAudioBatch(
+  files: readonly RealAudioFileItem[],
+  settings: AudioTranscodeSettings,
+  extensions: AudioExtensionsSupport,
+  options: {
+    hostOverride?: unknown
+    shouldSkip?: (id: string) => boolean
+    shouldStop?: () => boolean
+    onStart?: (id: string, taskId: string) => void
+    onDone?: (id: string, outcome: AudioItemOutcome) => void
+  } = {}
+): Promise<AudioBatchResult> {
+  const result: AudioBatchResult = { completed: 0, failed: 0, cancelled: 0, outputs: [], errors: [] }
+  const reserved = new Set<string>()
+
+  for (const file of files) {
+    if (options.shouldStop?.()) break
+    if (options.shouldSkip?.(file.id)) continue
+    const taskId = nextMessageId('audio')
+    options.onStart?.(file.id, taskId)
+    const outcome = await transcodeAudioFile(file, settings, extensions, reserved, {
+      taskId,
+      hostOverride: options.hostOverride
+    })
+    options.onDone?.(file.id, outcome)
+    if (outcome.status === 'done') {
+      result.completed += 1
+      result.outputs.push(outcome.outputPath)
+    } else if (outcome.status === 'cancelled') {
+      result.cancelled += 1
+      break
+    } else {
+      result.failed += 1
+      result.errors.push(`${file.name}: ${outcome.error}`)
     }
   }
   return result
 }
 
-export const AUDIO_IMPORT_EXTENSIONS = ['.mp3', '.flac', '.wav', '.aac', '.m4a', '.ogg', '.wma', '.opus', '.aiff'] as const
-export const AUDIO_EXT_REGEX = /\.(?:mp3|flac|wav|aac|m4a|ogg|wma|opus|aiff)$/i
-export const AUDIO_IMPORT_SUPPORTED_TEXT = 'MP3 / FLAC / WAV / AAC / M4A / OGG / WMA / OPUS / AIFF'
-
-/** 音频导入规则：递归 5 层、最多 500 个文件、跳过系统保护目录 */
-export const AUDIO_IMPORT_RULES: FileImportRules = {
-  extensions: AUDIO_IMPORT_EXTENSIONS,
-  forbiddenPath: FORBIDDEN_TARGET_PATTERN
-}
-
-/** 把宿主调用包装为共享导入模块所需的 transport */
 export function createAudioImportTransport(hostOverride?: unknown): FileImportTransport {
   return (method, params) => callHostTransport<unknown>(method, params, hostOverride)
 }
 
-/** 选择文件夹并收集音频（选中整个磁盘根目录时先请用户确认） */
 export async function pickAudioFolderWithConfirm(
   transport: FileImportTransport,
   confirmVolumeRoot: (folderPath: string) => Promise<boolean>,
   options: FileImportOptions = {}
 ): Promise<FileImportResult> {
-  const picked = await pickFolder(transport, { title: t('pickFolderTitle') })
-  if (options.signal?.aborted || picked.canceled) {
+  const folder = await pickFolder(transport, { title: t('pickFolderTitle') })
+  if (options.signal?.aborted || folder.canceled) {
     return { files: [], ignored: 0, truncated: false, failedDirs: [], canceled: true }
   }
-  if (picked.error || !picked.folderPath) {
-    return { files: [], ignored: 0, truncated: false, failedDirs: [], canceled: false, error: resolveErrorMessage(picked, t('noFolderSelected')) }
-  }
-  if (isVolumeRoot(picked.folderPath)) {
-    const confirmed = await confirmVolumeRoot(picked.folderPath)
-    if (options.signal?.aborted || !confirmed) {
-      return { files: [], ignored: 0, truncated: false, failedDirs: [], canceled: true }
+  if (folder.error || !folder.folderPath) {
+    return {
+      files: [],
+      ignored: 0,
+      truncated: false,
+      failedDirs: [],
+      canceled: false,
+      error: resolveErrorMessage(folder, t('noFolderSelected'))
     }
   }
-  return collectFolderFiles(transport, picked.folderPath, AUDIO_IMPORT_RULES, options)
-}
-
-function splitAudioPath(filePath: string): { dir: string; fileName: string; ext: string } {
-  const sepIdx = Math.max(filePath.lastIndexOf('\\'), filePath.lastIndexOf('/'))
-  const dir = sepIdx >= 0 ? filePath.slice(0, sepIdx) : ''
-  const fileName = sepIdx >= 0 ? filePath.slice(sepIdx + 1) : filePath
-  const dot = fileName.lastIndexOf('.')
-  const ext = dot > 0 ? fileName.slice(dot).toLowerCase() : '.mp3'
-  return { dir, fileName, ext }
+  if (isVolumeRoot(folder.folderPath) && (!(await confirmVolumeRoot(folder.folderPath)) || options.signal?.aborted)) {
+    return { files: [], ignored: 0, truncated: false, failedDirs: [], canceled: true }
+  }
+  return collectFolderFiles(transport, folder.folderPath, AUDIO_IMPORT_RULES, options)
 }
 
 let audioItemSeq = 0
 
-/** 从路径构造音频队列项 */
 export function makeAudioItem(
   id: string,
   filePath: string,
@@ -422,7 +535,6 @@ export function makeAudioItem(
   }
 }
 
-/** 把共享导入结果转为音频队列项 */
 export function toAudioItem(file: ImportedFile): RealAudioFileItem {
   audioItemSeq += 1
   return makeAudioItem(`aud-${audioItemSeq}-${file.path}`, file.path, file.sizeBytes, file.parentDir)

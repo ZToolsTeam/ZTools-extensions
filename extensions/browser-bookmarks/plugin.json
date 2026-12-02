@@ -1,7 +1,8 @@
 {
   "id": "browser-bookmarks",
   "name": "网页书签",
-  "version": "1.0.5",
+  "version": "1.0.6",
+  "minAppVersion": "1.1.8.0",
   "description": "只读聚合本机浏览器的多个配置，支持中文、拼音、网址与文件夹检索，打开或复制书签；无法读取的来源会明确提示",
   "author": "ZTools Team",
   "entry": "dist/index.js",
@@ -93,7 +94,11 @@
         "edge",
         "firefox",
         "favorites",
-        "search"
+        "search",
+        "browser bookmarks",
+        "safari",
+        "saved links",
+        "web bookmarks"
       ],
       "features": {
         "bookmarks-all": {
@@ -146,5 +151,16 @@
     {
       "path": "screenshots/01.png"
     }
+  ],
+  "keywords": [
+    "书签",
+    "收藏夹",
+    "网页书签",
+    "浏览器书签",
+    "chrome书签",
+    "edge书签",
+    "找网址",
+    "搜书签",
+    "bookmarks"
   ]
 }

@@ -6,22 +6,39 @@ import {
   Clipboard,
   useState,
   useEffect,
+  useRef,
   showToast,
   Toast,
   confirmAlert,
   FilterBar
 } from '@ztools/declarative-ui'
+import type { ListItemAccessory } from '@ztools/declarative-ui'
+import {
+  FileImportResult,
+  NormalizedFileInput,
+  createImportInputProps,
+  isVolumeRoot,
+  mergeByPath,
+  normalizeFileInput,
+  summarizeImport
+} from './file-import.js'
+import { isDeclarativeFileInputSupported } from './host-compat.js'
 import {
   AI_VIDEO_MODELS,
-  INITIAL_AI_VIDEO_FILES,
+  AI_VIDEO_SUPPORTED_TEXT,
+  AiVideoBatchResult,
   AiVideoFileItem,
-  AiVideoModelPreset,
-  fetchAiVideoWorkspace,
+  collectAiVideoFolderFiles,
+  executeAiVideoBatch,
+  expandAiVideoInputPaths,
+  formatAiVideoError,
   formatBytes,
+  importedFileToAiVideoItem,
+  isAiVideoHostReady,
   openAiVideoLocation,
-  runAiVideoBatch
+  pickAiVideoFolder,
+  selectAiVideoFiles
 } from './logic.js'
-import { isRealElectronHost } from './native-ipc.js'
 
 export * from './logic.js'
 
@@ -37,6 +54,39 @@ const FPS_LABEL_MAP: Record<string, string> = {
   source: '保持原帧率'
 }
 
+interface LegacyEventBridge {
+  ztools?: {
+    events?: {
+      on?: (eventName: string, handler: (raw: unknown) => void) => (() => void) | void
+    }
+  }
+}
+
+interface ImportProgressState {
+  active: boolean
+  visitedDirs: number
+  matchedFiles: number
+}
+
+const IDLE_IMPORT_STATE: ImportProgressState = { active: false, visitedDirs: 0, matchedFiles: 0 }
+
+function renderVideoSize(sizeBytes: number | null): string {
+  return sizeBytes === null ? '大小未识别' : formatBytes(sizeBytes)
+}
+
+function summarizeSelectedVideoSize(selected: readonly AiVideoFileItem[]): string {
+  if (selected.length === 0) return '0 B'
+  let sum = 0
+  let known = false
+  for (const item of selected) {
+    if (item.sizeBytes !== null) {
+      sum += item.sizeBytes
+      known = true
+    }
+  }
+  return known ? formatBytes(sum) : '大小未识别'
+}
+
 export function AiVideoCommand() {
   const [searchText, setSearchText] = useState('')
   const [activeModelId, setActiveModelId] = useState<string>(AI_VIDEO_MODELS[0].id)
@@ -44,85 +94,318 @@ export function AiVideoCommand() {
   const [targetResolution, setTargetResolution] = useState<'4k_2160p' | '2k_1440p' | '1080p_fhd'>('4k_2160p')
   const [videoEncoder, setVideoEncoder] = useState<'hevc_nvenc' | 'h264' | 'av1'>('hevc_nvenc')
   const [sceneChangeProtection, setSceneChangeProtection] = useState<boolean>(true)
-  const isRealHost = isRealElectronHost()
-  const initialFiles = isRealHost ? [] : INITIAL_AI_VIDEO_FILES
-  const [files, setFiles] = useState<AiVideoFileItem[]>(initialFiles)
-  const [checkedIds, setCheckedIds] = useState<string[]>(initialFiles.map(f => f.id))
-  const [models, setModels] = useState<AiVideoModelPreset[]>(AI_VIDEO_MODELS)
-  const [, setScannedDirs] = useState<string[]>([])
-  const [isLoading, setIsLoading] = useState(false)
+  const [files, setFiles] = useState<AiVideoFileItem[]>([])
+  const [checkedIds, setCheckedIds] = useState<string[]>([])
+  const [importState, setImportState] = useState<ImportProgressState>(IDLE_IMPORT_STATE)
+  const [isProcessing, setIsProcessing] = useState(false)
+  const [processingIds, setProcessingIds] = useState<string[]>([])
 
-  async function refreshWorkspace(showIndicator = false) {
-    if (showIndicator) setIsLoading(true)
+  const filesRef = useRef<AiVideoFileItem[]>([])
+  const mountedRef = useRef(true)
+  const processingRef = useRef(false)
+  const processingSetRef = useRef<Set<string>>(new Set())
+  const batchTokenRef = useRef(0)
+  const abortRef = useRef<AbortController | null>(null)
+
+  const syncFiles = (compute: (current: AiVideoFileItem[]) => AiVideoFileItem[]) => {
+    const updated = compute(filesRef.current)
+    filesRef.current = updated
+    setFiles(updated)
+    return updated
+  }
+
+  const runImportPipeline = async (
+    task: (ctx: { token: number; signal: AbortSignal; report: (p: { visitedDirs: number; matchedFiles: number }) => void }) => Promise<FileImportResult | null>,
+    markBusyImmediately: boolean
+  ) => {
+    if (!isAiVideoHostReady()) {
+      showToast({ style: Toast.Style.Failure, title: '导入失败', message: '需要在 ZTools 客户端中使用' })
+      return
+    }
+    abortRef.current?.abort()
+    const controller = new AbortController()
+    abortRef.current = controller
+    const token = ++batchTokenRef.current
+    if (markBusyImmediately) {
+      setImportState({ active: true, visitedDirs: 0, matchedFiles: 0 })
+    }
+    const report = (p: { visitedDirs: number; matchedFiles: number }) => {
+      if (mountedRef.current && batchTokenRef.current === token) {
+        setImportState({ active: true, visitedDirs: p.visitedDirs, matchedFiles: p.matchedFiles })
+      }
+    }
     try {
-      const ws = await fetchAiVideoWorkspace()
-      setFiles(ws.files)
-      setCheckedIds(ws.files.map(f => f.id))
-      setModels(ws.models)
-      setScannedDirs(ws.scannedDirs)
-      if (showIndicator) {
+      const result = await task({ token, signal: controller.signal, report })
+      if (!result || !mountedRef.current || batchTokenRef.current !== token) return
+      if (result.canceled) return
+      if (result.error) {
+        const failed = summarizeImport(result, { added: 0 }, AI_VIDEO_SUPPORTED_TEXT)
+        if (failed) showToast({ style: Toast.Style.Failure, title: failed.title, message: failed.message })
+        return
+      }
+      const incoming = result.files.map(importedFileToAiVideoItem)
+      const { merged, added, duplicates } = mergeByPath(filesRef.current, incoming, item => item.path)
+      if (added.length > 0) {
+        filesRef.current = merged
+        setFiles(merged)
+        setCheckedIds(prev => Array.from(new Set([...prev, ...added.map(item => item.id)])))
+      }
+      const summary = summarizeImport(result, { added: added.length, duplicates }, AI_VIDEO_SUPPORTED_TEXT)
+      if (summary) {
         showToast({
-          style: Toast.Style.Success,
-          title: 'AI 视频工作台已刷新',
-          message: `已就绪 ${ws.files.length} 个视频素材 · AI 处理引擎尚未接入`
+          style: summary.ok ? Toast.Style.Success : Toast.Style.Failure,
+          title: summary.title,
+          message: summary.message
         })
       }
+    } catch (err) {
+      if (mountedRef.current && batchTokenRef.current === token) {
+        showToast({ style: Toast.Style.Failure, title: '导入失败', message: formatAiVideoError(err) })
+      }
     } finally {
-      setIsLoading(false)
+      if (mountedRef.current && batchTokenRef.current === token) {
+        setImportState(IDLE_IMPORT_STATE)
+      }
     }
   }
 
+  const onPickVideoFiles = () =>
+    runImportPipeline(async () => selectAiVideoFiles(), false)
+
+  const onPickVideoFolder = () =>
+    runImportPipeline(async ({ token, signal, report }) => {
+      const picked = await pickAiVideoFolder()
+      if (!mountedRef.current || batchTokenRef.current !== token) return null
+      if (picked.canceled) return null
+      if (picked.error || !picked.folderPath) {
+        return {
+          files: [],
+          ignored: 0,
+          truncated: false,
+          failedDirs: [],
+          canceled: false,
+          error: picked.error || '没有选择文件夹'
+        }
+      }
+      if (isVolumeRoot(picked.folderPath)) {
+        const ok = await confirmAlert({
+          title: `确认导入整个磁盘「${picked.folderPath}」？`,
+          message: '磁盘根目录文件数量较多，将递归最多 5 层导入前 500 个支持的视频与参考图。',
+          primaryAction: { title: '继续导入', style: 'default' }
+        })
+        if (!ok || !mountedRef.current || batchTokenRef.current !== token) return null
+      }
+      setImportState({ active: true, visitedDirs: 0, matchedFiles: 0 })
+      return collectAiVideoFolderFiles(picked.folderPath, { signal, onProgress: report })
+    }, false)
+
+  const onInputDropOrPaste = (input: NormalizedFileInput) =>
+    runImportPipeline(
+      async ({ signal, report }) =>
+        expandAiVideoInputPaths(input.paths, { knownDirectories: input.directories, signal, onProgress: report }),
+      true
+    )
+
   useEffect(() => {
-    refreshWorkspace(false)
+    mountedRef.current = true
+    const win = typeof window !== 'undefined' ? (window as unknown as LegacyEventBridge) : undefined
+    const unsubscribe = !isDeclarativeFileInputSupported()
+      ? win?.ztools?.events?.on?.('plugin_files_dropped', raw => {
+          const normalized = normalizeFileInput(raw)
+          if (normalized.paths.length > 0) void onInputDropOrPaste(normalized)
+        })
+      : undefined
+    return () => {
+      mountedRef.current = false
+      batchTokenRef.current += 1
+      abortRef.current?.abort()
+      abortRef.current = null
+      if (typeof unsubscribe === 'function') unsubscribe()
+    }
   }, [])
 
-  const activeModel = models.find(m => m.id === activeModelId) || AI_VIDEO_MODELS[0]
+  const fileInputProps = createImportInputProps(
+    input => {
+      void onInputDropOrPaste(input)
+    },
+    {
+      allowClipboardImage: true,
+      dropTitle: '拖入或粘贴视频 / 参考图 / 文件夹',
+      dropSubtitle: '支持 MP4、MKV、MOV、AVI、WEBM 等视频与参考图，文件夹自动递归导入'
+    }
+  )
 
-  async function handleRunBatchChecked() {
-    const selected = files.filter(f => checkedIds.includes(f.id))
-    if (selected.length === 0) {
+  const activeModel = AI_VIDEO_MODELS.find(m => m.id === activeModelId) || AI_VIDEO_MODELS[0]
+
+  const removeSingleItem = (itemId: string) => {
+    if (processingSetRef.current.has(itemId)) return
+    syncFiles(prev => prev.filter(item => item.id !== itemId))
+    setCheckedIds(prev => prev.filter(id => id !== itemId))
+  }
+
+  const clearVideoQueue = () => {
+    if (processingRef.current) {
+      showToast({ style: Toast.Style.Failure, title: '正在处理，完成后再清空' })
+      return
+    }
+    batchTokenRef.current += 1
+    abortRef.current?.abort()
+    abortRef.current = null
+    setImportState(IDLE_IMPORT_STATE)
+    syncFiles(() => [])
+    setCheckedIds([])
+  }
+
+  const applyBatchOutputs = (res: AiVideoBatchResult) => {
+    if (!mountedRef.current || res.outputs.length === 0) return
+    const byInputPath = new Map(res.outputs.map(o => [o.inputPath, o]))
+    syncFiles(prev =>
+      prev.map(item => {
+        const hit = byInputPath.get(item.path)
+        return hit ? { ...item, outputPath: hit.outputPath, outputSizeBytes: hit.sizeBytes } : item
+      })
+    )
+  }
+
+  const executeTargets = async (targets: AiVideoFileItem[], askConfirm: boolean) => {
+    if (processingRef.current) {
+      showToast({ style: Toast.Style.Failure, title: '正在处理，请等当前任务完成' })
+      return
+    }
+    if (targets.length === 0) {
       showToast({ style: Toast.Style.Failure, title: '请先勾选待增强的视频文件' })
       return
     }
-    const ok = await confirmAlert({
-      title: `确认对 ${selected.length} 个视频执行「${activeModel.title}」？`,
-      message: `引擎: ${activeModel.modelEngine} · 帧率: ${FPS_LABEL_MAP[targetFps]} · 分辨率: ${RES_LABEL_MAP[targetResolution]}`,
-      primaryAction: { title: '开始批量 AI 视频增强', style: 'default' }
-    })
-    if (!ok) return
+    if (askConfirm) {
+      const ok = await confirmAlert({
+        title: `确认对 ${targets.length} 个视频执行「${activeModel.title}」？`,
+        message: `引擎: ${activeModel.modelEngine} · 帧率: ${FPS_LABEL_MAP[targetFps]} · 分辨率: ${RES_LABEL_MAP[targetResolution]}`,
+        primaryAction: { title: '开始批量 AI 视频增强', style: 'default' }
+      })
+      if (!ok) return
+    }
 
-    const res = await runAiVideoBatch(selected, {
-      modelId: activeModel.id,
-      targetFps,
-      targetResolution,
-      videoEncoder,
-      sceneChangeProtection
-    })
+    const ids = targets.map(t => t.id)
+    processingRef.current = true
+    processingSetRef.current = new Set(ids)
+    setIsProcessing(true)
+    setProcessingIds(ids)
+
+    let res: AiVideoBatchResult
+    try {
+      res = await executeAiVideoBatch(
+        targets,
+        {
+          modelId: activeModel.id,
+          targetFps,
+          targetResolution,
+          videoEncoder,
+          sceneChangeProtection
+        },
+        undefined,
+        {
+          shouldProcess: item => mountedRef.current && filesRef.current.some(cur => cur.id === item.id)
+        }
+      )
+    } catch (err) {
+      if (mountedRef.current) {
+        showToast({ style: Toast.Style.Failure, title: 'AI 视频增强失败', message: formatAiVideoError(err) })
+      }
+      return
+    } finally {
+      processingRef.current = false
+      processingSetRef.current = new Set()
+      if (mountedRef.current) {
+        setIsProcessing(false)
+        setProcessingIds([])
+      }
+    }
+
+    if (!mountedRef.current) return
+    applyBatchOutputs(res)
+
     if (!res.ok) {
-      showToast({ style: Toast.Style.Failure, title: 'AI 视频增强失败', message: res.error || '推理引擎返回错误' })
+      showToast({
+        style: Toast.Style.Failure,
+        title: targets.length === 1 ? `增强 ${targets[0].name} 失败` : 'AI 视频增强失败',
+        message: res.error || '推理引擎返回错误'
+      })
       return
     }
-    showToast({
-      style: Toast.Style.Success,
-      title: `已提交 ${res.processedCount} 个 AI 视频增强任务`,
-      message: `${activeModel.tag} · ${FPS_LABEL_MAP[targetFps]} · ${RES_LABEL_MAP[targetResolution]}`
-    })
+
+    if (targets.length === 1) {
+      const outRes = targetResolution === '4k_2160p' ? '4K' : targetResolution === '2k_1440p' ? '2K' : '1080P'
+      const outFps = targetFps === 'source' ? '原帧率' : targetFps.toUpperCase()
+      showToast({
+        style: Toast.Style.Success,
+        title: `已启动 ${targets[0].name} AI 补帧与超分`,
+        message: `${activeModel.tag} (${outRes} ${outFps})`
+      })
+    } else {
+      showToast({
+        style: Toast.Style.Success,
+        title: `已提交 ${res.processedCount} 个 AI 视频增强任务`,
+        message: `${activeModel.tag} · ${FPS_LABEL_MAP[targetFps]} · ${RES_LABEL_MAP[targetResolution]}`
+      })
+    }
   }
 
   const selectedFiles = files.filter(f => checkedIds.includes(f.id))
-  const totalBytes = selectedFiles.reduce((s, f) => s + f.sizeBytes, 0)
+  const totalSizeText = summarizeSelectedVideoSize(selectedFiles)
   const q = searchText.trim().toLowerCase()
   const filteredFiles = files.filter(
     f => !q || f.name.toLowerCase().includes(q) || f.path.toLowerCase().includes(q)
   )
+  const allFilteredChecked = filteredFiles.length > 0 && filteredFiles.every(f => checkedIds.includes(f.id))
+  const someFilteredChecked = filteredFiles.some(f => checkedIds.includes(f.id))
 
-  const maxVidBytes = Math.max(1, filteredFiles[0]?.sizeBytes || 1)
+  const toggleSelectAll = () => {
+    if (filteredFiles.length === 0) return
+    const visibleIds = filteredFiles.map(f => f.id)
+    if (allFilteredChecked) {
+      const drop = new Set(visibleIds)
+      setCheckedIds(prev => prev.filter(id => !drop.has(id)))
+    } else {
+      setCheckedIds(prev => Array.from(new Set([...prev, ...visibleIds])))
+    }
+  }
+
+  let summaryText = `队列已选 ${selectedFiles.length}/${files.length} 个视频 (${totalSizeText}) · 模型: ${activeModel.tag} · 输出 ${RES_LABEL_MAP[targetResolution]} @ ${FPS_LABEL_MAP[targetFps]} · 清空列表 Ctrl+Shift+Backspace`
+  if (importState.active) {
+    summaryText = `正在导入：已读取 ${importState.visitedDirs} 个文件夹，找到 ${importState.matchedFiles} 个文件`
+  } else if (isProcessing) {
+    summaryText = '正在处理视频…'
+  } else if (files.length === 0) {
+    summaryText = '尚未添加文件 · 可选择文件、文件夹，或直接拖入'
+  }
+
+  const emptyText = !isAiVideoHostReady()
+    ? '需要在 ZTools 客户端中使用'
+    : importState.active
+      ? '正在导入视频…'
+      : q
+        ? '当前队列暂无匹配视频'
+        : '尚未添加文件 · 可选择文件、文件夹，或直接拖入 / 粘贴视频或参考图'
+
+  const maxKnownBytes = filteredFiles.reduce((max, f) => Math.max(max, f.sizeBytes ?? 0), 0)
   const rightQueueItems = filteredFiles.map(f => {
     const isChecked = checkedIds.includes(f.id)
-    const volRatio = Math.max(10, Math.min(100, Math.round((f.sizeBytes / maxVidBytes) * 100)))
+    const isItemRunning = processingIds.includes(f.id)
     const sourceFpsStr = f.sourceFps === null ? '帧率未读取' : `${f.sourceFps}fps`
     const outFpsStr = targetFps === 'source' ? '原帧率' : targetFps.toUpperCase()
     const outResShort = targetResolution === '4k_2160p' ? '4K' : targetResolution === '2k_1440p' ? '2K' : '1080P'
+
+    const accessories: ListItemAccessory[] = []
+    if (f.sizeBytes !== null && maxKnownBytes > 0) {
+      const volRatio = Math.max(10, Math.min(100, Math.round((f.sizeBytes / maxKnownBytes) * 100)))
+      accessories.push({ progress: { value: volRatio } })
+    }
+    accessories.push({
+      tag: {
+        value: f.outputPath ? `已输出 · ${outResShort}` : `→ ${outResShort} · ${outFpsStr}`
+      }
+    })
+    accessories.push({ text: renderVideoSize(f.sizeBytes) })
 
     return List.Item({
       id: f.id,
@@ -131,67 +414,38 @@ export function AiVideoCommand() {
       checkable: true,
       checked: isChecked,
       onCheckChange: c => {
-        if (c) {
-          setCheckedIds(Array.from(new Set([...checkedIds, f.id])))
-        } else {
-          setCheckedIds(checkedIds.filter(id => id !== f.id))
-        }
+        setCheckedIds(c ? Array.from(new Set([...checkedIds, f.id])) : checkedIds.filter(id => id !== f.id))
       },
       icon: {
         source: Icon.Video
       },
-      accessories: [
-        {
-          progress: {
-            value: volRatio
-          }
-        },
-        {
-          tag: {
-            value: `→ ${outResShort} · ${outFpsStr}`
-          }
-        },
-        { text: formatBytes(f.sizeBytes) }
-      ],
+      accessories,
       actions: ActionPanel({
         title: f.name,
         children: [
           Action({
-            title: `开始批量 AI 视频增强 (${checkedIds.length}项)`,
+            title: `开始批量 AI 视频增强 (${selectedFiles.length}项)`,
             icon: Icon.Bolt,
-            onAction: handleRunBatchChecked
+            onAction: () => {
+              void executeTargets(selectedFiles, true)
+            }
           }),
           Action({
             title: '在资源管理器定位',
             icon: Icon.Folder,
-            onAction: () => {
-              openAiVideoLocation(f.path)
+            onAction: async () => {
+              const target = f.outputPath || f.path
+              const ok = await openAiVideoLocation(target)
+              if (!ok) {
+                showToast({ style: Toast.Style.Failure, title: '无法在资源管理器定位', message: target })
+              }
             }
           }),
           Action({
             title: `仅对当前视频执行「${activeModel.tag}」`,
             icon: Icon.Play,
-            onAction: async () => {
-              const res = await runAiVideoBatch([f], {
-                modelId: activeModel.id,
-                targetFps,
-                targetResolution,
-                videoEncoder,
-                sceneChangeProtection
-              })
-              if (!res.ok) {
-                showToast({
-                  style: Toast.Style.Failure,
-                  title: `增强 ${f.name} 失败`,
-                  message: res.error || '推理引擎返回异常'
-                })
-                return
-              }
-              showToast({
-                style: Toast.Style.Success,
-                title: `已启动 ${f.name} AI 补帧与超分`,
-                message: `${activeModel.tag} (${outResShort} ${outFpsStr})`
-              })
+            onAction: () => {
+              void executeTargets([f], false)
             }
           }),
           Action({
@@ -202,6 +456,50 @@ export function AiVideoCommand() {
               await Clipboard.copy(cmd)
               showToast({ style: Toast.Style.Success, title: '已复制 AI 视频推理命令' })
             }
+          }),
+          ActionPanel.Section({
+            title: '列表',
+            children: [
+              ...(isItemRunning
+                ? []
+                : [
+                    Action({
+                      title: '从列表移除',
+                      icon: Icon.Minus,
+                      shortcut: { modifiers: ['ctrl'], key: 'backspace' },
+                      onAction: () => removeSingleItem(f.id)
+                    })
+                  ]),
+              Action({
+                title: '选择文件…',
+                icon: Icon.Document,
+                shortcut: { modifiers: ['ctrl'], key: 'o' },
+                onAction: () => {
+                  void onPickVideoFiles()
+                }
+              }),
+              Action({
+                title: '选择文件夹…',
+                icon: Icon.Folder,
+                shortcut: { modifiers: ['ctrl', 'shift'], key: 'o' },
+                onAction: () => {
+                  void onPickVideoFolder()
+                }
+              }),
+              Action({
+                title: allFilteredChecked ? '取消全选' : '全选',
+                icon: Icon.Checkmark,
+                shortcut: { modifiers: ['ctrl'], key: 'a' },
+                onAction: toggleSelectAll
+              }),
+              Action({
+                title: '清空列表',
+                icon: Icon.Trash,
+                style: Action.Style.Destructive,
+                shortcut: { modifiers: ['ctrl', 'shift'], key: 'backspace' },
+                onAction: clearVideoQueue
+              })
+            ]
           })
         ]
       })
@@ -209,10 +507,47 @@ export function AiVideoCommand() {
   })
 
   return List({
+    ...fileInputProps,
     searchBarPlaceholder: '搜索待增强视频、目录或 AI 视频模型 (RIFE 60fps / 120fps / Real-CUGAN 4K)...',
     onSearchTextChange: setSearchText,
     isShowingDetail: false,
-    isLoading,
+    isLoading: importState.active || isProcessing,
+    actions: ActionPanel({
+      children: [
+        Action({
+          title: '选择文件…',
+          icon: Icon.Document,
+          shortcut: { modifiers: ['ctrl'], key: 'o' },
+          onAction: () => {
+            void onPickVideoFiles()
+          }
+        }),
+        Action({
+          title: '选择文件夹…',
+          icon: Icon.Folder,
+          shortcut: { modifiers: ['ctrl', 'shift'], key: 'o' },
+          onAction: () => {
+            void onPickVideoFolder()
+          }
+        }),
+        ...(files.length > 0
+          ? [
+              ActionPanel.Section({
+                title: '列表',
+                children: [
+                  Action({
+                    title: '清空列表',
+                    icon: Icon.Trash,
+                    style: Action.Style.Destructive,
+                    shortcut: { modifiers: ['ctrl', 'shift'], key: 'backspace' },
+                    onAction: clearVideoQueue
+                  })
+                ]
+              })
+            ]
+          : [])
+      ]
+    }),
     searchBarAccessory: List.Dropdown({
       tooltip: '选择 4 大 AI 视频模型',
       value: activeModelId,
@@ -225,14 +560,27 @@ export function AiVideoCommand() {
       )
     }),
     filterBar: FilterBar({
-      summaryText: `队列已选 ${checkedIds.length}/${files.length} 个视频 (${formatBytes(totalBytes)}) · 模型: ${activeModel.tag} · 输出 ${RES_LABEL_MAP[targetResolution]} @ ${FPS_LABEL_MAP[targetFps]}`,
+      summaryText,
       actions: [
         {
-          id: 'rescan-ai-video',
-          label: '重新扫描队列',
-          title: '重新扫描队列',
+          id: 'pick-files',
+          label: '选择文件',
+          title: '选择文件',
+          icon: Icon.Document,
           style: 'secondary',
-          onAction: () => refreshWorkspace(true)
+          onAction: () => {
+            void onPickVideoFiles()
+          }
+        },
+        {
+          id: 'pick-folder',
+          label: '选择文件夹',
+          title: '选择文件夹',
+          icon: Icon.Folder,
+          style: 'secondary',
+          onAction: () => {
+            void onPickVideoFolder()
+          }
         }
       ]
     }),
@@ -298,29 +646,30 @@ export function AiVideoCommand() {
           { label: '目标帧率', value: FPS_LABEL_MAP[targetFps] || '60 FPS' },
           { label: '目标分辨率', value: RES_LABEL_MAP[targetResolution] || '4K UHD' },
           { label: '硬件编码器', value: videoEncoder.toUpperCase() },
-          { label: '已选队列', value: `${checkedIds.length} / ${files.length} 项` }
+          { label: '已选队列', value: `${selectedFiles.length} / ${files.length} 项` }
         ]
       }
     },
     subList: {
-      title: '待增强视频文件队列 (按体积降序，勾选或按 ↵ 立即开始 AI 补帧与超分)',
-      subtitle: `${filteredFiles.length} 项 · 原始 ${formatBytes(totalBytes)} · 目标 ${RES_LABEL_MAP[targetResolution]} @ ${FPS_LABEL_MAP[targetFps]}`,
+      title: '待增强视频文件队列 (勾选或按 ↵ 立即开始 AI 补帧与超分)',
+      subtitle: `${filteredFiles.length} 项 · 原始 ${totalSizeText} · 目标 ${RES_LABEL_MAP[targetResolution]} @ ${FPS_LABEL_MAP[targetFps]}`,
       checkable: filteredFiles.length > 0,
-      checked:
-        filteredFiles.length > 0 && filteredFiles.every(f => checkedIds.includes(f.id))
-          ? true
-          : filteredFiles.some(f => checkedIds.includes(f.id))
-          ? 'indeterminate'
-          : false,
+      checked: allFilteredChecked ? true : someFilteredChecked ? 'indeterminate' : false,
       onCheckChange: checked => {
-        setCheckedIds(checked ? filteredFiles.map(f => f.id) : [])
+        const visibleIds = filteredFiles.map(f => f.id)
+        if (checked) {
+          setCheckedIds(prev => Array.from(new Set([...prev, ...visibleIds])))
+        } else {
+          const drop = new Set(visibleIds)
+          setCheckedIds(prev => prev.filter(id => !drop.has(id)))
+        }
       },
-      emptyText: '当前队列暂无匹配视频',
+      emptyText,
       items: rightQueueItems
     },
     children: [
       List.Section({
-        title: `本机待增强视频队列 (${filteredFiles.length})`,
+        title: `待增强视频队列 (${filteredFiles.length})`,
         children: rightQueueItems
       })
     ]
@@ -328,4 +677,3 @@ export function AiVideoCommand() {
 }
 
 export default AiVideoCommand
-

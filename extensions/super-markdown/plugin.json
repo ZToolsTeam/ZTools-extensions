@@ -1,14 +1,72 @@
 {
   "id": "super-markdown",
-  "name": "Markdown 即时阅读与大纲笔记",
-  "description": "Markdown 预览、大纲提取与字数统计",
-  "version": "1.0.0",
-  "revoked": true,
-  "revokedReason": "功能未完成（只有示例数据）",
+  "name": "Markdown 阅读、大纲与转 Word 工作台",
+  "description": "本地授权目录或单个 Markdown 文档、剪贴板与在线编辑的即时检索、标题大纲跳转、字数与阅读时长统计、数学公式安全预览，以及公文/商务/学术排版富文本复制与 Word (.docx) 导出",
+  "version": "1.2.0",
+  "minAppVersion": "1.3.0.0",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
-  "permissions": [],
+  "category": [
+    "办公效率"
+  ],
+  "categoryId": "productivity",
+  "keywords": [
+    "markdown",
+    "md",
+    "大纲",
+    "文档阅读",
+    "字数统计",
+    "公式预览",
+    "导出docx",
+    "outline",
+    "reader",
+    "AI文档转Word",
+    "markdown转word",
+    "md转word",
+    "转docx",
+    "导出word",
+    "chatgpt转word",
+    "deepseek转word",
+    "文档转换",
+    "复制为word格式",
+    "剪贴板转word"
+  ],
+  "permissions": [
+    "fs",
+    "dialog",
+    "clipboard"
+  ],
+  "requireAdmin": false,
+  "nativeComponents": [],
+  "features": [
+    {
+      "code": "markdown-workbench",
+      "explain": "打开本地 Markdown 文件或目录、读取剪贴板或编辑文本，进行大纲跳转、预览与导出 Word (.docx)",
+      "cmds": [
+        "markdown阅读",
+        "md大纲",
+        "markdown预览",
+        "super markdown",
+        "md reader",
+        "md转word",
+        "ai转word",
+        "markdown转word",
+        "deepseek转word",
+        "导出word",
+        "md to docx"
+      ]
+    },
+    {
+      "code": "markdown-clipboard-fast",
+      "explain": "读取剪贴板 Markdown，按公文风格一键转换并复制为 Word 富文本",
+      "cmds": [
+        "复制为word格式",
+        "剪贴板转word",
+        "快速排版粘贴"
+      ]
+    }
+  ],
   "targets": [
     {
       "id": "windows-electron-any",
@@ -23,5 +81,53 @@
       "arch": "any"
     }
   ],
-  "nativeComponents": []
+  "defaultLocale": "zh-CN",
+  "i18n": {
+    "en-US": {
+      "name": "Markdown Reader, Outline & Word Export",
+      "description": "Open local Markdown files or folders, load from clipboard, or edit inline for fast search, heading outline navigation, word count analytics, safe math preview, formal/business/academic rich-text copy, and Word (.docx) export.",
+      "keywords": [
+        "markdown",
+        "reader",
+        "outline",
+        "word count",
+        "math",
+        "preview",
+        "docx",
+        "export",
+        "word",
+        "convert",
+        "office",
+        "markdown to word",
+        "md to docx",
+        "export word",
+        "convert markdown",
+        "ai to word",
+        "office export"
+      ],
+      "features": {
+        "markdown-workbench": {
+          "explain": "Open local Markdown files or folders, load clipboard or edit text for outline navigation, preview, and Word (.docx) export",
+          "cmds": [
+            "markdown reader",
+            "markdown outline",
+            "md preview",
+            "super markdown",
+            "md to word",
+            "markdown to word",
+            "md to docx",
+            "export word"
+          ]
+        },
+        "markdown-clipboard-fast": {
+          "explain": "Convert clipboard Markdown to formatted rich text ready to paste into Word",
+          "cmds": [
+            "copy for word",
+            "clipboard to word",
+            "rich text paste"
+          ]
+        }
+      }
+    }
+  }
 }

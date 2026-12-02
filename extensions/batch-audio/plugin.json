@@ -1,8 +1,9 @@
 {
   "id": "batch-audio",
   "name": "音频转换",
-  "description": "支持选择文件、选择文件夹或拖入 MP3/FLAC/WAV/AAC 等音频文件，进行批量格式转换、音量均衡调节、静音片段裁剪与多段音频合并",
-  "version": "2.0.13",
+  "description": "支持选择文件、选择文件夹或拖入 MP3/FLAC/WAV/AAC/OGG 等音频文件，通过宿主媒体引擎进行音频探测、批量格式转换、采样率/码率/声道调节，以及按能力开放的音量增益、淡入淡出与变速处理",
+  "version": "2.1.0",
+  "minAppVersion": "1.3.0.0",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -14,11 +15,16 @@
     "media",
     "productivity"
   ],
+  "requiredCapabilities": [
+    "media.probe",
+    "media.transcode"
+  ],
   "permissions": [
     "fs",
-    "audio",
     "dialog",
-    "shell"
+    "shell",
+    "media.read",
+    "media.process"
   ],
   "requireAdmin": false,
   "nativeComponents": [],
@@ -30,12 +36,11 @@
       "arch": "any"
     }
   ],
-  "minAppVersion": "1.1.8.9",
   "defaultLocale": "zh-CN",
   "i18n": {
     "en-US": {
       "name": "Batch Audio Converter",
-      "description": "Import MP3, FLAC, WAV, AAC, and other audio files via file picker, folder, or drag-and-drop for batch format conversion, volume normalization, silence trimming, and audio merging.",
+      "description": "Import MP3, FLAC, WAV, AAC, and OGG audio files via picker, folder, or drag-and-drop for probing, batch format conversion, sample rate/bitrate/channel tuning, plus capability-gated gain, fade, and speed adjustment.",
       "keywords": [
         "audio",
         "convert",
@@ -43,8 +48,14 @@
         "flac",
         "wav",
         "aac",
+        "ogg",
         "batch",
-        "merge"
+        "audio convert",
+        "m4a",
+        "batch audio",
+        "sound converter",
+        "music format",
+        "transcode"
       ],
       "screenshots": [
         {
@@ -60,5 +71,18 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "音频转换",
+    "格式转换",
+    "转mp3",
+    "转wav",
+    "转flac",
+    "音乐转换",
+    "声音转换",
+    "批量转音频",
+    "音频压缩",
+    "mp3",
+    "m4a"
   ]
 }

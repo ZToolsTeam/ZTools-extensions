@@ -141,7 +141,7 @@ export function JsonDetailView({
             <Detail.Metadata.Label title={t("metaSaved")} text={`${stats.compressionRatio}%`} icon={Icon.Checkmark} />
             <Detail.Metadata.Separator />
             <Detail.Metadata.TagList title={t("metaSyntax")}>
-              <Detail.Metadata.TagList.Item text={t("metaSyntaxValid")} color={Color.Green} icon={Icon.Check} />
+              <Detail.Metadata.TagList.Item text={t("metaSyntaxValid")} color={Color.SecondaryText} icon={Icon.Check} />
             </Detail.Metadata.TagList>
           </Detail.Metadata>
         ) : undefined
@@ -493,6 +493,7 @@ export default function JsonFormatCommand(props: { featureCode?: string } = {}) 
           <Action
             title={t("pasteClipboard")}
             icon={Icon.Clipboard}
+            shortcut={{ modifiers: ["ctrl", "shift"], key: "v" }}
             onAction={handleLoadClipboard}
           />
         </ActionPanel>
@@ -503,6 +504,7 @@ export default function JsonFormatCommand(props: { featureCode?: string } = {}) 
         title={t("inputTitle")}
         placeholder={codegen ? t("inputPlaceholderCodegen") : t("inputPlaceholderMain")}
         value={jsonText}
+        autoFocus={true}
         onChange={(val) => setJsonText(val)}
         error={
           outputError

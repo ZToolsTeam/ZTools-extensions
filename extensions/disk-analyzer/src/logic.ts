@@ -1,10 +1,9 @@
 import { scanRealDirectoryTree } from './directory-scan.js'
-import { probeRealDiskDrives, uniqueCapacityDrives, type RealDiskDriveInfo } from './volume-ipc.js'
-import { hostUpgradeError, isHostMethodMissing } from './host-compat.js'
+import { probeRealDiskDrivesWithStatus, uniqueCapacityDrives, type RealDiskDriveInfo } from './volume-ipc.js'
 import { t } from './i18n.js'
 /**
  * 磁盘空间分析业务逻辑
- * 读取磁盘分区容量 (system_get_disk_usage)、扫描分区与用户目录，
+ * 读取磁盘分区容量 (system_list_volumes)、扫描分区与用户目录，
  * 按 10 类文件类型分组统计体积，并可下钻到二级扩展名
  */
 
@@ -12,11 +11,8 @@ import {
   formatBytes as formatBinaryBytes,
   getRealFileSize,
   getRealSystemPath,
-  invokeDllPluginCapability,
   isRealElectronHost,
   listRealDirectoryContents,
-
-
   searchRealIndexedFiles,
   callHostTransport,
   showRealItemInFolder,
@@ -49,24 +45,6 @@ export function formatBytes(bytes: number, decimals = 1, mac: boolean = isMacPla
 
 /** 测试注入的宿主替身（与 callHostTransport 的 hostOverride 相同） */
 type HostOverride = Parameters<typeof callHostTransport>[2]
-
-export interface CapabilityActionItem {
-  id: string
-  title: string
-  subtitle: string
-  tag: string
-  method: string
-  params: Record<string, unknown>
-}
-
-export interface NativeInvocationResult {
-  ok: boolean
-  pluginName: string
-  method: string
-  data?: unknown
-  error?: string
-  fromFallback?: boolean
-}
 
 export interface DiskDriveItem {
   drive: string
@@ -249,12 +227,15 @@ export interface DiskAnalysisSnapshot {
   scannedEntries?: number
   /** 未能扫描的目录与原因（这些目录的内容不在结果里）；为空表示全部扫描成功 */
   failedScans: DiskScanFailure[]
+  /** 部分挂载卷读取失败（如 BitLocker 锁定分区） */
+  partialVolumes?: boolean
+  /** 部分挂载卷读取失败告警明细 */
+  volumeWarnings?: string[]
   totalCapacityBytes: number
   totalUsedBytes: number
   totalAvailableBytes: number
 }
 
-export const DLL_PLUGIN_NAME = 'AnalyzerPlugin'
 /** Windows：系统目录、卷影副本区与程序安装目录 */
 const WINDOWS_PROTECTED_PATTERN =
   /^(?:C:\\Windows(?:\\.*)?|C:\\System Volume Information(?:\\.*)?|C:\\Program Files(?:\\.*)?|C:\\Program Files \(x86\)(?:\\.*)?)$/i
@@ -276,58 +257,6 @@ export function getForbiddenReason(): string {
   return t('forbiddenReason')
 }
 
-export function getCapabilityItems(): CapabilityActionItem[] {
-  return [
-    {
-      id: 'disk-c-overview',
-      title: t('presetCOverviewTitle'),
-      subtitle: t('presetCOverviewSub'),
-      tag: t('presetCOverviewTag'),
-      method: 'StartScanAsync',
-      params: { drive: 'C:\\' }
-    },
-    {
-      id: 'disk-large-files',
-      title: t('presetLargeTitle'),
-      subtitle: t('presetLargeSub'),
-      tag: t('presetLargeTag'),
-      method: 'GetGroupFiles',
-      params: { minSizeMb: 500 }
-    },
-    {
-      id: 'disk-ext-stats',
-      title: t('presetExtTitle'),
-      subtitle: t('presetExtSub'),
-      tag: t('presetExtTag'),
-      method: 'GetExtensionStats',
-      params: { topN: 20 }
-    },
-    {
-      id: 'disk-drives-list',
-      title: t('presetDrivesTitle'),
-      subtitle: t('presetDrivesSub'),
-      tag: t('presetDrivesTag'),
-      method: 'GetAvailableDrives',
-      params: {}
-    }
-  ]
-}
-
-export function filterCapabilityItems(items: CapabilityActionItem[], query: string): CapabilityActionItem[] {
-  if (!Array.isArray(items)) return []
-  const q = typeof query === 'string' ? query.trim().toLowerCase() : ''
-  if (!q) return items
-  return items.filter(item => {
-    if (!item || typeof item.title !== 'string') return false
-    return (
-      item.title.toLowerCase().includes(q) ||
-      item.subtitle.toLowerCase().includes(q) ||
-      item.tag.toLowerCase().includes(q) ||
-      item.method.toLowerCase().includes(q)
-    )
-  })
-}
-
 export function formatDateTime(mtimeSeconds: number): string {
   if (!mtimeSeconds || !Number.isFinite(mtimeSeconds) || mtimeSeconds <= 0) return t('unknownTime')
   const ms = mtimeSeconds > 1e12 ? mtimeSeconds : mtimeSeconds * 1000
@@ -337,56 +266,6 @@ export function formatDateTime(mtimeSeconds: number): string {
   const mm = String(d.getMonth() + 1).padStart(2, '0')
   const dd = String(d.getDate()).padStart(2, '0')
   return `${yyyy}-${mm}-${dd}`
-}
-
-export function validateInvocationPayload(method: string, params: unknown): { valid: boolean; error?: string } {
-  if (typeof method !== 'string' || method.trim().length === 0) {
-    return { valid: false, error: t('invalidMethodEmpty') }
-  }
-  if (method.length > 128 || !/^[A-Za-z0-9_]+$/.test(method.trim())) {
-    return { valid: false, error: t('invalidMethodFormat') }
-  }
-  if (params === null || params === undefined || typeof params !== 'object' || Array.isArray(params)) {
-    return { valid: false, error: t('invalidParamsObject') }
-  }
-
-  const record = params as Record<string, unknown>
-  for (const [key, val] of Object.entries(record)) {
-    if (typeof val === 'string') {
-      if (val.length > 4096) {
-        return { valid: false, error: t('paramTooLong', { key }) }
-      }
-      if (FORBIDDEN_TARGET_PATTERN.test(val)) {
-        return { valid: false, error: t('securityIntercepted', { reason: getForbiddenReason() }) }
-      }
-    } else if (typeof val === 'number') {
-      if (!Number.isFinite(val) || val < -1000 || val > 100_000_000) {
-        return { valid: false, error: t('paramOutOfRange', { key }) }
-      }
-    }
-  }
-
-  return { valid: true }
-}
-
-export async function invokeNativeCapability(
-  method: string,
-  params: Record<string, unknown>,
-  hostBridge?: { dllplugin?: { call?: (plugin: string, fn: string, payload: unknown) => Promise<unknown> }; __isRealHost?: boolean }
-): Promise<NativeInvocationResult> {
-  const check = validateInvocationPayload(method, params)
-  if (!check.valid) {
-    throw new Error(resolveErrorMessage(check, t('paramValidateFailed')))
-  }
-  const res = await invokeDllPluginCapability(DLL_PLUGIN_NAME, method, params, hostBridge)
-  return {
-    ok: res.ok,
-    pluginName: DLL_PLUGIN_NAME,
-    method: method.trim(),
-    data: res.data ?? undefined,
-    error: res.error,
-    fromFallback: res.fromFallback
-  }
 }
 
 export function getGroupMetaById(groupId: OfficialFileTypeGroupId): OfficialFileTypeGroupMeta {
@@ -544,21 +423,26 @@ function extractDrivePrefix(filePath: string): string {
 
 /**
  * 读取挂载卷；个别卷读不到容量（BitLocker 锁定卷、断开的网络卷、损坏的磁盘映像等）时，
- * 其余卷照常返回，读不到的卷连同原因放在 errors 里由界面如实列出，不让整次分析失败。
- * 公共的 probeRealDiskDrives 遇到不完整列表直接报错，这里先去掉不完整标记再交给它校验每一卷的数据。
+ * 通过 probeRealDiskDrivesWithStatus 保留全部有效卷并透传告警，仅在无有效卷时抛错。
  */
-export async function probeDiskVolumesTolerant(hostOverride?: HostOverride): Promise<{ drives: RealDiskDriveInfo[]; errors: string[] }> {
-  const res = await callHostTransport<Record<string, unknown>>('system_list_volumes', {}, hostOverride)
-  if (!res.ok && isHostMethodMissing(res.error)) throw hostUpgradeError(t('volumeListFeature'))
-  if (!res.ok || !res.data || !Array.isArray(res.data.volumes)) throw new Error(resolveErrorMessage(res, t('volumeListUnavailable')))
-  const errors = res.data.partial
-    ? (Array.isArray(res.data.errors) && res.data.errors.length ? res.data.errors.map(String) : [t('someVolumeFailed')])
-    : []
-  if (!res.data.volumes.length && errors.length) throw new Error(t('noMountedVolumes', { detail: errors.join(t('pairSep')) }))
-  // 同一份宿主快照交给公共解析（校验每一卷的数据），不重复请求宿主
-  const snapshot = { ...res.data, partial: false, errors: [] }
-  const drives = await probeRealDiskDrives([], { system_list_volumes: () => snapshot } as unknown as HostOverride)
-  return { drives, errors }
+export async function probeDiskVolumesTolerant(
+  hostOverride?: HostOverride
+): Promise<{ drives: RealDiskDriveInfo[]; partial: boolean; warnings: string[]; errors: string[] }> {
+  try {
+    const result = await probeRealDiskDrivesWithStatus([], hostOverride)
+    return {
+      drives: result.drives,
+      partial: result.partial,
+      warnings: result.warnings,
+      errors: result.warnings
+    }
+  } catch (err) {
+    const typed = err as { code?: unknown; warnings?: unknown } | null
+    if (typed && typed.code === 'VOLUME_PARTIAL_EMPTY' && Array.isArray(typed.warnings) && typed.warnings.length > 0) {
+      throw new Error(t('noMountedVolumes', { detail: typed.warnings.map(String).join(t('pairSep')) }))
+    }
+    throw err
+  }
 }
 
 /**
@@ -578,6 +462,8 @@ export async function getSystemTempDir(hostOverride?: HostOverride): Promise<str
 /** 分区容量先行结果：卷容量几十毫秒就能读到，目录扫描可能要几十秒，界面先显示容量，不让 0 B 冒充真实数据 */
 export interface DiskVolumeSummary {
   drives: DiskDriveItem[]
+  partialVolumes?: boolean
+  volumeWarnings?: string[]
   totalCapacityBytes: number
   totalUsedBytes: number
   totalAvailableBytes: number
@@ -592,7 +478,8 @@ export async function fetchDiskAnalysisSnapshot(
   onVolumes?: (summary: DiskVolumeSummary) => void
 ): Promise<DiskAnalysisSnapshot> {
   // 1. 探测真实磁盘分区 (C:/ ~ G:/)
-  const { drives: rawDrives, errors: volumeErrors } = await probeDiskVolumesTolerant(hostOverride)
+  const { drives: rawDrives, partial: volumePartial, warnings: volumeWarnings } = await probeDiskVolumesTolerant(hostOverride)
+  const volumeErrors = volumeWarnings
   const drives: DiskDriveItem[] = rawDrives.map(d => ({
     drive: d.drive,
     label: d.label || d.drive,
@@ -608,7 +495,14 @@ export async function fetchDiskAnalysisSnapshot(
   const totalUsedBytes = capacityDrives.reduce((s, d) => s + d.usedBytes, 0)
   const totalAvailableBytes = capacityDrives.reduce((s, d) => s + d.availableBytes, 0)
   try {
-    onVolumes?.({ drives, totalCapacityBytes, totalUsedBytes, totalAvailableBytes })
+    onVolumes?.({
+      drives,
+      ...(volumePartial ? { partialVolumes: true } : {}),
+      ...(volumeWarnings.length > 0 ? { volumeWarnings } : {}),
+      totalCapacityBytes,
+      totalUsedBytes,
+      totalAvailableBytes
+    })
   } catch {
     // 界面回调出错不影响后续扫描
   }
@@ -708,11 +602,15 @@ export async function fetchDiskAnalysisSnapshot(
     }
     for (const [scanIndex, outcome] of settled.entries()) {
       if (outcome.status !== 'fulfilled') continue
+      const targetDir = realTargetDirs[scanIndex]!
       const res = outcome.value
-      if (res.truncated) sampled = true
+      if (res.truncated || res.approximate) sampled = true
+      if (res.error) {
+        failedScans.push({ path: targetDir, reason: describeScanFailure(targetDir, res.error) })
+      }
       scannedEntries += Number(res.visitedEntries) || 0
-      // 分区根目录扫描被截断时，文件只是最先遍历到的系统文件（如 /usr/bin），不代表大文件，只取其子目录体积
-      const isTruncatedDriveRoot = Boolean(res.truncated) && driveRoots.includes(realTargetDirs[scanIndex]!)
+      // 分区根目录扫描被截断时，保留非受保护的有效大文件并标记抽样；仅跳过受保护系统目录文件（如 /usr/bin、C:\Windows），避免系统碎片污染同时不丢弃数据盘（D:\、E:\ 等）大文件
+      const isTruncatedDriveRoot = Boolean(res.truncated) && driveRoots.includes(targetDir)
       if (Array.isArray(res.subdirs)) {
         for (const sub of res.subdirs) {
           if (!sub.path || sub.totalBytes <= 0) continue
@@ -730,9 +628,9 @@ export async function fetchDiskAnalysisSnapshot(
           })
         }
       }
-      if (isTruncatedDriveRoot) continue
       for (const f of res.files) {
         if (!f.isDir && f.size > 0) {
+          if (isTruncatedDriveRoot && FORBIDDEN_TARGET_PATTERN.test(toNativePath(f.path))) continue
           addFileEntry(f.path, f.size, f.mtime)
         }
       }
@@ -763,6 +661,8 @@ export async function fetchDiskAnalysisSnapshot(
     topDirectories,
     ...(sampled ? { sampled: true, scannedEntries } : {}),
     failedScans,
+    ...(volumePartial ? { partialVolumes: true } : {}),
+    ...(volumeWarnings.length > 0 ? { volumeWarnings } : {}),
     totalCapacityBytes,
     totalUsedBytes,
     totalAvailableBytes

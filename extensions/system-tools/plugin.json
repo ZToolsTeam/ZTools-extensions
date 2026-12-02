@@ -1,8 +1,9 @@
 {
   "id": "system-tools",
   "name": "系统工具",
-  "description": "把锁屏、睡眠、休眠、重启、关机、注销、系统音量与静音、显示隐藏文件、清空回收站、防止熄屏等系统操作集中在一个列表里，回车执行，重启、关机、注销和清空回收站执行前会确认",
-  "version": "2.0.11",
+  "description": "把锁屏、睡眠、休眠、重启、关机、注销、预设或自定义倒计时自动关机（可复制取消关机命令）、系统音量与静音、显示隐藏文件、清空回收站、防止熄屏等系统操作集中在一个列表里，回车执行，重启、关机、定时关机、注销和清空回收站执行前会确认",
+  "version": "2.1.0",
+  "minAppVersion": "1.1.8.0",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -22,7 +23,18 @@
     "音量",
     "隐藏文件",
     "回收站",
-    "防止熄屏"
+    "防止熄屏",
+    "清空回收站",
+    "深浅色切换",
+    "暗黑模式",
+    "系统命令",
+    "定时关机",
+    "倒计时关机",
+    "自动关机",
+    "取消关机",
+    "延迟关机",
+    "几分钟后关机",
+    "睡眠定时"
   ],
   "features": [
     {
@@ -48,10 +60,25 @@
         "清空回收站",
         "防止熄屏"
       ]
+    },
+    {
+      "code": "sys-shutdown-timer",
+      "explain": "按预设或自定义倒计时自动关机，并可复制取消关机命令",
+      "cmds": [
+        "定时关机",
+        "倒计时关机",
+        "自动关机",
+        "延时关机",
+        "延迟关机",
+        "取消关机",
+        "取消定时关机",
+        "停止关机"
+      ]
     }
   ],
   "permissions": [
-    "system"
+    "system",
+    "clipboard"
   ],
   "requireAdmin": false,
   "nativeComponents": [],
@@ -67,7 +94,7 @@
   "i18n": {
     "en-US": {
       "name": "System Commands",
-      "description": "Run common system actions from one list: lock, sleep, hibernate, restart, shutdown, sign out, volume/mute, toggle hidden files, empty Recycle Bin, and keep awake.",
+      "description": "Run common system actions from one list: lock, sleep, hibernate, restart, shutdown, sign out, preset or custom countdown auto-shutdown with a copyable cancel command, volume/mute, toggle hidden files, empty Recycle Bin, and keep awake.",
       "keywords": [
         "system",
         "lock",
@@ -76,7 +103,20 @@
         "shutdown",
         "volume",
         "mute",
-        "recycle bin"
+        "recycle bin",
+        "lock screen",
+        "empty trash",
+        "dark mode",
+        "system commands",
+        "power",
+        "timer",
+        "schedule",
+        "shutdown timer",
+        "auto shutdown",
+        "schedule shutdown",
+        "sleep timer",
+        "cancel shutdown",
+        "power off"
       ],
       "features": {
         "sys-power": {
@@ -99,6 +139,17 @@
             "hidden files",
             "empty trash",
             "prevent sleep"
+          ]
+        },
+        "sys-shutdown-timer": {
+          "explain": "Schedule automatic shutdown by countdown and copy the cancel command",
+          "cmds": [
+            "shutdown timer",
+            "auto shutdown",
+            "delayed shutdown",
+            "cancel shutdown",
+            "abort shutdown",
+            "stop shutdown"
           ]
         }
       },

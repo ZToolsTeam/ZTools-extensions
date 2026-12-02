@@ -1,7 +1,7 @@
 {
   "id": "id-watermark",
   "name": "防盗水印",
-  "version": "1.0.11",
+  "version": "1.0.12",
   "description": "本地为 JPG、PNG、WebP 图片添加斜向文字水印，保留原图，另存 PNG 新副本或复制图片",
   "author": "ZTools Team",
   "category": [
@@ -68,7 +68,12 @@
         "privacy",
         "image",
         "protect",
-        "stamp"
+        "stamp",
+        "id watermark",
+        "add watermark",
+        "photo watermark",
+        "privacy watermark",
+        "protect id"
       ],
       "features": {
         "id-watermark-workbench": {
@@ -102,5 +107,15 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "防盗水印",
+    "证件水印",
+    "身份证水印",
+    "加水印",
+    "图片水印",
+    "仅供办理",
+    "合同水印",
+    "打水印"
   ]
 }

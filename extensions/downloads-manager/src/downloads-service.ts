@@ -151,6 +151,36 @@ export function validateCustomDownloadDirPath(rawPath: string): { ok: boolean; n
   return { ok: true, normalizedPath: normalized }
 }
 
+/** 校验拖放/粘贴路径是否为有效目录，拦截普通文件直接传入 dir: 扫描 */
+export async function checkDroppedDirectoryPath(
+  rawPath: string,
+  hostOverride?: unknown
+): Promise<{ ok: boolean; normalizedPath?: string; error?: string }> {
+  const check = validateCustomDownloadDirPath(rawPath)
+  if (!check.ok || !check.normalizedPath) return check
+  const target = check.normalizedPath
+  const dirCheck = await callHostTransport<{ exists?: boolean }>(
+    'filesystem_directory_exists',
+    { path: target },
+    hostOverride
+  )
+  if (dirCheck.ok && typeof dirCheck.data?.exists === 'boolean') {
+    return dirCheck.data.exists
+      ? { ok: true, normalizedPath: target }
+      : { ok: false, error: t('errDropNotDirectory') }
+  }
+  const errRaw = String(dirCheck.error || '')
+  if (/\b(?:ENOTDIR|NOT_A_DIRECTORY)\b|not a directory|不是目录/i.test(errRaw)) {
+    return { ok: false, error: t('errDropNotDirectory') }
+  }
+  // 宿主未提供目录存在性检查时，拦截明显带有常见文件扩展名或临时后缀的路径，避免把普通文件塞给 dir:
+  const baseName = target.split(/[\\/]/).pop() || ''
+  if (baseName && (classifyDownloadFile(baseName) !== 'other' || isDownloadTemporaryOrHiddenFile(baseName))) {
+    return { ok: false, error: t('errDropNotDirectory') }
+  }
+  return { ok: true, normalizedPath: target }
+}
+
 /**
  * 读取客户端平台。办公 IM（微信 / QQ / 企业微信 / 钉钉 / 飞书）接收目录的自动发现只按 Windows 目录布局实现；
  * macOS 上这些应用把文件存在各自的沙盒容器里，读取需系统额外授权且布局随版本变化，因此不宣称支持。
@@ -275,7 +305,7 @@ function buildDownloadEntry(
 const HOST_SCAN_LIMIT = 200
 
 interface SearchFile { name?: string; path?: string; size?: number; sizeBytes?: number; mtime?: number; mtimeMs?: number; is_dir?: boolean; isDir?: boolean; isDirectory?: boolean }
-interface SearchResult { files?: SearchFile[]; total_matches?: number; truncated?: boolean; approximate?: boolean; success?: boolean }
+interface SearchResult { files?: SearchFile[]; total_matches?: number; truncated?: boolean; approximate?: boolean; degraded?: boolean; scan_error?: string; success?: boolean }
 
 export async function scanDownloadsDirectory(customDirOrOptions?: string | { customDirs?: string[]; maxFilesPerSource?: number; shouldContinue?: () => boolean }, hostOverride?: unknown): Promise<DownloadsDashboardSummary> {
   const preferences = await readDownloadPreferences(), pinned = new Set(preferences.pins)
@@ -289,13 +319,15 @@ export async function scanDownloadsDirectory(customDirOrOptions?: string | { cus
   let partial = false
   for (const source of sources) {
     if (typeof customDirOrOptions === 'object' && customDirOrOptions.shouldContinue?.() === false) throw new Error('SCAN_CANCELLED')
-    // 宿主 dir: 扫描会递归子目录并按体积从大到小返回；向宿主多要一些结果，再按修改时间取最近的 requested 个，
-    // 让“今天 / 近 7 天”的小文件不被大文件挤掉。结果仍不完整时如实标注“仅部分结果”。
-    const response = await callHostTransport<SearchResult>('system_search_files', { query: `dir:${source.path}`, limit: HOST_SCAN_LIMIT }, hostOverride)
+    // 宿主 dir: 扫描传 sortBy: 'mtime-desc' 按最新修改时间保留 Top-N，避免“今天 / 近 7 天”的小文件被大文件挤掉
+    const response = await callHostTransport<SearchResult>('system_search_files', { query: `dir:${source.path}`, limit: HOST_SCAN_LIMIT, sortBy: 'mtime-desc' }, hostOverride)
     if (!response.ok || response.data?.success === false || !Array.isArray(response.data?.files)) {
       scanIssues.push({ path: source.path, message: resolveErrorMessage(response, t('errScanInvalidData')) }); continue
     }
     const data = response.data
+    if (data.degraded === true) {
+      scanIssues.push({ path: source.path, message: t('errScanDegraded') }); continue
+    }
     if (data.truncated || data.approximate || (data.total_matches ?? 0) > data.files!.length || (data.files!.length >= HOST_SCAN_LIMIT && data.total_matches === undefined)) partial = true
     const sourceEntries: DownloadEntry[] = []
     for (const file of data.files!) {

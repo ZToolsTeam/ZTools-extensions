@@ -36,25 +36,20 @@ function createRealHostStub(handlers = {}) {
   return stub
 }
 
-test("disk-analyzer: 真实传输层与异常边界验证", async () => {
-  const failHost = createRealHostStub({})
-  const dllKillHost = createRealHostStub({
-    dllplugin_call: (payload) => {
-      assert.equal(payload.plugin, 'ProcessMonitorPlugin')
-      assert.equal(payload.func, 'TerminateProcessByPID')
-      return { success: true }
+test("disk-analyzer: 插件不再保留旧 AnalyzerPlugin DLL 调用入口", async () => {
+  assert.equal(diskAnalyzer.DLL_PLUGIN_NAME, undefined)
+  assert.equal(diskAnalyzer.invokeNativeCapability, undefined)
+  assert.equal(diskAnalyzer.getCapabilityItems, undefined)
+  assert.equal(diskAnalyzer.validateInvocationPayload, undefined)
+  const dllHost = createRealHostStub({
+    system_get_path: () => '/Users/tester/Downloads',
+    system_search_files: () => ({ files: [], subdirs: [], total_matches: 0 }),
+    dllplugin_call: () => {
+      throw new Error('不应调用旧 DLL 接口')
     }
   })
-  const diskCapFail = await diskAnalyzer.invokeNativeCapability('StartScan', { rootPath: 'C:\\' }, failHost)
-  assert.equal(diskCapFail.ok, false)
-  assert.equal(diskCapFail.data?.simulated, undefined)
-  const dllOkHost = createRealHostStub({
-    dllplugin_call: (payload) => ({
-      executed: true,
-      plugin: payload.plugin,
-      func: payload.func
-    })
-  })
+  await diskAnalyzer.fetchDiskAnalysisSnapshot(dllHost)
+  assert.equal(dllHost.calls.some((c) => c.channel === 'dllplugin_call'), false)
 })
 
 // ---- 宿主 dir: 扫描截断：如实标注抽样，不把抽样当全盘结果；macOS 额外扫描 ~/Library/Caches ----
@@ -116,4 +111,69 @@ test('disk-analyzer: 宿主完整扫描（未截断）时不标抽样；畸形�
   })
   const garbageSnap = await diskAnalyzer.fetchDiskAnalysisSnapshot(garbage)
   assert.equal(garbageSnap.sampled, undefined)
+})
+
+test('disk-analyzer: scanRealDirectoryTree 透传 scan_error 与顶层 approximate，非系统盘截断保留有效大文件，清单含 shell 权限', async () => {
+  const { scanRealDirectoryTree } = await import('../dist/directory-scan.js')
+  const host = createRealHostStub({
+    system_search_files: () => ({
+      success: true,
+      data: {
+        files: [{ name: 'big.iso', path: 'D:\\Videos\\big.iso', is_dir: false, size: 512 * 1024 * 1024, mtime: 1700000000 }],
+        subdirs: [],
+        truncated: true,
+        approximate: true,
+        visited_entries: 2000,
+        scan_error: '部分子目录无权限'
+      }
+    })
+  })
+  const tree = await scanRealDirectoryTree('D:\\', 100, host)
+  assert.equal(tree.approximate, true)
+  assert.equal(tree.error, '部分子目录无权限')
+
+  const manifest = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../plugin.json'), 'utf8'))
+  assert.ok(manifest.permissions.includes('shell'), 'plugin.json 必须声明 shell 权限')
+
+  // 验证真实宿主（无 hostOverride）下 Windows D:\ 截断仍保留非受保护大文件并标 sampled，且过滤受保护系统文件
+  const { createHost } = await import('../../shared/test-harness.mjs')
+  const realHost = createHost()
+  try {
+    realHost.ipc.system_list_volumes = async () => ({
+      volumes: [
+        { path: 'C:\\', label: 'OS', fileSystem: 'NTFS', totalBytes: 256e9, usedBytes: 120e9, availableBytes: 136e9 },
+        { path: 'D:\\', label: 'Data', fileSystem: 'NTFS', totalBytes: 512e9, usedBytes: 200e9, availableBytes: 312e9 }
+      ],
+      partial: false,
+      errors: []
+    })
+    realHost.ipc.system_get_path = async ({ name }) => ({ success: true, path: `C:\\Users\\Tester\\${name}` })
+    realHost.ipc.system_list_common_folders = async () => ({ folders: [] })
+    realHost.ipc.system_search_files = async ({ query }) => {
+      if (query === 'dir:D:\\') {
+        return {
+          files: [{ name: 'movie.mkv', path: 'D:\\Media\\movie.mkv', is_dir: false, size: 900 * 1024 * 1024, mtime: 1700000000 }],
+          subdirs: [],
+          truncated: true,
+          approximate: true,
+          visited_entries: 2000
+        }
+      }
+      if (query === 'dir:C:\\') {
+        return {
+          files: [{ name: 'kernel32.dll', path: 'C:\\Windows\\System32\\kernel32.dll', is_dir: false, size: 10 * 1024 * 1024, mtime: 1700000000 }],
+          subdirs: [],
+          truncated: true,
+          visited_entries: 2000
+        }
+      }
+      return { files: [], subdirs: [], truncated: false, visited_entries: 0 }
+    }
+    const snap = await diskAnalyzer.fetchDiskAnalysisSnapshot()
+    assert.equal(snap.sampled, true)
+    assert.ok(snap.files.some((f) => f.path === 'D:\\Media\\movie.mkv'), 'D:\\ 截断时应保留非受保护大文件')
+    assert.equal(snap.files.some((f) => f.path === 'C:\\Windows\\System32\\kernel32.dll'), false, '截断系统盘根的受保护系统文件应跳过')
+  } finally {
+    realHost.reset()
+  }
 })

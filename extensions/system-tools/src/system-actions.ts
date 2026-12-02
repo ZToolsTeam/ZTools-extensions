@@ -1,22 +1,23 @@
 /**
  * Windows 系统操作集合
- * 只收录客户端确实能执行的操作：电源与会话、系统声音、隐藏文件、回收站、防止熄屏。
+ * 只收录客户端确实能执行的操作：电源与会话、定时关机、系统声音、隐藏文件、回收站、防止熄屏。
  * 每项写明调用的客户端接口，执行结果以客户端的返回为准，失败如实报错。
  */
 
 import { Icon, confirmAlert } from "@ztools/declarative-ui";
 import { callHostTransport } from "./native-ipc.js";
 import { t } from "./i18n.js";
-import { resolveErrorMessage } from './error-i18n.js'
-import { SYSTEM_ACTION_ZH_KEYWORDS } from "./system-actions.zh-data.js";
+import { resolveErrorMessage } from "./error-i18n.js";
+import { SYSTEM_ACTION_ZH_KEYWORDS, buildScheduledShutdownZhKeywords } from "./system-actions.zh-data.js";
 
-export type SystemCategory = "power" | "audio" | "maintenance";
+export type SystemCategory = "power" | "schedule" | "audio" | "maintenance";
 
-/** 客户端执行方式：直接调用某个宿主方法 / 交给宿主内置的系统操作处理器 / 走 system_execute_action */
+/** 客户端执行方式：直接调用宿主方法 / 交给宿主内置系统操作处理器 / 走 system_execute_action / 复制命令由用户手动运行 */
 export type SystemActionInvoke =
   | { kind: "method"; method: string; params: Record<string, unknown> }
   | { kind: "system-actions"; func: string }
-  | { kind: "execute-action"; actionKey: string };
+  | { kind: "execute-action"; actionKey: string }
+  | { kind: "copy-command"; command: string };
 
 export interface SystemActionItem {
   id: string;
@@ -27,6 +28,8 @@ export interface SystemActionItem {
   /** 会结束会话、关闭程序或永久删除数据的操作：执行前必须确认 */
   destructive?: boolean;
   confirmationMessage?: string;
+  readonly timeoutSeconds?: number;
+  readonly equivalentCommand?: string;
   keywords?: string[];
   invoke: SystemActionInvoke;
 }
@@ -36,16 +39,109 @@ export interface SystemActionResult {
   executed: boolean;
   canceled?: boolean;
   message: string;
+  detail?: string;
 }
 
 export const SYSTEM_ACTIONS_PLUGIN = "SystemActionsPlugin";
+export const CANCEL_SHUTDOWN_COMMAND = "shutdown.exe /a";
+/** 客户端 system_shutdown 允许的最长倒计时（秒，24 小时） */
+export const MAX_SHUTDOWN_SECONDS = 86_400;
+/** 自定义定时关机允许的最大分钟数（24 小时） */
+export const MAX_SHUTDOWN_MINUTES = 1_440;
+
+const PRESET_SHUTDOWN_MINUTES = new Set<number>([10, 30, 60, 120]);
+const CUSTOM_SHUTDOWN_RE =
+  /^(?:(?:(?:定时关机|倒计时关机|自动关机|延迟关机|延时关机|关机)\s*)|(?:(?:shutdown(?:\s+timer)?|timer|schedule(?:\s+shutdown)?|power\s*off)\s+))?(\d+)(?:\s*(?:m|min|mins|minute|minutes|分|分钟)(?:\s*(?:后|后关机|关机|later)?)?|\s*(?:后关机|关机))?$/i;
+
 export function getHostRequiredMessage(): string {
   return t("hostRequired");
+}
+
+/** 返回可在命令提示符运行的等价定时关机命令 */
+export function getShutdownCliCommand(seconds: number): string {
+  const finite = Number.isFinite(seconds) ? seconds : 0;
+  const safeSeconds = Math.min(MAX_SHUTDOWN_SECONDS, Math.max(0, Math.floor(finite)));
+  return `shutdown.exe /s /t ${safeSeconds}`;
+}
+
+/** 计算倒计时结束时的预计时刻（HH:mm:ss） */
+export function calculateTargetTime(seconds: number, now: number = Date.now()): string {
+  const target = new Date(now + seconds * 1000);
+  const pad = (n: number) => n.toString().padStart(2, "0");
+  return `${pad(target.getHours())}:${pad(target.getMinutes())}:${pad(target.getSeconds())}`;
+}
+
+/** 生成含预计关机时刻与取消命令的确认提示文案 */
+export function formatShutdownConfirmMessage(seconds: number, now: number = Date.now()): string {
+  return t("shutdownConfirmMessage", {
+    minutes: Math.max(1, Math.round(seconds / 60)),
+    targetTime: calculateTargetTime(seconds, now),
+    cmd: CANCEL_SHUTDOWN_COMMAND
+  });
+}
+
+function formatDurationLabel(minutes: number): string {
+  return minutes > 0 && minutes % 60 === 0
+    ? t("unitHours", { count: minutes / 60 })
+    : t("unitMinutes", { count: minutes });
+}
+
+/** 构造预设或自定义倒计时关机操作项 */
+export function createScheduledShutdownAction(minutes: number, id?: string): SystemActionItem {
+  const actionId = id ?? `shutdown-${minutes}m`;
+  const seconds = minutes * 60;
+  const zhKeywords = SYSTEM_ACTION_ZH_KEYWORDS[actionId] ?? [];
+  return {
+    id: actionId,
+    category: "schedule",
+    icon: Icon.Clock,
+    destructive: true,
+    timeoutSeconds: seconds,
+    equivalentCommand: getShutdownCliCommand(seconds),
+    keywords: [
+      "shutdown",
+      "timer",
+      "schedule",
+      "auto shutdown",
+      "delayed shutdown",
+      `${minutes}m`,
+      `${minutes}min`,
+      ...buildScheduledShutdownZhKeywords(minutes),
+      ...zhKeywords
+    ],
+    invoke: { kind: "method", method: "system_shutdown", params: { force: false, timeout: seconds } },
+    get title() {
+      return t("shutdownAfterTitle", { label: formatDurationLabel(minutes) });
+    },
+    get description() {
+      return t("shutdownAfterDesc", { seconds });
+    },
+    get confirmationMessage() {
+      return formatShutdownConfirmMessage(seconds);
+    }
+  };
+}
+
+/** 解析用户输入的自定义定时关机分钟数（支持 45、45m、45分钟、定时关机 45，限定 1..1440） */
+export function parseCustomShutdownMinutes(query: string): number | null {
+  if (typeof query !== "string") return null;
+  const trimmed = query.trim();
+  if (!trimmed) return null;
+  const match = trimmed.match(CUSTOM_SHUTDOWN_RE);
+  if (!match) return null;
+  const minutes = Number(match[1]);
+  if (!Number.isInteger(minutes) || minutes < 1 || minutes > MAX_SHUTDOWN_MINUTES) {
+    return null;
+  }
+  return minutes;
 }
 
 export const CATEGORY_TITLES: Record<SystemCategory, string> = {
   get power() {
     return t("catPower");
+  },
+  get schedule() {
+    return t("catSchedule");
   },
   get audio() {
     return t("catAudio");
@@ -58,11 +154,12 @@ export const CATEGORY_TITLES: Record<SystemCategory, string> = {
 type SystemActionSpec = Omit<SystemActionItem, "title" | "description" | "confirmationMessage"> & {
   titleKey: Parameters<typeof t>[0];
   descKey: Parameters<typeof t>[0];
+  descParams?: Record<string, string | number>;
   confirmKey?: Parameters<typeof t>[0];
 };
 
 function createSystemAction(spec: SystemActionSpec): SystemActionItem {
-  const { titleKey, descKey, confirmKey, keywords, ...rest } = spec;
+  const { titleKey, descKey, descParams, confirmKey, keywords, ...rest } = spec;
   const zhKeywords = SYSTEM_ACTION_ZH_KEYWORDS[rest.id] ?? [];
   const item: SystemActionItem = {
     ...rest,
@@ -71,7 +168,7 @@ function createSystemAction(spec: SystemActionSpec): SystemActionItem {
       return t(titleKey);
     },
     get description() {
-      return t(descKey);
+      return t(descKey, descParams);
     },
     ...(confirmKey
       ? {
@@ -145,6 +242,21 @@ export const SYSTEM_ACTIONS: readonly SystemActionItem[] = Object.freeze([
     keywords: ["logout", "sign out"],
     invoke: { kind: "method", method: "system_logout", params: { force: false } }
   }),
+  createScheduledShutdownAction(10),
+  createScheduledShutdownAction(30),
+  createScheduledShutdownAction(60),
+  createScheduledShutdownAction(120),
+  createSystemAction({
+    id: "cancel-shutdown",
+    titleKey: "itemTitleCancelShutdown",
+    descKey: "itemDescCancelShutdown",
+    descParams: { cmd: CANCEL_SHUTDOWN_COMMAND },
+    category: "schedule",
+    icon: Icon.XMarkCircle,
+    equivalentCommand: CANCEL_SHUTDOWN_COMMAND,
+    keywords: ["cancel shutdown", "abort shutdown", "stop shutdown", "shutdown /a", CANCEL_SHUTDOWN_COMMAND],
+    invoke: { kind: "copy-command", command: CANCEL_SHUTDOWN_COMMAND }
+  }),
   createSystemAction({
     id: "toggle-mute",
     titleKey: "itemTitleToggleMute",
@@ -204,7 +316,7 @@ export const SYSTEM_ACTIONS: readonly SystemActionItem[] = Object.freeze([
 ]);
 
 /**
- * 按关键字与分类过滤
+ * 按关键字与分类过滤；在全部或定时关机分类下输入非预设分钟数时，自动在顶部生成自定义定时关机项
  */
 export function filterSystemActions(query: string, category?: string): SystemActionItem[] {
   let list = [...SYSTEM_ACTIONS];
@@ -213,13 +325,21 @@ export function filterSystemActions(query: string, category?: string): SystemAct
   }
   const q = typeof query === "string" ? query.trim().toLowerCase() : "";
   if (!q) return list;
-  return list.filter(
+  const matched = list.filter(
     (item) =>
       item.title.toLowerCase().includes(q) ||
       item.description.toLowerCase().includes(q) ||
       item.id.includes(q) ||
       Boolean(item.keywords?.some((k) => k.toLowerCase().includes(q)))
   );
+
+  if (!category || category === "all" || category === "schedule") {
+    const customMinutes = parseCustomShutdownMinutes(query);
+    if (customMinutes !== null && !PRESET_SHUTDOWN_MINUTES.has(customMinutes)) {
+      return [createScheduledShutdownAction(customMinutes, `shutdown-custom-${customMinutes}m`), ...matched];
+    }
+  }
+  return matched;
 }
 
 function isHostMissing(error: string | undefined): boolean {
@@ -261,11 +381,14 @@ async function callHost(
   if (invoke.kind === "execute-action") {
     return callHostTransport("system_execute_action", { actionKey: invoke.actionKey }, hostOverride);
   }
-  return callHostTransport(
-    "dllplugin_call",
-    { plugin: SYSTEM_ACTIONS_PLUGIN, func: invoke.func, params: {} },
-    hostOverride
-  );
+  if (invoke.kind === "system-actions") {
+    return callHostTransport(
+      "dllplugin_call",
+      { plugin: SYSTEM_ACTIONS_PLUGIN, func: invoke.func, params: {} },
+      hostOverride
+    );
+  }
+  return { ok: false, error: t("cannotCancelDirectly", { cmd: invoke.command }) };
 }
 
 /**
@@ -273,7 +396,7 @@ async function callHost(
  */
 export async function executeSystemAction(
   itemOrId: SystemActionItem | string,
-  options: { hostOverride?: Record<string, unknown> } = {}
+  options: { hostOverride?: Record<string, unknown>; now?: number } = {}
 ): Promise<SystemActionResult> {
   const item =
     typeof itemOrId === "string" ? SYSTEM_ACTIONS.find((a) => a.id === itemOrId) : itemOrId;
@@ -281,10 +404,32 @@ export async function executeSystemAction(
     return { success: false, executed: false, message: t("unknownAction", { id: String(itemOrId || "") }) };
   }
 
-  if (item.destructive) {
+  if (item.invoke.kind === "copy-command") {
+    return {
+      success: false,
+      executed: false,
+      message: t("cannotCancelDirectly", { cmd: item.invoke.command })
+    };
+  }
+
+  const isScheduledShutdown = item.timeoutSeconds !== undefined;
+  if (isScheduledShutdown) {
+    if (
+      !Number.isInteger(item.timeoutSeconds) ||
+      item.timeoutSeconds < 1 ||
+      item.timeoutSeconds > MAX_SHUTDOWN_SECONDS
+    ) {
+      return { success: false, executed: false, message: t("countdownRangeError") };
+    }
+  }
+
+  if (item.destructive || isScheduledShutdown) {
+    const confirmMessage = isScheduledShutdown
+      ? formatShutdownConfirmMessage(item.timeoutSeconds!, options.now)
+      : (item.confirmationMessage ?? t("confirmGeneric", { title: item.title }));
     const confirmed = await confirmAlert({
       title: item.title,
-      message: item.confirmationMessage ?? t("confirmGeneric", { title: item.title }),
+      message: confirmMessage,
       primaryAction: { title: t("confirmBtn"), style: "destructive" },
       dismissAction: { title: t("cancelBtn") }
     });
@@ -295,13 +440,37 @@ export async function executeSystemAction(
 
   const res = await callHost(item, options.hostOverride);
   if (!res.ok) {
-    const message = isHostMissing(res.error) ? t("hostRequired") : resolveErrorMessage(res, t("execFailed", { title: item.title }));
-    return { success: false, executed: false, message };
+    if (isHostMissing(res.error)) {
+      return { success: false, executed: false, message: t("hostRequired") };
+    }
+    const message = resolveErrorMessage(res, t("execFailed", { title: item.title }));
+    return {
+      success: false,
+      executed: false,
+      message,
+      ...(isScheduledShutdown ? { detail: t("existingPlanHint", { cmd: CANCEL_SHUTDOWN_COMMAND }) } : {})
+    };
   }
   const data = readRecord(res.data);
   if (data.ok === false || data.success === false) {
     const message = resolveErrorMessage(data, t("execFailed", { title: item.title }));
-    return { success: false, executed: false, message };
+    return {
+      success: false,
+      executed: false,
+      message,
+      ...(isScheduledShutdown ? { detail: t("existingPlanHint", { cmd: CANCEL_SHUTDOWN_COMMAND }) } : {})
+    };
+  }
+  if (isScheduledShutdown) {
+    return {
+      success: true,
+      executed: true,
+      message: t("scheduledMsg", { title: item.title }),
+      detail: t("scheduledDetail", {
+        targetTime: calculateTargetTime(item.timeoutSeconds!, options.now),
+        cmd: CANCEL_SHUTDOWN_COMMAND
+      })
+    };
   }
   return { success: true, executed: true, message: describeSuccess(item, data) };
 }

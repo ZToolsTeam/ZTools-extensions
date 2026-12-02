@@ -1,7 +1,8 @@
 {
   "id": "base64image",
   "name": "图片 Base64",
-  "version": "1.0.7",
+  "version": "1.0.8",
+  "minAppVersion": "1.1.8.0",
   "description": "图片文件或截图与 Base64 编码双向互转，支持一键复制 Data URL 或还原预览图片",
   "author": "ZTools Team",
   "entry": "dist/index.js",
@@ -32,7 +33,14 @@
     "image",
     "datauri",
     "编码",
-    "解码"
+    "解码",
+    "图片转base64",
+    "base64图片",
+    "图片编码",
+    "base64转图片",
+    "图片转码",
+    "dataurl",
+    "图转码"
   ],
   "category": [
     "开发工具"
@@ -49,7 +57,13 @@
         "dataurl",
         "encode",
         "decode",
-        "converter"
+        "converter",
+        "image to base64",
+        "base64 to image",
+        "data uri",
+        "img encode",
+        "img decode",
+        "picture encode"
       ],
       "screenshots": [
         {

@@ -26,7 +26,7 @@ export function PreviewTextForm({ initial, save }: { initial: string; save: (tex
     catch (error) { await showToast(Toast.Style.Failure, errorText(error)) }
   }
   return <Form navigationTitle={t('formNavTitle')} actions={<ActionPanel><Action.SubmitForm title={t('formSubmitTitle')} onSubmit={submit} /></ActionPanel>}>
-    <Form.TextArea id="sample" title={t('formFieldTitle')} value={text} onChange={setText} />
+    <Form.TextArea id="sample" title={t('formFieldTitle')} value={text} autoFocus onChange={setText} />
     <Form.Description text={t('formDescText')} />
   </Form>
 }

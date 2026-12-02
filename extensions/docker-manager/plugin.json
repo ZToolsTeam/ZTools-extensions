@@ -1,7 +1,8 @@
 {
   "id": "docker-manager",
   "name": "容器管控",
-  "version": "1.0.8",
+  "version": "1.0.9",
+  "minAppVersion": "1.1.8.0",
   "description": "查看本机 Docker 容器、端口和资源采样，支持启停、日志与确认后清理停止容器；需已安装并启动 Docker 环境",
   "author": "ZTools Team",
   "category": [
@@ -70,7 +71,12 @@
         "logs",
         "ports",
         "devops",
-        "prune"
+        "prune",
+        "container",
+        "image",
+        "images",
+        "compose",
+        "restart container"
       ],
       "features": {
         "docker-all": {
@@ -113,5 +119,15 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "容器",
+    "docker",
+    "镜像",
+    "容器管理",
+    "启停容器",
+    "看容器日志",
+    "码头",
+    "container"
   ]
 }

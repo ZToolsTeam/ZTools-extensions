@@ -43,6 +43,8 @@ export interface ProcessNetworkGroup {
   establishedCount: number
   listeningCount: number
   publicCount: number
+  activePublicCount: number
+  timeWaitCount: number
   lanCount: number
   loopbackCount: number
   endpoints: PortEndpointItem[]
@@ -51,6 +53,7 @@ export interface ProcessNetworkGroup {
 
 export interface FlowGuardSnapshot {
   groups: ProcessNetworkGroup[]
+  activeProcessCount: number
   totalEndpoints: number
   totalEstablished: number
   totalListening: number
@@ -60,6 +63,70 @@ export interface FlowGuardSnapshot {
   totalLoopback: number
   /** 读取连接失败或不在客户端里时的原因；有值时 groups 为空 */
   error?: string
+}
+
+const CLOSED_OR_WAIT_STATES = new Set(['TIME_WAIT', 'CLOSED', 'DELETE_TCB'])
+const ACTIVE_CLOSING_STATES = new Set(['CLOSE_WAIT', 'FIN_WAIT_1', 'FIN_WAIT_2', 'CLOSING', 'LAST_ACK'])
+const KERNEL_IDLE_RAW_NAMES = new Set(['[system process]', 'system idle process', 'idle'])
+
+function isClosedOrWaitState(state: string): boolean {
+  return CLOSED_OR_WAIT_STATES.has(state.toUpperCase())
+}
+
+function getEndpointStateRank(state: string): number {
+  const st = state.toUpperCase()
+  if (st === 'ESTABLISHED') return 0
+  if (st === 'SYN_SENT' || st === 'SYN_RECV') return 1
+  if (ACTIVE_CLOSING_STATES.has(st)) return 2
+  if (st === 'LISTENING' || st === 'LISTEN') return 3
+  if (st === 'BOUND') return 4
+  if (CLOSED_OR_WAIT_STATES.has(st)) return 6
+  return 5
+}
+
+function getScopeRank(scope?: RemoteIpScope): number {
+  if (scope === 'public') return 0
+  if (scope === 'lan') return 1
+  if (scope === 'loopback') return 2
+  return 3
+}
+
+function extractPathBasename(filePath: string): string {
+  const trimmed = String(filePath || '').trim()
+  if (!trimmed) return ''
+  const parts = trimmed.split(/[\\/]/)
+  return parts[parts.length - 1]?.trim() || ''
+}
+
+/**
+ * 规范化进程显示名：
+ * - PID 0（Windows 内核接管的 TIME_WAIT 待回收连接）统一显示为 System Idle Process
+ * - PID 4 兜底显示为 System
+ * - 真实进程名直接保留宿主/系统返回的准确名称，不再错误追加 .exe（避免污染 System/Registry 等内核进程名）
+ */
+export function resolveProcessName(
+  pid: number,
+  endpointName?: string,
+  procInfo?: { name: string; path: string }
+): string {
+  const epName = String(endpointName || '').trim()
+  const snapName = String(procInfo?.name || '').trim()
+  const pathName = extractPathBasename(procInfo?.path || '')
+  const candidate = epName || snapName || pathName
+
+  if (pid === 0) {
+    if (!candidate || KERNEL_IDLE_RAW_NAMES.has(candidate.toLowerCase())) {
+      return 'System Idle Process'
+    }
+    return candidate
+  }
+  if (pid === 4) {
+    return candidate || 'System'
+  }
+  if (candidate) {
+    return candidate
+  }
+  return `PID-${pid}`
 }
 
 export const FORBIDDEN_TARGET_PATTERN = new RegExp('^(?:System|svchost\\.exe|lsass\\.exe|dns\\.exe|csrss\\.exe|services\\.exe)$', 'i')
@@ -114,6 +181,7 @@ export function classifyRemoteIpScope(remoteAddress: string, state: string, prot
 function emptySnapshot(error: string): FlowGuardSnapshot {
   return {
     groups: [],
+    activeProcessCount: 0,
     totalEndpoints: 0,
     totalEstablished: 0,
     totalListening: 0,
@@ -133,31 +201,59 @@ function extractRows(payload: unknown): DynamicBridge[] {
   return []
 }
 
+function mergeProcessRows(
+  map: Map<number, { name: string; path: string }>,
+  rows: DynamicBridge[]
+): void {
+  for (const p of rows) {
+    const rawPid = p?.pid ?? p?.processId
+    const pid = Number(rawPid)
+    if (!Number.isInteger(pid) || pid < 0) continue
+    const rawName = typeof p?.name === 'string'
+      ? p.name.trim()
+      : typeof p?.processName === 'string'
+        ? p.processName.trim()
+        : ''
+    const rawPath = p?.fieldAvailability?.path === false
+      ? ''
+      : typeof p?.path === 'string'
+        ? p.path.trim()
+        : typeof p?.executablePath === 'string'
+          ? p.executablePath.trim()
+          : ''
+    const existing = map.get(pid)
+    if (!existing) {
+      map.set(pid, { name: rawName, path: rawPath })
+    } else {
+      if (!existing.name && rawName) existing.name = rawName
+      if (!existing.path && rawPath) existing.path = rawPath
+    }
+  }
+}
+
 /**
  * 读取进程名与程序路径：先读带路径的完整快照，读不到再用基础列表。
  * 进程信息只用于补充名称和路径，读取失败不影响连接列表。
  */
-async function loadProcessInfo(hostOverride?: DynamicBridge): Promise<Map<number, { name: string; path: string }>> {
+async function loadProcessInfo(
+  hostOverride?: DynamicBridge
+): Promise<{ map: Map<number, { name: string; path: string }>; usedBasicList: boolean }> {
   const map = new Map<number, { name: string; path: string }>()
   const snapshot = await callHostTransport<DynamicBridge>(
     'dllplugin_call',
     { plugin: 'ProcessMonitorPlugin', func: 'GetProcessList', params: {} },
     hostOverride
   )
-  let rows = snapshot.ok && !snapshot.data?.error ? extractRows(snapshot.data) : []
-  if (rows.length === 0) {
+  const snapshotRows = snapshot.ok && !snapshot.data?.error ? extractRows(snapshot.data) : []
+  mergeProcessRows(map, snapshotRows)
+
+  if (snapshotRows.length === 0) {
     const basic = await callHostTransport<DynamicBridge>('process_list', {}, hostOverride)
-    rows = basic.ok ? extractRows(basic.data) : []
+    const basicRows = basic.ok ? extractRows(basic.data) : []
+    mergeProcessRows(map, basicRows)
+    return { map, usedBasicList: true }
   }
-  for (const p of rows) {
-    const pid = Number(p?.pid)
-    if (!Number.isInteger(pid)) continue
-    map.set(pid, {
-      name: typeof p?.name === 'string' ? p.name : '',
-      path: p?.fieldAvailability?.path === false || typeof p?.path !== 'string' ? '' : p.path
-    })
-  }
-  return map
+  return { map, usedBasicList: false }
 }
 
 /**
@@ -168,7 +264,7 @@ export async function fetchFlowGuardSnapshot(hostOverride?: DynamicBridge): Prom
     return emptySnapshot(getNotInClientMessage())
   }
 
-  const [portsRes, procMap] = await Promise.all([
+  const [portsRes, procLoaded] = await Promise.all([
     callHostTransport<PortEndpointItem[]>('process_list_ports', {}, hostOverride),
     loadProcessInfo(hostOverride)
   ])
@@ -178,6 +274,25 @@ export async function fetchFlowGuardSnapshot(hostOverride?: DynamicBridge): Prom
   }
 
   const rawPorts = portsRes.data
+  const procMap = procLoaded.map
+
+  // 若完整快照漏掉了某些活跃 PID 的进程名，自动补充一次基础进程列表（tasklist / ps），确保尽量显示对应进程名
+  if (!procLoaded.usedBasicList) {
+    const hasUnresolvedActivePid = rawPorts.some((ep) => {
+      const pid = Number(ep.pid ?? 0)
+      if (!Number.isInteger(pid) || pid <= 0 || pid === 4) return false
+      if (typeof ep.processName === 'string' && ep.processName.trim()) return false
+      const info = procMap.get(pid)
+      return !(info && (info.name || extractPathBasename(info.path)))
+    })
+    if (hasUnresolvedActivePid) {
+      const basic = await callHostTransport<DynamicBridge>('process_list', {}, hostOverride)
+      if (basic.ok) {
+        mergeProcessRows(procMap, extractRows(basic.data))
+      }
+    }
+  }
+
   const groupMap = new Map<number, ProcessNetworkGroup>()
 
   let totalEstablished = 0
@@ -188,15 +303,15 @@ export async function fetchFlowGuardSnapshot(hostOverride?: DynamicBridge): Prom
   let totalLoopback = 0
 
   for (const ep of rawPorts) {
-    const pid = Number(ep.pid || 0)
+    const rawPid = Number(ep.pid ?? 0)
+    const pid = Number.isInteger(rawPid) && rawPid >= 0 ? rawPid : 0
     const procInfo = procMap.get(pid)
-    const rawName = String(ep.processName || procInfo?.name || (pid === 4 ? 'System' : `PID-${pid}`))
-    const processName =
-      rawName.toLowerCase().endsWith('.exe') || rawName === 'System' || rawName.startsWith('PID-') ? rawName : `${rawName}.exe`
+    const processName = resolveProcessName(pid, ep.processName, procInfo)
     const proto = String(ep.protocol || 'TCP').toUpperCase()
     const state = String(ep.state || '').toUpperCase()
     const remoteAddress = String(ep.remoteAddress || '*')
     const remoteScope = classifyRemoteIpScope(remoteAddress, state, proto)
+    const closedOrWait = isClosedOrWaitState(state)
 
     if (proto === 'UDP') totalUdp += 1
     if (state === 'ESTABLISHED') totalEstablished += 1
@@ -216,10 +331,12 @@ export async function fetchFlowGuardSnapshot(hostOverride?: DynamicBridge): Prom
         establishedCount: 0,
         listeningCount: 0,
         publicCount: 0,
+        activePublicCount: 0,
+        timeWaitCount: 0,
         lanCount: 0,
         loopbackCount: 0,
         endpoints: [],
-        isProtected: pid <= 4 || FORBIDDEN_TARGET_PATTERN.test(processName) || FORBIDDEN_TARGET_PATTERN.test(rawName)
+        isProtected: pid <= 4 || FORBIDDEN_TARGET_PATTERN.test(processName)
       }
       groupMap.set(pid, group)
     }
@@ -231,9 +348,15 @@ export async function fetchFlowGuardSnapshot(hostOverride?: DynamicBridge): Prom
     }
     if (state === 'ESTABLISHED') group.establishedCount += 1
     if (state === 'LISTENING' || state === 'LISTEN') group.listeningCount += 1
-    if (remoteScope === 'public') group.publicCount += 1
-    else if (remoteScope === 'lan') group.lanCount += 1
-    else if (remoteScope === 'loopback') group.loopbackCount += 1
+    if (closedOrWait) group.timeWaitCount += 1
+    if (remoteScope === 'public') {
+      group.publicCount += 1
+      if (!closedOrWait) group.activePublicCount += 1
+    } else if (remoteScope === 'lan') {
+      group.lanCount += 1
+    } else if (remoteScope === 'loopback') {
+      group.loopbackCount += 1
+    }
 
     group.endpoints.push({
       protocol: proto,
@@ -248,14 +371,34 @@ export async function fetchFlowGuardSnapshot(hostOverride?: DynamicBridge): Prom
     })
   }
 
+  for (const group of groupMap.values()) {
+    group.endpoints.sort((a, b) => {
+      const stateDiff = getEndpointStateRank(a.state) - getEndpointStateRank(b.state)
+      if (stateDiff !== 0) return stateDiff
+      const scopeDiff = getScopeRank(a.remoteScope) - getScopeRank(b.remoteScope)
+      if (scopeDiff !== 0) return scopeDiff
+      return a.localPort - b.localPort
+    })
+  }
+
   const groups = Array.from(groupMap.values()).sort((a, b) => {
-    if (b.publicCount !== a.publicCount) return b.publicCount - a.publicCount
+    // PID 0（Windows 内核托管的 TIME_WAIT 待回收连接）始终沉底，避免挤占真实联网进程的首屏展示
+    const aIsKernelZero = a.pid === 0 ? 1 : 0
+    const bIsKernelZero = b.pid === 0 ? 1 : 0
+    if (aIsKernelZero !== bIsKernelZero) return aIsKernelZero - bIsKernelZero
+    if (b.activePublicCount !== a.activePublicCount) return b.activePublicCount - a.activePublicCount
     if (b.establishedCount !== a.establishedCount) return b.establishedCount - a.establishedCount
-    return b.endpoints.length - a.endpoints.length
+    if (b.publicCount !== a.publicCount) return b.publicCount - a.publicCount
+    if (b.listeningCount !== a.listeningCount) return b.listeningCount - a.listeningCount
+    if (b.endpoints.length !== a.endpoints.length) return b.endpoints.length - a.endpoints.length
+    return a.pid - b.pid
   })
+
+  const activeProcessCount = groups.filter((g) => g.pid > 0).length
 
   return {
     groups,
+    activeProcessCount,
     totalEndpoints: rawPorts.length,
     totalEstablished,
     totalListening,

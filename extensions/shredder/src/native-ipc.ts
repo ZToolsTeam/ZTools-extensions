@@ -174,11 +174,13 @@ function normalizeMethodResult(method: string, payload: DynamicBridge): DynamicB
 
   if (method === 'system_get_battery_status') {
     // 宿主约定 percent 超出 0-100（如 255）表示无电池或电量未知，不能改写成 100%
+    // 若宿主明确给出 hasBattery 布尔值，必须原样保留，仅在缺失时按合法电量推算
     const rawPct = payload.percent
-    const hasBattery = typeof rawPct === 'number' && Number.isFinite(rawPct) && rawPct >= 0 && rawPct <= 100
+    const validPct = typeof rawPct === 'number' && Number.isFinite(rawPct) && rawPct >= 0 && rawPct <= 100
+    const hasBattery = typeof payload.hasBattery === 'boolean' ? payload.hasBattery : validPct
     return {
       ...payload,
-      percent: hasBattery ? rawPct : null,
+      percent: validPct ? rawPct : null,
       hasBattery
     }
   }
@@ -489,6 +491,8 @@ export interface RealDirectoryScanResult extends Iterable<RealIndexedFileEntry> 
   approximate?: boolean
   /** 宿主实际遍历的条目数 */
   visitedEntries?: number
+  /** 目录本身不存在（ENOENT） */
+  missing?: boolean
   /** 读取失败的真实原因；已有文件仍可使用，但不能当作完整结果。 */
   error?: string
 }
@@ -497,6 +501,7 @@ interface ScanResultMeta {
   truncated?: boolean
   approximate?: boolean
   visitedEntries?: number
+  missing?: boolean
 }
 
 export interface ScanDirectoryTreeOptions {
@@ -504,6 +509,10 @@ export interface ScanDirectoryTreeOptions {
   maxFiles?: number
   collectTopN?: number
   filterExt?: RegExp
+  /** 为 true 时，目录本身不存在（ENOENT）按空目录处理，不返回 error（权限拒绝/读取失败仍照常报错） */
+  ignoreMissing?: boolean
+  /** Top-N 保留与排序方式：默认按体积降序，下载/录屏等时效场景可传 mtime-desc */
+  sortBy?: 'size-desc' | 'mtime-desc'
   hostOverride?: DynamicBridge
 }
 
@@ -519,8 +528,9 @@ function normalizeIndexedFileEntry(f: DynamicBridge): RealIndexedFileEntry {
   const sz = Number(f?.size ?? f?.sizeBytes ?? 0)
   const isDir = Boolean(f?.is_dir || f?.isDir || f?.isDirectory)
   const rawMtime = Number(f?.mtime ?? f?.mtimeMs ?? 0)
-  const mtimeMs = rawMtime > 1e11 ? rawMtime : rawMtime > 0 ? rawMtime * 1000 : Date.now()
-  const mtimeSec = rawMtime > 1e11 ? Math.floor(rawMtime / 1000) : rawMtime
+  const validMtime = Number.isFinite(rawMtime) && rawMtime > 0
+  const mtimeMs = validMtime ? (rawMtime > 1e11 ? rawMtime : rawMtime * 1000) : 0
+  const mtimeSec = validMtime ? (rawMtime > 1e11 ? Math.floor(rawMtime / 1000) : rawMtime) : 0
   if (p && sz >= 0) realFileSizeCache.set(p, sz)
   return {
     name,
@@ -551,6 +561,7 @@ function makeScanResult(
     subdirs,
     ...(meta.truncated ? { truncated: true } : {}),
     ...(meta.approximate ? { approximate: true } : {}),
+    ...(meta.missing ? { missing: true } : {}),
     ...(typeof meta.visitedEntries === 'number' ? { visitedEntries: meta.visitedEntries } : {}),
     [Symbol.iterator]() {
       return files[Symbol.iterator]()
@@ -609,13 +620,40 @@ export async function scanRealDirectoryTree(
   return result.error ? { ...result.scan, error: result.error } : result.scan
 }
 
+/** 仅当正则明确声明了扩展名（含 `\.`）时提取后缀列表，避免把 `thumbcache|iconcache` 等文件名关键词误拆成假扩展名 */
+function extractExtensionTokensFromFilter(filterExt: RegExp): string[] {
+  const src = filterExt.source
+  if (!src.includes('\\.')) return []
+  const afterDot = src.slice(src.indexOf('\\.') + 2)
+  const rawTokens = afterDot.match(/[a-z0-9]{1,8}/gi) || []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const token of rawTokens) {
+    const lower = token.toLowerCase()
+    if (!lower || seen.has(lower)) continue
+    seen.add(lower)
+    out.push(lower)
+  }
+  return out
+}
+
+function isMissingDirectoryError(res: { error?: string; errorCode?: string; errorDetails?: Record<string, unknown> }): boolean {
+  if (res.errorDetails?.reason === 'ENOENT' || res.errorCode === 'ENOENT') return true
+  const msg = String(res.error || '')
+  return /Directory does not exist|ENOENT/i.test(msg)
+}
+
 /** 一次界面扫描的错误汇总；多个目录并行扫描时保留可读目录的结果。 */
 export function createDirectoryScanner(hostOverride?: DynamicBridge) {
   const failures = new Map<string, string>()
   return {
     async scan(dir: string, options: number | ScanDirectoryTreeOptions = 160) {
       const result = await scanRealDirectoryTree(dir, options, hostOverride)
-      const error = result.error || (result.truncated || result.approximate ? ipcStrings().scanIncomplete : '')
+      const ignoreMissing = typeof options === 'object' && options !== null && options.ignoreMissing === true
+      const error =
+        result.missing && ignoreMissing
+          ? ''
+          : result.error || (result.truncated || result.approximate ? ipcStrings().scanIncomplete : '')
       if (error) failures.set(dir, error)
       else failures.delete(dir)
       return result
@@ -648,26 +686,38 @@ async function scanDirectoryTreeWithError(
   const safeLimit = Math.min(200, Math.max(1, Math.floor(rawLimit || 160)))
   const hostOverride = opts.hostOverride
   const filterExt = opts.filterExt
+  const ignoreMissing = opts.ignoreMissing === true
   const dirQuery = `dir:${targetDir}`
 
   try {
     let rawPayload: DynamicBridge = null
+    const searchParams: Record<string, unknown> = {
+      query: dirQuery,
+      limit: safeLimit,
+      ...(opts.sortBy ? { sortBy: opts.sortBy } : {})
+    }
     const res = await callHostTransport<DynamicBridge>(
       'system_search_files',
-      { query: dirQuery, limit: safeLimit },
+      searchParams,
       hostOverride
     )
-    if (res.ok && res.data) {
+    if (res.ok && res.data && res.data.degraded !== true) {
       rawPayload = res.data
+    } else if (!res.ok && ignoreMissing && isMissingDirectoryError(res)) {
+      const missingScan = makeScanResult([], 0, 0, [], { missing: true })
+      return { scan: missingScan }
     }
-    if (!rawPayload && !hostOverride && typeof window !== 'undefined') {
+    if (!rawPayload && !hostOverride && res.errorCode === 'METHOD_NOT_AVAILABLE' && typeof window !== 'undefined') {
       const w = window as DynamicBridge
       if (typeof w.__ztoolsLauncher?.searchFiles === 'function') {
         const rawOuter = await w.__ztoolsLauncher.searchFiles(dirQuery, safeLimit)
-        rawPayload =
+        const candidate =
           rawOuter && typeof rawOuter === 'object' && 'data' in rawOuter && rawOuter.data
             ? rawOuter.data
             : rawOuter
+        if (candidate && candidate.degraded !== true && candidate.success !== false) {
+          rawPayload = candidate
+        }
       }
     }
 
@@ -678,29 +728,32 @@ async function scanDirectoryTreeWithError(
       let files: RealIndexedFileEntry[] = rawPayload.files.map(normalizeIndexedFileEntry)
       if (filterExt instanceof RegExp) {
         files = files.filter(f => !f.isDir && (filterExt.test(f.name) || filterExt.test(f.ext)))
-        // 若目录 Top-N 大文件均为其他后缀，使用 MFT 索引直接检索目标扩展名
+        // 若目录 Top-N 大文件均为其他后缀，使用 MFT 索引直接检索明确声明的目标扩展名
         if (files.length === 0 && !hostOverride) {
-          const extTokens = (filterExt.source.match(/[a-z0-9]{2,5}/gi) || [])
-            .filter(t => !['thumbcache', 'iconcache'].includes(t.toLowerCase()))
-            .slice(0, 4)
-          // 只接受确实位于目标目录下的检索结果，不能用别处同后缀文件冒充目录内容
-          const prefixLower = `${targetDir.replace(/[\\/]+$/, '')}${isWindowsStylePath(targetDir) ? '\\' : '/'}`.toLowerCase()
-          const extraLists = await Promise.all(
-            extTokens.map(ext => searchRealIndexedFiles(`.${ext.toLowerCase()}`, 30, hostOverride))
-          )
-          const seen = new Set<string>()
-          for (const list of extraLists) {
-            for (const item of list) {
-              if (!item.isDir && item.size > 0 && !seen.has(item.path)) {
-                if (item.path.replace(/\//g, isWindowsStylePath(targetDir) ? '\\' : '/').toLowerCase().startsWith(prefixLower)) {
-                  seen.add(item.path)
-                  files.push(item)
+          const extTokens = extractExtensionTokensFromFilter(filterExt)
+          if (extTokens.length > 0) {
+            // 只接受确实位于目标目录下的检索结果，不能用别处同后缀文件冒充目录内容
+            const prefixLower = `${targetDir.replace(/[\\/]+$/, '')}${isWindowsStylePath(targetDir) ? '\\' : '/'}`.toLowerCase()
+            const extraLists = await Promise.all(
+              extTokens.map(ext => searchRealIndexedFiles(`.${ext}`, 30, hostOverride))
+            )
+            const seen = new Set<string>()
+            for (const list of extraLists) {
+              for (const item of list) {
+                if (!item.isDir && item.size > 0 && !seen.has(item.path)) {
+                  if (item.path.replace(/\//g, isWindowsStylePath(targetDir) ? '\\' : '/').toLowerCase().startsWith(prefixLower)) {
+                    seen.add(item.path)
+                    files.push(item)
+                  }
                 }
               }
             }
           }
         }
       }
+      // 先基于过滤后的完整命中集合计算总文件数与总字节数，再按 collectTopN 裁剪样本列表
+      const matchedCount = files.length
+      const matchedBytes = files.reduce((acc, f) => acc + (f.isDir ? 0 : f.size), 0)
       if (typeof opts.collectTopN === 'number' && opts.collectTopN > 0 && files.length > opts.collectTopN) {
         files = files.slice(0, opts.collectTopN)
       }
@@ -714,11 +767,10 @@ async function scanDirectoryTreeWithError(
             ...(s.approximate === true ? { approximate: true } : {})
           }))
         : []
-      const computedBytes = files.reduce((acc, f) => acc + (f.isDir ? 0 : f.size), 0)
       const totalFilesCount =
-        filterExt instanceof RegExp ? files.length : Number(rawPayload.total_matches ?? files.length)
+        filterExt instanceof RegExp ? matchedCount : Number(rawPayload.total_matches ?? matchedCount)
       const totalBytesCount =
-        filterExt instanceof RegExp ? computedBytes : Number(rawPayload.total_bytes ?? computedBytes)
+        filterExt instanceof RegExp ? matchedBytes : Number(rawPayload.total_bytes ?? matchedBytes)
       const visited = Number(rawPayload.visited_entries)
       return {
         scan: makeScanResult(files, totalFilesCount, totalBytesCount, subdirs, {
@@ -1817,8 +1869,6 @@ export async function writeRealClipboardText(text: string, hostOverride?: Dynami
   const payload = { text: String(text || '') }
   const res = await callHostTransport('clipboard_copy_text', payload, hostOverride)
   if (res.ok) return true
-  const fallbackRes = await callHostTransport('clipboard_write_text', payload, hostOverride)
-  if (fallbackRes.ok) return true
   try {
     if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
       await navigator.clipboard.writeText(String(text || ''))

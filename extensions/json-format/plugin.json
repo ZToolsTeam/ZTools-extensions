@@ -1,7 +1,8 @@
 {
   "id": "json-format",
   "name": "JSON 格式化",
-  "version": "2.1.6",
+  "version": "2.1.7",
+  "minAppVersion": "1.1.8.0",
   "description": "JSON 语法校验、高亮美化与压缩转义，支持一键生成 TypeScript / Go / Rust 数据结构定义",
   "author": "ZTools Team",
   "entry": "dist/index.js",
@@ -32,7 +33,15 @@
     "minify",
     "压缩",
     "校验",
-    "json转ts"
+    "json转ts",
+    "json格式化",
+    "json校验",
+    "json美化",
+    "json压缩",
+    "格式化json",
+    "看json",
+    "转ts",
+    "json转go"
   ],
   "features": [
     {
@@ -74,7 +83,14 @@
         "minify",
         "validate",
         "typescript",
-        "codegen"
+        "codegen",
+        "json format",
+        "json formatter",
+        "json prettify",
+        "json validate",
+        "minify json",
+        "json beautify",
+        "json viewer"
       ],
       "features": {
         "json-beautify": {

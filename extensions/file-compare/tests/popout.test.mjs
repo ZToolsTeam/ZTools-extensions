@@ -52,7 +52,7 @@ const sectionTitle = (win) => win.all('List.Section')[0].props.title
 
 test('弹出闭环：两侧文本与忽略空白带到新窗口，差异与报告和旧窗口一致', async () => {
   const old = await openWindow(FileCompareCommand)
-  await old.act('编辑两段文本…')
+  await old.act('编辑对比文本')
   const form = await mountPushed(host)
   await form.fill('left', 'a\nb  c\nd')
   await form.fill('right', 'a\nb c\nD')

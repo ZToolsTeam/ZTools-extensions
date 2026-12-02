@@ -35,7 +35,17 @@ export const HOST_API_REQUIREMENTS = Object.freeze([
   { api: 'ssh_proxy', minAppVersion: '1.1.8.5', pattern: /\bssh_proxy\b/ },
   { api: 'startup_manager', minAppVersion: '1.1.8.5', pattern: /\bstartup_manager\b/ },
   { api: 'tls_inspect', minAppVersion: '1.1.8.5', pattern: /\btls_inspect\b/ },
-  { api: 'image_ocr', minAppVersion: '1.1.8.9', pattern: /\bimage_ocr\b/ }
+  { api: 'image_ocr', minAppVersion: '1.1.8.9', pattern: /\bimage_ocr\b/ },
+  { api: 'tool_runtime', minAppVersion: '1.3.0.0', pattern: /\btool_(?:runtime_(?:capabilities|ensure)|task_cancel)\b/ },
+  { api: 'tool_media', minAppVersion: '1.3.0.0', pattern: /\btool_media_(?:probe|transcode_run)\b/ },
+  { api: 'tool_download', minAppVersion: '1.3.0.0', pattern: /\btool_download_(?:stream_(?:probe|run)|transfer_(?:add|pause|resume|cancel|status))\b/ },
+  { api: 'network_adapter', minAppVersion: '1.3.0.2', pattern: /\bnetwork_adapter\b/ },
+  { api: 'context_menu', minAppVersion: '1.3.0.2', pattern: /\bcontext_menu\b/ },
+  { api: 'browser_history', minAppVersion: '1.3.0.2', pattern: /\bbrowser_history_(?:query|cancel)\b/ },
+  { api: 'tool_media_capture', minAppVersion: '1.3.0.2', pattern: /\btool_media_capture_(?:sources|start|stop|status)\b/ },
+  { api: 'tool_archive', minAppVersion: '1.3.0.4', pattern: /\btool_archive_(?:list|extract|create)\b/ },
+  { api: 'tool_document_pdf', minAppVersion: '1.3.0.4', pattern: /\btool_document_pdf_(?:inspect|transform|render)\b/ },
+  { api: 'tool_image', minAppVersion: '1.3.0.4', pattern: /\btool_image_(?:inspect|process)\b/ }
 ])
 
 export const APP_VERSION_REGEX = /^\d+(?:\.\d+){1,3}$/
@@ -85,6 +95,11 @@ export function resolvePluginMinAppVersion(pluginDir, manifest = {}) {
     apis.push(requirement.api)
     if (!minAppVersion || compareAppVersion(requirement.minAppVersion, minAppVersion) > 0) {
       minAppVersion = requirement.minAppVersion
+    }
+  }
+  if (Array.isArray(manifest.requiredCapabilities) && manifest.requiredCapabilities.length > 0) {
+    if (!minAppVersion || compareAppVersion('1.3.0.0', minAppVersion) > 0) {
+      minAppVersion = '1.3.0.0'
     }
   }
   return { minAppVersion, apis }

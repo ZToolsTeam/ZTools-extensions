@@ -1,7 +1,7 @@
 {
   "id": "office-slim",
   "name": "办公文档瘦身",
-  "version": "1.0.10",
+  "version": "1.0.11",
   "description": "本地重新压缩 Word、PPT、Excel 文档，保留图片原字节，可移除作者属性与批注、导出原图 ZIP；只另存新副本",
   "author": "ZTools Team",
   "entry": "dist/index.js",
@@ -78,7 +78,14 @@
         "pptx",
         "xlsx",
         "slim",
-        "metadata"
+        "metadata",
+        "compress ppt",
+        "compress word",
+        "compress excel",
+        "office slimmer",
+        "shrink docx",
+        "shrink pptx",
+        "reduce office size"
       ],
       "features": {
         "office-slim-workbench": {
@@ -121,5 +128,16 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "办公文档瘦身",
+    "压缩ppt",
+    "压缩word",
+    "压缩excel",
+    "ppt太大",
+    "word太大",
+    "文档压缩",
+    "提取ppt图片",
+    "办公压缩"
   ]
 }

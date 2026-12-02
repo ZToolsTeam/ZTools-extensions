@@ -2,6 +2,8 @@
   "id": "md-to-office",
   "name": "AI文档转Word",
   "version": "1.0.10",
+  "revoked": true,
+  "revokedReason": "功能已合并至「Markdown 阅读、大纲与转 Word 工作台」(super-markdown)，请改用 super-markdown",
   "description": "本地将 Markdown 文本或文件转换为 Word 新副本，保留标题、列表、表格和代码块，支持公文、商务和学术排版及富文本复制",
   "author": "ZTools Team",
   "category": [
@@ -59,13 +61,20 @@
     "en-US": {
       "name": "Markdown to Word",
       "description": "Convert Markdown text or files locally into Word (.docx) copies preserving headings, lists, tables, and code blocks, with formal, business, and academic styles plus rich-text copy.",
+      "revokedReason": "Merged into \"Markdown Reader, Outline & Word Export\" (super-markdown). Please use super-markdown instead.",
       "keywords": [
         "markdown",
         "word",
         "docx",
         "convert",
         "office",
-        "export"
+        "export",
+        "markdown to word",
+        "md to docx",
+        "export word",
+        "convert markdown",
+        "ai to word",
+        "office export"
       ],
       "features": {
         "md-to-office-workbench": {
@@ -100,5 +109,15 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "markdown转word",
+    "md转word",
+    "ai文档转word",
+    "转docx",
+    "导出word",
+    "chatgpt转word",
+    "deepseek转word",
+    "文档转换"
   ]
 }

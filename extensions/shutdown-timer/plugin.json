@@ -3,6 +3,9 @@
   "name": "定时关机",
   "description": "按预设倒计时（10、30、60、120 分钟）自动关机，或立即锁屏、睡眠，设定关机前会先确认；插件不能取消已设定的关机，可复制取消命令自行运行",
   "version": "1.0.8",
+  "minAppVersion": "1.1.8.0",
+  "revoked": true,
+  "revokedReason": "功能已合并至「系统工具」(system-tools)，请改用系统工具",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -29,7 +32,11 @@
     "取消关机",
     "睡眠",
     "锁屏",
-    "shutdown"
+    "shutdown",
+    "延迟关机",
+    "定时重启",
+    "几分钟后关机",
+    "睡眠定时"
   ],
   "features": [
     {
@@ -66,13 +73,21 @@
     "en-US": {
       "name": "Shutdown Timer",
       "description": "Schedule automatic shutdown (10, 30, 60, or 120 minutes) after confirmation, or lock/sleep immediately, with a copyable cancel command.",
+      "revokedReason": "Merged into \"System Commands\" (system-tools). Please use System Commands instead.",
       "keywords": [
         "shutdown",
         "timer",
         "sleep",
         "lock",
         "power",
-        "schedule"
+        "schedule",
+        "shutdown timer",
+        "auto shutdown",
+        "schedule shutdown",
+        "restart timer",
+        "sleep timer",
+        "cancel shutdown",
+        "power off"
       ],
       "features": {
         "timer-shutdown": {

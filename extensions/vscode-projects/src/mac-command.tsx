@@ -15,16 +15,16 @@ export default function MacProjectsCommand({ featureCode, platform = 'macos' }: 
   const alive = useRef(true), guard = useRef(false), pending = useRef<string | null>(null), pendingAction = useRef<'scan' | 'open' | null>(null), cancelled = useRef(false)
   const scan = async () => {
     if (guard.current) return
-    guard.current = true; cancelled.current = false; setBusy(true); setError(''); setReport(null)
+    guard.current = true; cancelled.current = false; setBusy(true); setError('')
     const operationId = projectOperationId(); pending.current = operationId; pendingAction.current = 'scan'
     try { const data = await scanMacProjects(operationId); if (alive.current && !cancelled.current) setReport(data) }
-    catch (e) { if (alive.current && !cancelled.current) setError(e instanceof Error ? e.message : String(e)) }
+    catch (e) { if (alive.current && !cancelled.current) { setReport(null); setError(e instanceof Error ? e.message : String(e)) } }
     finally { pending.current = null; pendingAction.current = null; guard.current = false; if (alive.current) setBusy(false) }
   }
   const stop = async () => {
     cancelled.current = true
     const message = pendingAction.current === 'scan' ? t('statusScanStopped') : t('statusOpenCancelled')
-    try { if (pending.current) await cancelMacProjects(pending.current); if (alive.current) setError(message) }
+    try { if (pending.current) await cancelMacProjects(pending.current); if (alive.current) { if (pendingAction.current === 'scan') setReport(null); setError(message) } }
     catch (e) { if (alive.current) setError(e instanceof Error ? e.message : String(e)) }
   }
   useEffect(() => {
@@ -83,11 +83,11 @@ export default function MacProjectsCommand({ featureCode, platform = 'macos' }: 
         ...(item.lastOpenedMs ? [{ text: new Date(item.lastOpenedMs).toLocaleDateString(getLocale()) }] : [])
       ]} actions={<ActionPanel>
         <Action title={t('actionOpenWithEditor', { editor: item.editorName })} onAction={() => open(item, 'open')} />
-        <Action title={t('actionOpenInTerminal')} shortcut={{ modifiers: ['cmd'], key: 'enter' }} onAction={() => open(item, 'terminal')} />
-        <Action title={revealTitle} icon={Icon.Folder} onAction={() => reveal(item)} />
-        <Action title={isPinned ? t('actionUnpinProject') : t('actionPinProject')} icon={Icon.Pin} onAction={() => togglePin(item)} />
-        <Action.CopyToClipboard title={t('actionCopyPath')} content={item.path} />
-        {item.gitBranch && <Action.CopyToClipboard title={t('actionCopyBranch')} content={item.gitBranch} />}
+        <Action title={t('actionOpenInTerminal')} shortcut={{ modifiers: ['ctrl'], key: 'return' }} onAction={() => open(item, 'terminal')} />
+        <Action title={revealTitle} icon={Icon.Folder} shortcut={{ modifiers: ['ctrl'], key: 'o' }} onAction={() => reveal(item)} />
+        <Action title={isPinned ? t('actionUnpinProject') : t('actionPinProject')} icon={Icon.Pin} shortcut={{ modifiers: ['ctrl'], key: 'p' }} onAction={() => togglePin(item)} />
+        <Action.CopyToClipboard title={t('actionCopyPath')} content={item.path} shortcut={{ modifiers: ['ctrl'], key: 'c' }} />
+        {item.gitBranch && <Action.CopyToClipboard title={t('actionCopyBranch')} content={item.gitBranch} shortcut={{ modifiers: ['ctrl', 'shift'], key: 'b' }} />}
       </ActionPanel>} />
     })}
     {!rows.length && !busy && <List.Item id="empty" title={error || (report?.projects.length ? t('emptyNoMatch') : t('emptyNoHistory'))} subtitle={error ? t('emptyErrorSub') : t('emptyDefaultSub')}

@@ -56,8 +56,8 @@ export function EnvVarForm({ item, snapshot, onSave }: { item?: EnvItem; snapsho
   }
   return <Form navigationTitle={item?.scope === 'process' ? t('formTitlePersist') : item ? t('formTitleEdit') : t('formTitleNew')} isLoading={busy}
     actions={<ActionPanel><Action.SubmitForm title={t('actionPreviewSave')} onSubmit={submit} /><Action title={t('actionCancelBack')} onAction={pop} /></ActionPanel>}>
-    {item ? <Form.Description title={t('fieldKeyTitle')} text={key} /> : <Form.TextField id="key" title={t('fieldKeyTitle')} value={key} onChange={setKey} placeholder={t('fieldKeyPlaceholder')} />}
-    <Form.TextArea id="value" title={t('fieldValueTitle')} value={value} onChange={setValue} placeholder={t('fieldValuePlaceholder')} />
+    {item ? <Form.Description title={t('fieldKeyTitle')} text={key} /> : <Form.TextField id="key" title={t('fieldKeyTitle')} value={key} onChange={setKey} placeholder={t('fieldKeyPlaceholder')} autoFocus={true} />}
+    <Form.TextArea id="value" title={t('fieldValueTitle')} value={value} onChange={setValue} placeholder={t('fieldValuePlaceholder')} autoFocus={Boolean(item)} />
     <Form.Dropdown id="source" title={t('fieldSourceTitle')} value={source} onChange={v => setSource(v as EnvScope)}>
       {snapshot.sources.map(s => <Form.Dropdown.Item key={s.id} value={s.id} title={s.label} />)}
     </Form.Dropdown>
@@ -136,10 +136,10 @@ export function EnvManagerCommand({ featureCode = 'env-all' }: { featureCode?: s
   const hidden = (item: EnvItem) => Boolean(item.value) && isSensitiveKey(item.key) && !revealed.includes(rowId(item))
   const toggleReveal = (item: EnvItem) => setRevealed(list => list.includes(rowId(item)) ? list.filter(id => id !== rowId(item)) : [...list, rowId(item)])
   const rowActions = (item: EnvItem) => <ActionPanel>
-    {item.scope === 'process' ? <Action.CopyToClipboard title={t('actionCopyValue')} content={item.value} /> : category === 'invalid' ? <Action title={t('actionPreviewCleanPath')} onAction={() => runChange({ kind: 'clean', source: item.scope as EnvScope })} /> : <Action title={t('actionEditVar')} onAction={() => edit(item)} />}
+    {item.scope === 'process' ? <Action.CopyToClipboard title={t('actionCopyValue')} content={item.value} shortcut={{ modifiers: ['ctrl'], key: 'c' }} /> : category === 'invalid' ? <Action title={t('actionPreviewCleanPath')} onAction={() => runChange({ kind: 'clean', source: item.scope as EnvScope })} /> : <Action title={t('actionEditVar')} icon={Icon.Pencil} shortcut={{ modifiers: ['ctrl'], key: 'e' }} onAction={() => edit(item)} />}
     {/* macOS 的当前进程变量来自启动 ZTools 的环境，写进终端配置不会改变它，也容易把临时值固化下来：只提供复制 */}
-    {item.scope !== 'process' ? <Action.CopyToClipboard title={t('actionCopyValue')} content={item.value} /> : platform !== 'darwin' && <Action title={t('actionPersistVar')} onAction={() => edit(item)} />}
-    {item.scope !== 'process' && <Action title={t('actionRemoveVar')} onAction={() => runChange({ kind: 'delete', source: item.scope as EnvScope, key: item.key })} />}
+    {item.scope !== 'process' ? <Action.CopyToClipboard title={t('actionCopyValue')} content={item.value} shortcut={{ modifiers: ['ctrl'], key: 'c' }} /> : platform !== 'darwin' && <Action title={t('actionPersistVar')} icon={Icon.Pencil} onAction={() => edit(item)} />}
+    {item.scope !== 'process' && <Action title={t('actionRemoveVar')} icon={Icon.Trash} style={Action.Style.Destructive} shortcut={{ modifiers: ['ctrl'], key: 'backspace' }} onAction={() => runChange({ kind: 'delete', source: item.scope as EnvScope, key: item.key })} />}
     {item.scope !== 'process' && category !== 'invalid' && isPath(item) && invalid(item.scope) > 0 && <Action title={t('actionPreviewCleanPath')} onAction={() => runChange({ kind: 'clean', source: item.scope as EnvScope })} />}
     {Boolean(item.value) && isSensitiveKey(item.key) && <Action title={hidden(item) ? t('actionShowValue') : t('actionHideValue')} onAction={() => toggleReveal(item)} />}
   </ActionPanel>
@@ -150,7 +150,7 @@ export function EnvManagerCommand({ featureCode = 'env-all' }: { featureCode?: s
       <List.Dropdown.Item value="process" title={t('sourceProcessReadonly')} /><List.Dropdown.Item value="path" title={t('filterPathDetails')} />
       <List.Dropdown.Item value="invalid" title={t('filterInvalidPath')} /><List.Dropdown.Item value="backups" title={t('filterBackups')} />
     </List.Dropdown>}
-    filterBar={{ summaryText: error || (busy ? t('summaryBusy') : snapshot ? t('summaryReady', { count, hint: platform === 'darwin' ? t('summaryHintDarwin') : t('summaryHintWin') }) : t('summaryNotLoaded')), actions: busy ? [{ id: 'cancel', title: t('cancelBtn'), onAction: cancel }] : [{ id: 'refresh', title: t('actionRefresh'), onAction: refresh }, ...(snapshot ? [{ id: category === 'backups' ? 'export' : 'new', title: category === 'backups' ? t('actionCopySnapshot') : t('actionNewVar'), onAction: category === 'backups' ? exportBackup : () => edit() }] : [])] }}>
+    filterBar={{ summaryText: error || (busy ? t('summaryBusy') : snapshot ? t('summaryReady', { count, hint: platform === 'darwin' ? t('summaryHintDarwin') : t('summaryHintWin') }) : t('summaryNotLoaded')), actions: busy ? [{ id: 'cancel', title: t('cancelBtn'), style: 'secondary', onAction: cancel }] : [...(snapshot ? [{ id: category === 'backups' ? 'export' : 'new', label: category === 'backups' ? t('actionCopySnapshot') : t('actionNewVar'), title: category === 'backups' ? t('actionCopySnapshot') : t('actionNewVar'), icon: category === 'backups' ? Icon.CopyClipboard : Icon.Plus, style: 'primary', onAction: category === 'backups' ? exportBackup : () => edit() }] : []), { id: 'refresh', label: t('actionRefresh'), title: t('actionRefresh'), icon: Icon.ArrowClockwise, style: 'secondary', onAction: refresh }] }}>
     {!count && <List.Item id="empty" title={error ? t('emptyLoadIncomplete') : busy ? t('emptyLoading') : noBackups ? t('emptyNoBackups') : t('emptyNoMatch')} subtitle={error || (noBackups ? t('emptyNoBackupsSub') : platform === 'darwin' && (category === 'user' || category === 'invalid') ? t('emptyDarwinSub') : t('emptyDefaultSub'))} icon={error ? Icon.ExclamationMark : Icon.Info} />}
     {groupVariables(items, platform).map(group => <List.Section key={group.scope} title={group.title}>
       {group.items.map(item => <List.Item key={`${item.scope}:${item.key}`} id={`${item.scope}:${item.key}`} title={item.key} subtitle={hidden(item) ? maskedValue(item.value) : item.value || t('emptyValueLabel')} icon={Icon.Key}

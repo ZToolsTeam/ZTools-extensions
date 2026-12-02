@@ -1,43 +1,43 @@
 /**
- * 右键菜单管理逻辑：读取宿主扫描到的右键菜单命令项（注册表 shell 子键），启用 / 禁用单项，切换 Windows 11 经典右键菜单。
- *
- * 约定：
- * - 读取、写入都只经宿主完成；宿主不可用、调用失败或返回格式无法识别时如实返回失败，不用示例数据或默认状态顶替。
- * - 宿主没有返回的信息（启用状态、位置）标为未识别，不填默认值。
- * - 宿主目前只扫描 shell 子键，不扫描外壳扩展（shellex\ContextMenuHandlers），界面需如实说明。
+ * 右键菜单管理逻辑：通过专用宿主 IPC `context_menu` 统一枚举与管理三类菜单来源
+ * （静态 shell 动词、shellex 外壳扩展与 Win11 打包应用菜单），彻底剥离旧 DLL 调用。
  */
 
-import {
-  invokePluginService,
-  isRealElectronHost,
-  invokeDllPluginCapability,
-  type NativeInvocationResult as HostCallResult
-} from './native-ipc.js'
+import { callHostTransport, isRealElectronHost } from './native-ipc.js'
 import { t } from './i18n.js'
 import { resolveErrorMessage } from './error-i18n.js'
 
-export interface NativeInvocationResult {
-  ok: boolean
-  pluginName: string
-  method: string
-  data?: unknown
-  error?: string
-  fromFallback?: boolean
-}
-
 export type ContextMenuScope = 'file' | 'directory' | 'background'
-export type ContextMenuFilterMode = 'all' | 'file' | 'directory' | 'background' | 'disabled'
+export type ContextMenuSourceKind = 'shell' | 'shellex' | 'packaged'
+export type ContextMenuFilterMode =
+  | 'all'
+  | 'shell'
+  | 'shellex'
+  | 'packaged'
+  | 'file'
+  | 'directory'
+  | 'background'
+  | 'disabled'
 
 export interface ContextMenuEntry {
   id: string
   title: string
+  sourceKind: ContextMenuSourceKind
+  sourceLabel: string
   /** null：宿主没有给出、也无法从注册表路径判断菜单所在位置 */
   scope: ContextMenuScope | null
   scopeLabel: string
   registryKey: string
   command: string
+  clsid: string | null
+  dllPath: string | null
+  publisher: string | null
+  description: string | null
+  packageFamilyName: string | null
+  requiresAdmin: boolean
   /** null：宿主没有返回启用状态，不能切换 */
   enabled: boolean | null
+  canToggle: boolean
 }
 
 export interface ContextMenuSnapshot {
@@ -50,18 +50,18 @@ export interface ContextMenuSnapshot {
   enabledCount: number
   disabledCount: number
   unknownCount: number
-  /** 扫描条数达到宿主单个位置上限的注册表位置，这些位置可能没有列全 */
   truncatedLocations: string[]
+  isAdmin: boolean
+  privilegedServiceReady: boolean
 }
 
-export const DLL_PLUGIN_NAME = 'ContextMenuPlugin'
+export const CONTEXT_MENU_IPC_METHOD = 'context_menu'
 export const FORBIDDEN_TARGET_PATTERN = new RegExp('^(?:HKLM\\\\SAM|HKLM\\\\SECURITY|DELETE_ROOT_CLASSES)$', 'i')
+export const HOST_SCAN_LIMIT_PER_LOCATION = 40
+
 export function getForbiddenReason(): string {
   return t('forbidden.reason')
 }
-
-/** 宿主扫描时每个注册表位置最多返回的条数；达到该数量说明这个位置可能还有未列出的项 */
-export const HOST_SCAN_LIMIT_PER_LOCATION = 40
 
 export function getNoHostError(): string {
   return t('error.noHost')
@@ -90,6 +90,12 @@ export function getScopeLabel(scope: ContextMenuScope | null): string {
   return t('scope.unknown')
 }
 
+export function getSourceLabel(sourceKind: ContextMenuSourceKind): string {
+  if (sourceKind === 'shellex') return t('source.shellex')
+  if (sourceKind === 'packaged') return t('source.packaged')
+  return t('source.shell')
+}
+
 function hasHost(hostOverride?: unknown): boolean {
   return Boolean(hostOverride) || isRealElectronHost(hostOverride)
 }
@@ -102,49 +108,33 @@ function nonEmptyString(value: unknown): string {
   return typeof value === 'string' ? value.trim() : ''
 }
 
-/** 宿主在结果里显式标明失败时取出失败原因，否则返回空串 */
+function nullableString(value: unknown): string | null {
+  const s = nonEmptyString(value)
+  return s ? s : null
+}
+
+function contextMenuErrorCodeMap(): Record<string, string> {
+  return {
+    PRIVILEGED_WRITE_UNAVAILABLE: t('summary.needElevation').replace(/^ · /, ''),
+    ADMIN_PRIVILEGE_REQUIRED: t('summary.needElevation').replace(/^ · /, ''),
+    ADMIN_REQUIRED: t('summary.needElevation').replace(/^ · /, '')
+  }
+}
+
 function explicitFailure(data: unknown, fallback: string): string {
   const rec = asRecord(data)
   if (!rec) return ''
   if (rec.ok === false || rec.success === false) {
-    return resolveErrorMessage(rec, fallback)
+    return resolveErrorMessage(rec, fallback, contextMenuErrorCodeMap())
   }
   return ''
 }
 
-export function validateInvocationPayload(method: string, params: unknown): { valid: boolean; error?: string } {
-  if (typeof method !== 'string' || !method.trim()) {
-    return { valid: false, error: t('error.invalidMethod') }
-  }
-  if (params === null || params === undefined || typeof params !== 'object' || Array.isArray(params)) {
-    return { valid: false, error: t('error.invalidParams') }
-  }
-  for (const [k, v] of Object.entries(params as Record<string, unknown>)) {
-    if (typeof v === 'string' && FORBIDDEN_TARGET_PATTERN.test(v.trim())) {
-      return { valid: false, error: t('error.securityIntercepted', { key: k, reason: t('forbidden.reason') }) }
-    }
-  }
-  return { valid: true }
-}
-
-export async function invokeNativeCapability(
-  method: string,
-  params: Record<string, unknown>,
-  hostBridge?: unknown
-): Promise<NativeInvocationResult> {
-  const check = validateInvocationPayload(method, params)
-  if (!check.valid) {
-    throw new Error(resolveErrorMessage(check, t('error.paramValidationFailed')))
-  }
-  return invokeDllPluginCapability(DLL_PLUGIN_NAME, method.trim(), params, hostBridge)
-}
-
-/** 按注册表路径判断菜单位置：Software\Classes 下 *\shell、Directory\shell、Directory\Background\shell */
 export function scopeFromRegistryKey(registryKey: string): ContextMenuScope | null {
   const key = registryKey.toLowerCase()
-  if (key.includes('\\directory\\background\\shell\\')) return 'background'
-  if (key.includes('\\directory\\shell\\')) return 'directory'
-  if (key.includes('\\*\\shell\\')) return 'file'
+  if (key.includes('\\directory\\background\\')) return 'background'
+  if (key.includes('\\directory\\')) return 'directory'
+  if (key.includes('\\*\\')) return 'file'
   return null
 }
 
@@ -152,6 +142,15 @@ function resolveScope(raw: Record<string, unknown>, registryKey: string): Contex
   const declared = nonEmptyString(raw.scope).toLowerCase()
   if (declared === 'file' || declared === 'directory' || declared === 'background') return declared
   return scopeFromRegistryKey(registryKey)
+}
+
+function resolveSourceKind(raw: Record<string, unknown>, registryKey: string): ContextMenuSourceKind {
+  const declared = nonEmptyString(raw.sourceKind).toLowerCase()
+  if (declared === 'shellex' || declared === 'packaged' || declared === 'shell') return declared
+  const lowerKey = registryKey.toLowerCase()
+  if (lowerKey.includes('\\shellex\\')) return 'shellex'
+  if (lowerKey.startsWith('appxpackage\\')) return 'packaged'
+  return 'shell'
 }
 
 function lastKeySegment(registryKey: string): string {
@@ -162,6 +161,7 @@ function lastKeySegment(registryKey: string): string {
 export function mapRawContextMenuEntry(raw: unknown, i: number): ContextMenuEntry {
   const rec = asRecord(raw) ?? {}
   const registryKey = nonEmptyString(rec.registryKey) || nonEmptyString(rec.regPath) || nonEmptyString(rec.keyPath)
+  const sourceKind = resolveSourceKind(rec, registryKey)
   const scope = resolveScope(rec, registryKey)
   const title =
     nonEmptyString(rec.title) ||
@@ -169,21 +169,36 @@ export function mapRawContextMenuEntry(raw: unknown, i: number): ContextMenuEntr
     nonEmptyString(rec.keyName) ||
     lastKeySegment(registryKey) ||
     t('entry.unknownName')
+  const enabled = typeof rec.enabled === 'boolean' ? rec.enabled : null
+  const clsid = nullableString(rec.clsid)
+  const canToggle =
+    typeof rec.canToggle === 'boolean'
+      ? rec.canToggle && enabled !== null
+      : enabled !== null && (sourceKind === 'shell' ? Boolean(registryKey) : Boolean(clsid))
   return {
     id: nonEmptyString(rec.id) || registryKey || `ctx-entry-${i}`,
     title,
+    sourceKind,
+    sourceLabel: getSourceLabel(sourceKind),
     scope,
     scopeLabel: getScopeLabel(scope),
     registryKey,
     command: nonEmptyString(rec.command),
-    enabled: typeof rec.enabled === 'boolean' ? rec.enabled : null
+    clsid,
+    dllPath: nullableString(rec.dllPath),
+    publisher: nullableString(rec.publisher),
+    description: nullableString(rec.description),
+    packageFamilyName: nullableString(rec.packageFamilyName),
+    requiresAdmin: typeof rec.requiresAdmin === 'boolean' ? rec.requiresAdmin : sourceKind !== 'shell' || registryKey.toUpperCase().startsWith('HKEY_LOCAL_MACHINE\\'),
+    enabled,
+    canToggle
   }
 }
 
-/** 找出条数达到宿主扫描上限的注册表位置（菜单项的上级键，如 HKEY_CURRENT_USER\Software\Classes\*\shell） */
 export function findTruncatedLocations(entries: ContextMenuEntry[], limit = HOST_SCAN_LIMIT_PER_LOCATION): string[] {
   const counts = new Map<string, { label: string; count: number }>()
   for (const e of entries) {
+    if (e.sourceKind !== 'shell') continue
     const idx = e.registryKey.lastIndexOf('\\')
     if (idx <= 0) continue
     const parent = e.registryKey.slice(0, idx)
@@ -204,20 +219,18 @@ function failedSnapshot(error: string): ContextMenuSnapshot {
     enabledCount: 0,
     disabledCount: 0,
     unknownCount: 0,
-    truncatedLocations: []
+    truncatedLocations: [],
+    isAdmin: false,
+    privilegedServiceReady: false
   }
 }
 
-/**
- * 读取右键菜单项。宿主扫描失败（如 SCAN_FAILED / SCAN_TIMEOUT）、不可用或返回格式无法识别时返回 ok: false 与原因，
- * 不能当成“没有右键菜单项”。
- */
 export async function fetchContextMenuEntries(hostOverride?: unknown): Promise<ContextMenuSnapshot> {
   if (!hasHost(hostOverride)) return failedSnapshot(t('error.noHost'))
 
-  let res: HostCallResult<unknown>
+  let res: { ok: boolean; data?: unknown; error?: string; errorCode?: string; errorDetails?: Record<string, unknown> }
   try {
-    res = await invokePluginService<unknown>(DLL_PLUGIN_NAME, 'scanEntries', {}, hostOverride)
+    res = await callHostTransport<unknown>(CONTEXT_MENU_IPC_METHOD, { action: 'scan' }, hostOverride)
   } catch (err) {
     return failedSnapshot(`SCAN_FAILED: ${err instanceof Error ? err.message : String(err)}`)
   }
@@ -233,10 +246,10 @@ export async function fetchContextMenuEntries(hostOverride?: unknown): Promise<C
   const list = Array.isArray(rawData)
     ? rawData
     : Array.isArray(rec?.entries)
-    ? (rec!.entries as unknown[])
-    : Array.isArray(rec?.items)
-    ? (rec!.items as unknown[])
-    : null
+      ? (rec!.entries as unknown[])
+      : Array.isArray(rec?.items)
+        ? (rec!.items as unknown[])
+        : null
   if (!list) return failedSnapshot(t('error.scanFormatUnknown'))
 
   const entries = list.map(mapRawContextMenuEntry)
@@ -249,14 +262,12 @@ export async function fetchContextMenuEntries(hostOverride?: unknown): Promise<C
     enabledCount,
     disabledCount,
     unknownCount: entries.length - enabledCount - disabledCount,
-    truncatedLocations: findTruncatedLocations(entries)
+    truncatedLocations: findTruncatedLocations(entries),
+    isAdmin: rec?.isAdmin === true,
+    privilegedServiceReady: rec?.privilegedServiceReady === true
   }
 }
 
-/**
- * 切换 Windows 11 经典完整右键菜单。显式告诉宿主目标模式（宿主只认 classic / enabled 参数，缺省时会按当前状态反转），
- * 宿主返回的模式与请求不一致时按失败处理。写入后需要重启资源管理器或重新登录才生效。
- */
 export async function switchWin11ClassicMenu(
   useClassic: boolean,
   hostOverride?: unknown
@@ -268,12 +279,11 @@ export async function switchWin11ClassicMenu(
     return { ok: false, classicMode: null, message: t('error.noHost') }
   }
 
-  let svcRes: HostCallResult<unknown>
+  let svcRes: { ok: boolean; data?: unknown; error?: string; errorCode?: string; errorDetails?: Record<string, unknown> }
   try {
-    svcRes = await invokePluginService<unknown>(
-      DLL_PLUGIN_NAME,
-      'switchWin11Classic',
-      { classic: useClassic, enabled: useClassic },
+    svcRes = await callHostTransport<unknown>(
+      CONTEXT_MENU_IPC_METHOD,
+      { action: 'switch-win11-classic', classic: useClassic },
       hostOverride
     )
   } catch (err) {
@@ -288,11 +298,7 @@ export async function switchWin11ClassicMenu(
 
   const returnedMode = asRecord(svcRes.data)?.classic
   if (typeof returnedMode === 'boolean' && returnedMode !== useClassic) {
-    return {
-      ok: false,
-      classicMode: null,
-      message: t('error.modeMismatch')
-    }
+    return { ok: false, classicMode: null, message: t('error.modeMismatch') }
   }
 
   return {
@@ -302,10 +308,29 @@ export async function switchWin11ClassicMenu(
   }
 }
 
-/**
- * 启用或禁用一个右键菜单项（宿主通过 LegacyDisable 值实现并读回确认）。
- * 宿主拒绝（如 ADMIN_REQUIRED、ITEM_NOT_FOUND、VERIFY_FAILED）或不可用时如实返回失败，enabled 保持原状态。
- */
+export async function restartWindowsExplorer(
+  hostOverride?: unknown
+): Promise<{ ok: boolean; message: string }> {
+  if (!hasHost(hostOverride)) {
+    return { ok: false, message: t('error.noHost') }
+  }
+  try {
+    const res = await callHostTransport<unknown>(
+      CONTEXT_MENU_IPC_METHOD,
+      { action: 'restart-explorer' },
+      hostOverride
+    )
+    if (!res.ok) {
+      return { ok: false, message: resolveErrorMessage(res, t('error.restartExplorerFailed')) }
+    }
+    const failure = explicitFailure(res.data, t('error.restartExplorerFailed'))
+    if (failure) return { ok: false, message: failure }
+    return { ok: true, message: t('msg.explorerRestarted') }
+  } catch (err) {
+    return { ok: false, message: err instanceof Error ? err.message : String(err) }
+  }
+}
+
 export async function toggleContextMenuEntry(
   id: string,
   enabled: boolean,
@@ -330,19 +355,18 @@ export async function toggleContextMenuEntry(
   }
 
   const fallbackError = t('error.toggleEntryFailed', { key: resolvedRegKey })
-  let svcRes: HostCallResult<unknown>
+  let svcRes: { ok: boolean; data?: unknown; error?: string; errorCode?: string; errorDetails?: Record<string, unknown> }
   try {
-    svcRes = await invokePluginService<unknown>(
-      DLL_PLUGIN_NAME,
-      'toggleEntry',
-      { id: normalizedId, regPath: resolvedRegKey, registryKey: resolvedRegKey, enabled },
+    svcRes = await callHostTransport<unknown>(
+      CONTEXT_MENU_IPC_METHOD,
+      { action: 'toggle', id: normalizedId, enabled },
       hostOverride
     )
   } catch (err) {
     return { ok: false, enabled: previous, message: err instanceof Error ? err.message : String(err) }
   }
   if (!svcRes.ok) {
-    return { ok: false, enabled: previous, message: resolveErrorMessage(svcRes, fallbackError) }
+    return { ok: false, enabled: previous, message: resolveErrorMessage(svcRes, fallbackError, contextMenuErrorCodeMap()) }
   }
   const failure = explicitFailure(svcRes.data, fallbackError)
   if (failure) return { ok: false, enabled: previous, message: failure }
@@ -364,24 +388,29 @@ export function win11ModeLabel(mode: boolean | null): string {
   return mode === null ? t('win11.unknown') : mode ? t('win11.classic') : t('win11.default')
 }
 
-/** 状态条文字：读取失败时说明不能判断，重新扫描失败时说明显示的是旧结果，不把失败写成“共 0 项” */
 export function buildSummaryText(input: {
   entries: ContextMenuEntry[]
   scanError: string
   isLoading: boolean
   truncatedLocations: string[]
+  isAdmin?: boolean
+  privilegedServiceReady?: boolean
 }): string {
-  const { entries, scanError, isLoading, truncatedLocations } = input
+  const { entries, scanError, isLoading, truncatedLocations, isAdmin, privilegedServiceReady } = input
   if (scanError && entries.length === 0) return t('summary.initialScanFailed', { error: scanError })
   if (scanError) return t('summary.rescanFailed', { error: scanError })
   if (isLoading && entries.length === 0) return t('summary.scanning')
   const enabledCount = entries.filter((e) => e.enabled === true).length
   const disabledCount = entries.filter((e) => e.enabled === false).length
   const unknownCount = entries.length - enabledCount - disabledCount
+  const elevationHint = isAdmin === false && privilegedServiceReady === false && entries.some((e) => e.requiresAdmin)
+    ? t('summary.needElevation')
+    : ''
   return (
     t('summary.counts', { total: entries.length, enabled: enabledCount, disabled: disabledCount }) +
     (unknownCount > 0 ? t('summary.unknownCount', { count: unknownCount }) : '') +
-    (truncatedLocations.length > 0 ? t('summary.truncated', { count: truncatedLocations.length }) : '')
+    (truncatedLocations.length > 0 ? t('summary.truncated', { count: truncatedLocations.length }) : '') +
+    elevationHint
   )
 }
 
@@ -392,7 +421,9 @@ export function filterContextMenuEntries(
 ): ContextMenuEntry[] {
   if (!Array.isArray(entries)) return []
   let list = entries
-  if (filterMode === 'file' || filterMode === 'directory' || filterMode === 'background') {
+  if (filterMode === 'shell' || filterMode === 'shellex' || filterMode === 'packaged') {
+    list = list.filter((e) => e.sourceKind === filterMode)
+  } else if (filterMode === 'file' || filterMode === 'directory' || filterMode === 'background') {
     list = list.filter((e) => e.scope === filterMode)
   } else if (filterMode === 'disabled') {
     list = list.filter((e) => e.enabled === false)
@@ -405,6 +436,10 @@ export function filterContextMenuEntries(
       e.title.toLowerCase().includes(q) ||
       e.registryKey.toLowerCase().includes(q) ||
       e.command.toLowerCase().includes(q) ||
-      e.scopeLabel.toLowerCase().includes(q)
+      e.scopeLabel.toLowerCase().includes(q) ||
+      e.sourceLabel.toLowerCase().includes(q) ||
+      (e.publisher?.toLowerCase().includes(q) ?? false) ||
+      (e.dllPath?.toLowerCase().includes(q) ?? false) ||
+      (e.clsid?.toLowerCase().includes(q) ?? false)
   )
 }

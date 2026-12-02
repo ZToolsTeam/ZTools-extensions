@@ -308,6 +308,7 @@ export function EditTextForm({ initialText, onApply }: { initialText: string; on
         title: t("editFormFieldTitle"),
         placeholder: t("editFormPlaceholder", { modEnter: modEnterLabel() }),
         value: text,
+        autoFocus: true,
         onChange: (value: string) => setText(value)
       })
     ]
@@ -421,6 +422,17 @@ export default function TextFormatterCommand() {
       searchText,
       onSearchTextChange: (text: string) => setSearchText(text),
       isShowingDetail: true,
+      filterBar: {
+        summaryText: t("sourceStatsSub", {
+          tag: inputText ? t("sourceCurrentTag") : t("sourceSampleTag"),
+          chars: stats.characters,
+          lines: stats.lines
+        }),
+        actions: [
+          { id: "edit-text", title: t("actionEditText"), style: "primary", onAction: openEditor },
+          { id: "paste-text", title: t("actionPasteText"), onAction: handlePaste }
+        ]
+      },
       searchBarAccessory: List.Dropdown(
         {
           tooltip: t("filterTooltip"),
@@ -484,9 +496,7 @@ export default function TextFormatterCommand() {
                   setInputText(result);
                   await showToast(Toast.Style.Success, t("toastAppliedAsInput"));
                 }
-              }),
-              editAction,
-              pasteAction
+              })
             ])
           });
         })

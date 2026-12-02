@@ -2,7 +2,8 @@
   "id": "lan-share",
   "name": "局域网传文件",
   "description": "选择电脑上的文件或文件夹开启局域网共享，同一网络的手机或电脑用浏览器打开本机地址或扫码即可下载；共享不需要密码，只支持从电脑下载，不支持从手机上传",
-  "version": "2.0.14",
+  "version": "2.0.15",
+  "minAppVersion": "1.1.8.0",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -40,7 +41,12 @@
         "file transfer",
         "local share",
         "qr code",
-        "http share"
+        "http share",
+        "airdrop",
+        "send file",
+        "share to phone",
+        "qr transfer",
+        "wifi transfer"
       ],
       "screenshots": [
         {
@@ -56,5 +62,16 @@
     {
       "path": "screenshots/02-action-panel.png"
     }
+  ],
+  "keywords": [
+    "局域网传文件",
+    "传文件",
+    "手机传电脑",
+    "电脑传手机",
+    "扫码传文件",
+    "隔空投送",
+    "快传",
+    "内网分享",
+    "互传"
   ]
 }
