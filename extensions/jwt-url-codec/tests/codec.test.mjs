@@ -160,13 +160,13 @@ test('[边界] 空输入显示中性提示而非红色解析错误，且可从�
   const host = createHost(), view = await mount(JwtUrlCodecCommand, host)
   try {
     await view.search('')
-    assert.equal(view.item('empty').props.title, '在上方粘贴 JWT Token')
+    assert.match(view.item('empty').props.title, /编辑 Token\/URL.*读取剪贴板/)
     assert.equal(view.tree().props.isShowingDetail, false)
     assert.doesNotMatch(view.text(), /解析失败|EMPTY_JWT_TOKEN/)
     await view.dropdown('url')
-    assert.equal(view.item('empty').props.title, '在上方粘贴 URL 或 Query 字符串')
+    assert.match(view.item('empty').props.title, /编辑 Token\/URL.*读取剪贴板/)
     host.clipboard.text = token()
-    await view.run(view.item('empty'), '从剪贴板读取')
+    await view.run(view.item('empty'), '读取剪贴板')
     await tick(20)
     assert.ok(view.item('jwt-overview'))
   } finally { view.unmount() }
@@ -268,7 +268,7 @@ test('URL 模式支持新增、编辑、删除 Query 参数并实时重组复制
       await editForm.run(null, '保存并重组复制 URL')
       await tick(10)
       assert.equal(host.clipboard.text, 'https://example.test/search?q=ztools&page=1#top')
-      assert.equal(view.tree().props.searchText, 'https://example.test/search?q=ztools&page=1#top')
+      assert.equal(view.item('url-overview').props.subtitle, 'https://example.test/search?q=ztools&page=1#top')
     } finally {
       editForm.unmount()
     }
@@ -291,7 +291,57 @@ test('URL 模式支持新增、编辑、删除 Query 参数并实时重组复制
     await view.run(view.item('param-page-1'), '删除此参数')
     await tick(10)
     assert.equal(host.clipboard.text, 'https://example.test/search?q=ztools&lang=zh#top')
-    assert.equal(view.tree().props.searchText, 'https://example.test/search?q=ztools&lang=zh#top')
+    assert.equal(view.item('url-overview').props.subtitle, 'https://example.test/search?q=ztools&lang=zh#top')
+  } finally {
+    view.unmount()
+  }
+})
+
+test('顶栏提供 [编辑 Token/URL] Form 与 [读取剪贴板]，搜索框支持按 Claim / Query 过滤并展示 URL 参数表与嵌套 URL 下钻', async () => {
+  const host = createHost()
+  const view = await mount(JwtUrlCodecCommand, host)
+  try {
+    const barActions = view.tree().props.filterBar.actions
+    assert.ok(barActions.some(a => a.id === 'edit-input' && a.title === '编辑 Token/URL'))
+    assert.ok(barActions.some(a => a.id === 'read-clipboard' && a.title === '读取剪贴板'))
+
+    // 1. 通过编辑表单输入 JWT，并用搜索框按 Claim 过滤
+    await barActions.find(a => a.id === 'edit-input').onAction()
+    await tick()
+    const form = await mountPushed(host)
+    try {
+      await form.fill('rawInput', token({ sub: 'u_99', role: 'editor', exp: 2000000000 }))
+      await form.run(null, '应用并解析')
+      await tick(10)
+    } finally {
+      form.unmount()
+    }
+    assert.ok(view.item('claim-role'))
+    assert.match(view.item('claim-exp').props.subtitle, /\d{4}-\d{2}-\d{2}/)
+
+    await view.search('role')
+    assert.equal(view.items().length, 1)
+    assert.equal(view.items()[0].props.id, 'claim-role')
+
+    // 2. 通过顶栏读取剪贴板载入含嵌套 URL 的回调链接，验证 URL 参数表、Query 过滤与下钻
+    host.clipboard.text = 'https://auth.example.test/oauth?client_id=abc&redirect_uri=https%3A%2F%2Fapp.example.test%2Fcb%3Fcode%3D42'
+    await barActions.find(a => a.id === 'read-clipboard').onAction()
+    await tick(20)
+    const overviewMd = view.item('url-overview').props.detail.props.markdown
+    assert.match(overviewMd, /\| 参数名 \| 解码值 \| 类型 \|/)
+    assert.match(overviewMd, /client_id/)
+
+    await view.search('redirect')
+    assert.equal(view.items().length, 1)
+    assert.equal(view.items()[0].props.id, 'param-redirect_uri-1')
+
+    await view.run(view.item('param-redirect_uri-1'), '下钻解析此嵌套 URL')
+    await tick(10)
+    assert.equal(view.item('param-code-0').props.subtitle, '42')
+
+    await view.run(view.item('url-overview'), '返回上层 URL')
+    await tick(10)
+    assert.ok(view.item('param-client_id-0'))
   } finally {
     view.unmount()
   }

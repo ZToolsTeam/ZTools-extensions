@@ -59,14 +59,14 @@ test('i18n 运行时热切换: zh-CN -> en-US -> zh-CN 实时更新时间戳与�
     setRuntimeLocale('en-US')
     await tick()
     assert.equal(view.tree().props.navigationTitle, 'Timestamp Converter')
-    assert.match(String(view.tree().props.searchBarPlaceholder), /Enter 10\/13-digit timestamp/)
+    assert.match(String(view.tree().props.searchBarPlaceholder), /Enter 10\/13\/16\/19-digit timestamp/)
     assert.ok(!/[\u4e00-\u9fa5]/.test(view.text()), `en-US 时间戳视图不应包含中文: ${view.text()}`)
 
     // 热切换回 zh-CN
     setRuntimeLocale('zh-CN')
     await tick()
     assert.equal(view.tree().props.navigationTitle, '时间戳转换助手')
-    assert.match(String(view.tree().props.searchBarPlaceholder), /输入10\/13位时间戳/)
+    assert.match(String(view.tree().props.searchBarPlaceholder), /输入10\/13\/16\/19位时间戳/)
   } finally {
     view.unmount()
   }

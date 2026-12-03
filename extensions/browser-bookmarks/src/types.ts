@@ -24,3 +24,9 @@ export interface BookmarkItem {
   pinyinFull: string; pinyinInitials: string
 }
 export interface ScanBookmarksResponse { success: true; bookmarks: BookmarkItem[]; warnings: string[]; sourcesRead: number }
+export interface BookmarkUsageEntry {
+  count: number
+  lastUsedAt: number
+  pinned?: boolean
+}
+export type BookmarkUsageMap = Record<string, BookmarkUsageEntry>

@@ -1,8 +1,8 @@
-type DynamicBridge = ReturnType<typeof JSON.parse>;
+type DynamicBridge = ReturnType<typeof JSON.parse>
 /**
  * 局域网传文件
  * 共享服务由客户端提供：启动后在本机所有网卡上监听 HTTP，同一局域网的设备打开本机地址即可下载共享列表里的文件。
- * 插件负责选择要共享的文件、启动 / 停止服务、暂停或移除单个文件，并生成访问地址的二维码。
+ * 插件负责选择要共享的文件、启动 / 停止服务、切换广播网卡、开关/刷新 4 位 PIN 访问码、暂停或移除单个文件，并生成实时二维码。
  * 所有状态以客户端返回为准，失败如实报错。
  */
 
@@ -51,8 +51,14 @@ export interface LanShareStatus {
   running: boolean
   lanIp: string
   port: number
-  /** 服务运行时的访问地址；未运行时为空 */
+  /** 服务运行时的主网卡访问地址；未运行时为空 */
   portalUrl: string
+  /** 宿主当前 4 位 PIN 访问码（无时为空） */
+  pin: string
+  /** 宿主是否开启 PIN 访问码校验 */
+  requirePin: boolean
+  /** 累计客户端访问请求数（由宿主真实统计） */
+  totalClientRequests: number
   /** 本机非回环 IPv4 地址；为空表示没有可用的局域网地址 */
   interfaces: LanInterface[]
   files: SharedFileItem[]
@@ -64,16 +70,110 @@ export interface LanActionResult {
   status?: LanShareStatus
 }
 
+export interface LanStartOptions {
+  requirePin?: boolean
+  pin?: string
+}
+
 function hostAvailable(hostOverride?: DynamicBridge): boolean {
   return Boolean(hostOverride) || isRealElectronHost(hostOverride)
 }
 
 function failedStatus(error: string): LanShareStatus {
-  return { ok: false, error, running: false, lanIp: '', port: 0, portalUrl: '', interfaces: [], files: [] }
+  return {
+    ok: false,
+    error,
+    running: false,
+    lanIp: '',
+    port: 0,
+    portalUrl: '',
+    pin: '',
+    requirePin: false,
+    totalClientRequests: 0,
+    interfaces: [],
+    files: []
+  }
 }
 
 export function buildDownloadUrl(portalUrl: string, id: string, name: string): string {
   return `${portalUrl}/download/${encodeURIComponent(id)}/${encodeURIComponent(name)}`
+}
+
+/**
+ * 解析当前生效的广播网卡 IP：优先采用用户已选且仍在网卡列表中的地址，否则回退到宿主主网卡或首个可用网卡
+ */
+export function resolveActiveLanIp(status: LanShareStatus, selectedIp?: string): string {
+  const candidate = typeof selectedIp === 'string' ? selectedIp.trim() : ''
+  if (candidate && status.interfaces.some((iface) => iface.address === candidate)) {
+    return candidate
+  }
+  if (status.lanIp && status.interfaces.some((iface) => iface.address === status.lanIp)) {
+    return status.lanIp
+  }
+  if (status.interfaces.length > 0) {
+    return status.interfaces[0].address
+  }
+  return status.lanIp || ''
+}
+
+export function resolveActiveInterface(status: LanShareStatus, selectedIp?: string): LanInterface | null {
+  const activeIp = resolveActiveLanIp(status, selectedIp)
+  if (!activeIp) return null
+  return status.interfaces.find((iface) => iface.address === activeIp) ?? { name: '', address: activeIp }
+}
+
+/**
+ * 根据选定网卡 IP、端口与可选 PIN 构建访问地址（不含路径后缀或附带 /?pin=xxxx）
+ */
+export function buildPortalUrlForIp(
+  ip: string,
+  port: number,
+  options?: { pin?: string; requirePin?: boolean }
+): string {
+  const cleanIp = typeof ip === 'string' ? ip.trim() : ''
+  if (!cleanIp || !Number.isInteger(port) || port <= 0) return ''
+  const base = `http://${cleanIp}:${port}`
+  const pin = typeof options?.pin === 'string' ? options.pin.trim() : ''
+  if (options?.requirePin && pin) {
+    return `${base}/?pin=${encodeURIComponent(pin)}`
+  }
+  return base
+}
+
+/**
+ * 根据选定网卡 IP、端口与可选 PIN 构建单文件直链下载地址
+ */
+export function buildDownloadUrlForIp(
+  ip: string,
+  port: number,
+  id: string,
+  name: string,
+  options?: { pin?: string; requirePin?: boolean }
+): string {
+  const cleanIp = typeof ip === 'string' ? ip.trim() : ''
+  if (!cleanIp || !Number.isInteger(port) || port <= 0) return ''
+  const base = buildDownloadUrl(`http://${cleanIp}:${port}`, id, name)
+  const pin = typeof options?.pin === 'string' ? options.pin.trim() : ''
+  if (options?.requirePin && pin) {
+    return `${base}?pin=${encodeURIComponent(pin)}`
+  }
+  return base
+}
+
+/**
+ * 生成 4 位随机数字 PIN 码（1000-9999）
+ */
+export function generateRandomPin(): string {
+  if (typeof globalThis.crypto?.getRandomValues === 'function') {
+    const buf = new Uint32Array(1)
+    globalThis.crypto.getRandomValues(buf)
+    return String(1000 + (buf[0] % 9000))
+  }
+  return String(1000 + Math.floor(Math.random() * 9000))
+}
+
+export function formatInterfaceLabel(iface: LanInterface): string {
+  return iface.name ? `${iface.name} · ${iface.address}` : iface.address
 }
 
 /**
@@ -86,6 +186,10 @@ export function parseLanShareStatus(data: DynamicBridge): LanShareStatus {
   const lanIp = String(data.lanIp || data.primaryIp || '')
   const port = Number(data.port)
   const portalUrl = running && lanIp && Number.isInteger(port) && port > 0 ? `http://${lanIp}:${port}` : ''
+  const pin = typeof data.pin === 'string' ? data.pin.trim() : ''
+  const requirePin = data.requirePin === true
+  const rawRequests = Number(data.totalClientRequests)
+  const totalClientRequests = Number.isFinite(rawRequests) && rawRequests > 0 ? Math.floor(rawRequests) : 0
   const interfaces: LanInterface[] = Array.isArray(data.interfaces)
     ? data.interfaces
         .filter((i: DynamicBridge) => i && i.internal !== true && typeof i.address === 'string' && i.address)
@@ -110,7 +214,18 @@ export function parseLanShareStatus(data: DynamicBridge): LanShareStatus {
       downloadUrl: portalUrl && shared && !isDirectory ? buildDownloadUrl(portalUrl, f.id, name) : ''
     })
   }
-  return { ok: true, running, lanIp, port: Number.isInteger(port) ? port : 0, portalUrl, interfaces, files }
+  return {
+    ok: true,
+    running,
+    lanIp,
+    port: Number.isInteger(port) ? port : 0,
+    portalUrl,
+    pin,
+    requirePin,
+    totalClientRequests,
+    interfaces,
+    files
+  }
 }
 
 async function callLanShare(
@@ -128,11 +243,41 @@ export function fetchLanShareStatus(hostOverride?: DynamicBridge): Promise<LanSh
   return callLanShare('getLanShareStatus', {}, hostOverride)
 }
 
-export async function startLanShare(hostOverride?: DynamicBridge): Promise<LanActionResult> {
-  const status = await callLanShare('startShareServer', {}, hostOverride)
+export async function startLanShare(
+  hostOverride?: DynamicBridge,
+  options?: LanStartOptions
+): Promise<LanActionResult> {
+  const params: Record<string, unknown> = {}
+  if (typeof options?.requirePin === 'boolean') params.requirePin = options.requirePin
+  if (typeof options?.pin === 'string' && options.pin.trim()) params.pin = options.pin.trim()
+  const status = await callLanShare('startShareServer', params, hostOverride)
   if (!status.ok) return { ok: false, message: resolveErrorMessage(status, t('errStartFailed')), status }
   if (!status.running) return { ok: false, message: t('errStartUnconfirmed'), status }
   return { ok: true, message: t('msgStarted'), status }
+}
+
+/**
+ * 运行中切换 PIN 访问码保护或刷新 4 位 PIN 码（复用宿主 startShareServer 参数热更新）
+ */
+export async function updateLanSharePin(
+  requirePin: boolean,
+  pin?: string,
+  hostOverride?: DynamicBridge
+): Promise<LanActionResult> {
+  const cleanPin = typeof pin === 'string' ? pin.trim() : ''
+  const params: Record<string, unknown> = { requirePin }
+  if (cleanPin) params.pin = cleanPin
+  const status = await callLanShare('startShareServer', params, hostOverride)
+  if (!status.ok) return { ok: false, message: resolveErrorMessage(status, t('errPinUpdateFailed')), status }
+  if (status.requirePin !== requirePin || (cleanPin && status.pin !== cleanPin)) {
+    return { ok: false, message: t('errPinUpdateUnconfirmed'), status }
+  }
+  const message = cleanPin
+    ? t('msgPinRefreshed')
+    : requirePin
+      ? t('msgPinEnabled')
+      : t('msgPinDisabled')
+  return { ok: true, message, status }
 }
 
 export async function stopLanShare(hostOverride?: DynamicBridge): Promise<LanActionResult> {

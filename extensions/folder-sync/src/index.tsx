@@ -7,6 +7,21 @@ import type { DiffFilterType, FolderSyncDiffItem, SyncMode } from './types.js'
 // 镜像模式依赖宿主的安全回收（目前只有 macOS 实现，移入废纸篓），其他平台不提供该选项
 const supportsMirror = () => typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent || '')
 
+function localizedBadge(item: FolderSyncDiffItem): string {
+  if (item.direction === 'delete-dst') return t('badgeDeleteDst')
+  if (item.direction === 'conflict') return t('badgeConflict')
+  if (item.direction === 'dst-to-src') return t('badgeDstToSrc')
+  return t('badgeSrcToDst')
+}
+
+function localizedReason(item: FolderSyncDiffItem): string {
+  if (item.direction === 'conflict') return t('reasonConflict')
+  if (item.direction === 'delete-dst') return t('reasonOrphan')
+  if (item.diffType === 'modified') return t('reasonModified')
+  if (item.diffType === 'reverse-add') return t('reasonReverseAdd')
+  return t('reasonAdded')
+}
+
 /** folder-sync-compare 选好两个目录后直接比对；工作台命令选完目录先调整模式再比对 */
 export function FolderSyncCommand({ featureCode = 'folder-sync-workbench' }: { featureCode?: string } = {}) {
   useLocale()
@@ -90,13 +105,35 @@ export function FolderSyncCommand({ featureCode = 'folder-sync-workbench' }: { f
     setChecked(new Set(result.diffs.filter(item => item.direction !== 'delete-dst' && item.direction !== 'conflict').map(item => item.relPath)))
     setStatus(result.diffs.length ? t('statusCompareDone', { count: result.diffs.length, trashHint: result.diffs.some(item => item.direction === 'delete-dst') ? t('statusCompareTrashHint') : '' }) : t('statusCompareEqual'))
   }
+  const pickSource = () => run(async signal => {
+    const source = await chooseFolder(t('dialogSelectSource')); if (!source || !mounted.current) return
+    sourceRef.current = source
+    setSourceDir(source); invalidate()
+    if (targetRef.current) { signal.throwIfAborted(); await compareDirs(source, targetRef.current, signal) }
+  })
+  const pickTarget = () => run(async signal => {
+    const target = await chooseFolder(t('dialogSelectTarget')); if (!target || !mounted.current) return
+    targetRef.current = target
+    setTargetDir(target); invalidate()
+    if (sourceRef.current) { signal.throwIfAborted(); await compareDirs(sourceRef.current, target, signal) }
+  })
+  const swapDirs = () => run(async signal => {
+    const prevSource = sourceRef.current
+    const prevTarget = targetRef.current
+    if (!prevSource && !prevTarget) return
+    sourceRef.current = prevTarget
+    targetRef.current = prevSource
+    setSourceDir(prevTarget); setTargetDir(prevSource); invalidate()
+    if (prevTarget && prevSource) { signal.throwIfAborted(); await compareDirs(prevTarget, prevSource, signal) }
+  })
   const pick = () => run(async signal => {
     const source = await chooseFolder(t('dialogSelectSource')); if (!source) return
     const target = await chooseFolder(t('dialogSelectTarget')); if (!target || !mounted.current) return
+    sourceRef.current = source; targetRef.current = target
     setSourceDir(source); setTargetDir(target); invalidate()
-    if (compareOnly) { signal.throwIfAborted(); await compareDirs(source, target, signal) }
+    signal.throwIfAborted(); await compareDirs(source, target, signal)
   })
-  const compare = () => run(signal => compareDirs(sourceDir, targetDir, signal))
+  const compare = () => run(signal => compareDirs(sourceRef.current, targetRef.current, signal))
   const execute = () => run(async signal => {
     if (!planId || !checked.size) throw new Error(t('errCompareAndCheckFirst'))
     const selectedNow = diffItems.filter(item => checked.has(item.relPath))
@@ -128,8 +165,15 @@ export function FolderSyncCommand({ featureCode = 'folder-sync-workbench' }: { f
       deletedPart: result.deletedCount ? t('syncDeletedPart', { count: result.deletedCount }) : '',
       remaining: result.remainingCount
     })
-    setStatus(`${summary}${result.error ? `; ${result.error}` : t('syncBackupHint')}`)
     await showToast({ style: result.ok ? Toast.Style.Success : Toast.Style.Failure, title: summary, message: result.error })
+    // 同步完成后自动重新比对，彻底消除已失效 planId 导致的锁态旧清单与 Enter 报错死循环
+    if (result.ok && sourceRef.current && targetRef.current && !signal.aborted) {
+      await compareDirs(sourceRef.current, targetRef.current, signal)
+      if (mounted.current) setStatus(`${summary}${t('syncBackupHint')}`)
+    } else {
+      setDiffItems([])
+      setStatus(`${summary}${result.error ? `; ${result.error}` : t('syncBackupHint')}`)
+    }
   })
   const mirror = supportsMirror()
   const visible = useMemo(() => filterSyncDiffItems(diffItems, diffFilter, searchText), [diffItems, diffFilter, searchText])
@@ -145,7 +189,13 @@ export function FolderSyncCommand({ featureCode = 'folder-sync-workbench' }: { f
   const ready = Boolean(sourceDir && targetDir)
   // 没有可选的清单行时（未选目录、未比对或筛选为空），底栏 Enter 落在这里
   const emptyActions = <ActionPanel>
+    {diffItems.length > 0 && visible.length === 0 ? (
+      <Action title={t('actionResetFilter')} icon={Icon.ArrowClockwise} onAction={() => { setDiffFilter('all'); setSearchText('') }} />
+    ) : null}
     {ready && !planId ? <Action title={t('actionStartCompare')} icon={Icon.MagnifyingGlass} onAction={compare} /> : null}
+    <Action title={t('actionPickSource')} icon={Icon.Folder} onAction={pickSource} />
+    <Action title={t('actionPickTarget')} icon={Icon.Folder} onAction={pickTarget} />
+    {ready ? <Action title={t('actionSwapDirs')} icon={Icon.ArrowClockwise} onAction={swapDirs} /> : null}
     <Action title={ready ? t('actionRepickDirs') : t('actionPickDirsEllipsis')} icon={Icon.Folder} onAction={pick} />
   </ActionPanel>
   return <List {...fileInputProps} navigationTitle={compareOnly ? t('navTitleCompare') : t('navTitleSync')} isLoading={busy} isShowingDetail={false} searchText={searchText} onSearchTextChange={setSearchText}
@@ -155,7 +205,10 @@ export function FolderSyncCommand({ featureCode = 'folder-sync-workbench' }: { f
     </List.Dropdown>}
     actions={emptyActions}
     filterBar={{ summaryText: status || t('statusInit'), actions: busy ? [{ id: 'cancel', title: t('btnStop'), onAction: () => controller.current?.abort() }] : [
-      { id: 'pick', title: t('btnPickDirs'), onAction: pick }, { id: 'compare', title: t('btnRecompare'), onAction: compare }] }}
+      { id: 'pick-source', title: t('btnPickSource'), onAction: pickSource },
+      { id: 'pick-target', title: t('btnPickTarget'), onAction: pickTarget },
+      ...(ready ? [{ id: 'swap', title: t('btnSwapDirs'), onAction: swapDirs }, { id: 'compare', title: t('btnRecompare'), onAction: compare }] : [])
+    ] }}
     workbenchPanel={{ title: t('wbTitle'), subtitle: t('wbSubtitle'), fields: [
       { id: 'mode', label: t('fieldModeLabel'), type: 'select', value: syncMode, options: [{ label: t('modeIncremental'), value: 'incremental' }, { label: t('modeTwoWay'), value: 'two-way' }, ...(mirror ? [{ label: t('modeMirror'), value: 'mirror' }] : [])], onChange: value => { if (!busy) { setSyncMode(value as SyncMode); invalidate() } } },
       { id: 'ignore', label: t('fieldIgnoreLabel'), type: 'toggle', value: ignoreDevJunk, onChange: value => { if (!busy) { setIgnoreDevJunk(Boolean(value)); invalidate() } } },
@@ -167,11 +220,12 @@ export function FolderSyncCommand({ featureCode = 'folder-sync-workbench' }: { f
     subList={{ title: t('subListTitle'), subtitle: t('subListSubtitle'), emptyText: planId ? t('subListEmptyPlan') : t('subListEmptyIdle'),
       checkable: Boolean(planId && actionable.length), checked: all ? true : actionable.some(item => checked.has(item.relPath)) ? 'indeterminate' : false,
       onCheckChange: () => toggle(actionable.map(item => item.relPath)), items: visible.map(item => <List.Item key={item.relPath} id={item.relPath}
-        title={item.relPath} subtitle={item.reasonText} icon={item.direction === 'delete-dst' ? Icon.Trash : Icon.Document}
+        title={item.relPath} subtitle={localizedReason(item)} icon={item.direction === 'delete-dst' ? Icon.Trash : Icon.Document}
         checkable={Boolean(planId && item.direction !== 'conflict')} checked={checked.has(item.relPath)} onCheckChange={() => toggle([item.relPath])}
-        accessories={[{ tag: item.actionBadge }, { text: formatSyncBytes(item.sizeBytes) }]} actions={<ActionPanel>
+        accessories={[{ tag: localizedBadge(item) }, { text: formatSyncBytes(item.sizeBytes) }]} actions={<ActionPanel>
           <Action title={t('actionExecuteSelected', { count: selected.length })} icon={Icon.Play} onAction={execute} />
           <Action.ShowInFinder title={t('actionRevealFile')} path={item.sourceFullPath || item.targetFullPath} />
+          <Action title={t('actionSwapDirs')} icon={Icon.ArrowClockwise} onAction={swapDirs} />
           {recovery.map((file, index) => <Action key={file} title={t('actionRevealBackup', { index: index + 1 })} icon={Icon.Folder} onAction={() => run(async () => { await revealRecovery(file) })} />)}
         </ActionPanel>} />) }} />
 }

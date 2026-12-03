@@ -24,6 +24,7 @@ import {
   removeCustomFolder,
   toCustomFolderItem,
   togglePinCustomFolder,
+  updateCustomFolder,
   type CustomFolderEntry,
   type FolderItem,
   type HostFolderPaths
@@ -48,13 +49,25 @@ async function loadFolders(): Promise<FolderItem[]> {
   return buildFolders(paths)
 }
 
-async function loadCustomFolders(): Promise<CustomFolderEntry[]> {
+async function loadCustomFolders(): Promise<{ list: CustomFolderEntry[]; error: string }> {
   try {
     const raw = await LocalStorage.getItem(CUSTOM_FOLDERS_STORAGE_KEY)
-    return normalizeCustomFolders(raw)
-  } catch {
-    return []
+    return { list: normalizeCustomFolders(raw), error: '' }
+  } catch (err) {
+    return { list: [], error: err instanceof Error ? err.message : String(err) }
   }
+}
+
+async function mutateCustomFolders(
+  updater: (current: CustomFolderEntry[]) => CustomFolderEntry[]
+): Promise<CustomFolderEntry[]> {
+  if (typeof LocalStorage.updateItem === 'function') {
+    return LocalStorage.updateItem(CUSTOM_FOLDERS_STORAGE_KEY, (raw: unknown) => updater(normalizeCustomFolders(raw)))
+  }
+  const current = normalizeCustomFolders(await LocalStorage.getItem(CUSTOM_FOLDERS_STORAGE_KEY))
+  const next = updater(current)
+  await LocalStorage.setItem(CUSTOM_FOLDERS_STORAGE_KEY, next)
+  return next
 }
 
 /**
@@ -74,13 +87,14 @@ async function copyWithToast(text: string, successTitle: string, successMessage?
   await showToast({ style: Toast.Style.Success, title: successTitle, message: successMessage })
 }
 
-function AddCustomFolderForm(props: {
+function CustomFolderForm(props: {
+  initial?: { path: string; name: string }
   onSave: (input: { path: string; name?: string }) => Promise<string | null>
 }) {
   useLocale()
   const { pop } = useNavigation()
-  const [folderPath, setFolderPath] = useState('')
-  const [folderName, setFolderName] = useState('')
+  const [folderPath, setFolderPath] = useState(props.initial?.path ?? '')
+  const [folderName, setFolderName] = useState(props.initial?.name ?? '')
   const [pathError, setPathError] = useState('')
 
   async function handleSubmit() {
@@ -93,7 +107,7 @@ function AddCustomFolderForm(props: {
   }
 
   return Form({
-    navigationTitle: t('formTitle'),
+    navigationTitle: props.initial ? t('editFormTitle') : t('formTitle'),
     actions: ActionPanel({
       children: [
         Action.SubmitForm({
@@ -127,10 +141,13 @@ function AddCustomFolderForm(props: {
   })
 }
 
+type CategoryFilter = 'all' | 'custom' | 'personal' | 'system' | 'temp'
+
 export default function QuickFoldersCommand() {
   useLocale()
   const { push } = useNavigation()
   const [searchText, setSearchText] = useState('')
+  const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all')
   const [folders, setFolders] = useState<FolderItem[]>([])
   const [customFolders, setCustomFolders] = useState<CustomFolderEntry[]>([])
   const [loading, setLoading] = useState(true)
@@ -144,46 +161,84 @@ export default function QuickFoldersCommand() {
         (err: unknown) => ({ list: [] as FolderItem[], error: err instanceof Error ? err.message : String(err) })
       ),
       loadCustomFolders()
-    ]).then(([sysResult, customList]) => {
+    ]).then(([sysResult, customResult]) => {
       if (!alive) return
       setFolders(sysResult.list)
-      setCustomFolders(customList)
+      setCustomFolders(customResult.list)
       setLoading(false)
       if (sysResult.error) void showToast({ style: Toast.Style.Failure, title: t('loadFailedTitle'), message: sysResult.error })
+      if (customResult.error) void showToast({ style: Toast.Style.Failure, title: t('loadCustomFailedTitle'), message: customResult.error })
     })
     return () => { alive = false }
   }, [])
 
-  async function persistCustomFolders(next: CustomFolderEntry[]): Promise<boolean> {
+  async function saveCustomFolder(input: { path: string; name?: string }): Promise<string | null> {
+    let addedPath = ''
+    let validationError: 'errPathEmpty' | 'errDuplicatePath' | null = null
     try {
-      await LocalStorage.setItem(CUSTOM_FOLDERS_STORAGE_KEY, next)
-      setCustomFolders(next)
-      return true
-    } catch (err) {
-      await showToast({
-        style: Toast.Style.Failure,
-        title: t('toastSaveFailed'),
-        message: err instanceof Error ? err.message : String(err)
+      const next = await mutateCustomFolders((current) => {
+        const result = addCustomFolder(current, input)
+        if (!result.ok) {
+          validationError = result.errorKey
+          return current
+        }
+        addedPath = result.added.path
+        return result.list
       })
-      return false
+      if (validationError) {
+        const msg = t(validationError)
+        await showToast({ style: Toast.Style.Failure, title: t('toastSaveFailed'), message: msg })
+        return msg
+      }
+      setCustomFolders(next)
+      await showToast({ style: Toast.Style.Success, title: t('toastFolderAdded'), message: addedPath })
+      return null
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      await showToast({ style: Toast.Style.Failure, title: t('toastSaveFailed'), message })
+      return message
     }
   }
 
-  async function saveCustomFolder(input: { path: string; name?: string }): Promise<string | null> {
-    const result = addCustomFolder(customFolders, input)
-    if (!result.ok) {
-      const msg = t(result.errorKey)
-      await showToast({ style: Toast.Style.Failure, title: t('toastSaveFailed'), message: msg })
-      return msg
+  async function editCustomFolder(id: string, input: { path: string; name?: string }): Promise<string | null> {
+    let updatedPath = ''
+    let validationError: 'errPathEmpty' | 'errDuplicatePath' | 'errNotFound' | null = null
+    try {
+      const next = await mutateCustomFolders((current) => {
+        const result = updateCustomFolder(current, id, input)
+        if (!result.ok) {
+          validationError = result.errorKey
+          return current
+        }
+        updatedPath = result.updated.path
+        return result.list
+      })
+      if (validationError) {
+        const msg = t(validationError)
+        await showToast({ style: Toast.Style.Failure, title: t('toastSaveFailed'), message: msg })
+        return msg
+      }
+      setCustomFolders(next)
+      await showToast({ style: Toast.Style.Success, title: t('toastFolderUpdated'), message: updatedPath })
+      return null
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      await showToast({ style: Toast.Style.Failure, title: t('toastSaveFailed'), message })
+      return message
     }
-    const saved = await persistCustomFolders(result.list)
-    if (!saved) return t('toastSaveFailed')
-    await showToast({ style: Toast.Style.Success, title: t('toastFolderAdded'), message: result.added.path })
-    return null
   }
 
   function openManualAddForm() {
-    push(() => AddCustomFolderForm({ onSave: saveCustomFolder }))
+    push(() => CustomFolderForm({ onSave: saveCustomFolder }))
+  }
+
+  function openEditCustomForm(folder: FolderItem) {
+    push(() =>
+      CustomFolderForm({
+        initial: { path: folder.path, name: folder.name },
+        onSave: (input) => editCustomFolder(folder.id, input)
+      })
+    )
   }
 
   async function pickAndAddFolder() {
@@ -210,9 +265,21 @@ export default function QuickFoldersCommand() {
   }
 
   async function handleTogglePin(id: string) {
-    const { list, pinned } = togglePinCustomFolder(customFolders, id)
-    if (await persistCustomFolders(list)) {
+    try {
+      let pinned = false
+      const next = await mutateCustomFolders((current) => {
+        const result = togglePinCustomFolder(current, id)
+        pinned = result.pinned
+        return result.list
+      })
+      setCustomFolders(next)
       await showToast({ style: Toast.Style.Success, title: pinned ? t('toastFolderPinned') : t('toastFolderUnpinned') })
+    } catch (err) {
+      await showToast({
+        style: Toast.Style.Failure,
+        title: t('toastSaveFailed'),
+        message: err instanceof Error ? err.message : String(err)
+      })
     }
   }
 
@@ -224,9 +291,16 @@ export default function QuickFoldersCommand() {
       dismissAction: { title: t('confirmCancel') }
     })
     if (!confirmed) return
-    const next = removeCustomFolder(customFolders, folder.id)
-    if (await persistCustomFolders(next)) {
+    try {
+      const next = await mutateCustomFolders((current) => removeCustomFolder(current, folder.id))
+      setCustomFolders(next)
       await showToast({ style: Toast.Style.Success, title: t('toastFolderRemoved') })
+    } catch (err) {
+      await showToast({
+        style: Toast.Style.Failure,
+        title: t('toastSaveFailed'),
+        message: err instanceof Error ? err.message : String(err)
+      })
     }
   }
 
@@ -237,9 +311,32 @@ export default function QuickFoldersCommand() {
       : { style: Toast.Style.Failure, title: t('openFailedTitle'), message: res.error ? `${folder.path}：${res.error}` : folder.path })
   }
 
+  async function openInTerminal(folder: FolderItem) {
+    const res = await callHostTransport('shell_open_terminal', { path: folder.path, cwd: folder.path })
+    if (res.ok) {
+      await showToast({ style: Toast.Style.Success, title: t('openedTerminalTitle'), message: folder.path })
+      return
+    }
+    if (res.errorCode === 'METHOD_NOT_AVAILABLE' || res.errorCode === 'NOT_SUPPORTED' || res.errorCode === 'METHOD_NOT_FOUND') {
+      const cdCommand = buildTerminalCdCommand(folder.path)
+      await copyWithToast(
+        cdCommand,
+        t('openTerminalFallbackTitle'),
+        t('openTerminalFallbackMsg', { cmd: cdCommand })
+      )
+      return
+    }
+    await showToast({
+      style: Toast.Style.Failure,
+      title: t('openTerminalFailedTitle'),
+      message: res.error ? `${folder.path}：${res.error}` : folder.path
+    })
+  }
+
   const allFolders = [...customFolders.map(toCustomFolderItem), ...folders]
   const query = searchText.trim().toLowerCase()
   const filtered = allFolders.filter(f => {
+    if (categoryFilter !== 'all' && f.category !== categoryFilter) return false
     if (!query) return true
     return (
       f.name.toLowerCase().includes(query) ||
@@ -278,19 +375,34 @@ export default function QuickFoldersCommand() {
             onAction: () => openFolder(f)
           }),
           Action({
+            title: t('openInTerminalAction'),
+            icon: Icon.Terminal,
+            shortcut: { modifiers: ['ctrl', 'shift'], key: 't' },
+            onAction: () => openInTerminal(f)
+          }),
+          Action({
             title: t('copyPathAction'),
             icon: Icon.Clipboard,
             shortcut: { modifiers: ['ctrl'], key: 'c' },
             onAction: () => copyWithToast(f.path, t('copiedPathTitle'), f.path)
           }),
+          Action.ShowInFinder({
+            title: t('revealInFolderAction'),
+            path: f.path
+          }),
           Action({
             title: t('copyTerminalCdAction'),
             icon: Icon.Terminal,
-            shortcut: { modifiers: ['ctrl', 'shift'], key: 't' },
             onAction: () => copyWithToast(cdCommand, t('copiedTerminalCdTitle'), cdCommand)
           }),
           ...(isCustom
             ? [
+                Action({
+                  title: t('editFolderAction'),
+                  icon: Icon.Pencil,
+                  shortcut: { modifiers: ['ctrl'], key: 'e' },
+                  onAction: () => openEditCustomForm(f)
+                }),
                 Action({
                   title: f.pinned ? t('unpinFolderAction') : t('pinFolderAction'),
                   icon: Icon.Pin,
@@ -309,14 +421,53 @@ export default function QuickFoldersCommand() {
     })
   }
 
+  const sections = [
+    custom.length > 0 &&
+      List.Section({
+        title: t('sectionCustom', { count: custom.length }),
+        children: custom.map(renderFolderItem)
+      }),
+    personal.length > 0 &&
+      List.Section({
+        title: t('sectionPersonal', { count: personal.length }),
+        children: personal.map(renderFolderItem)
+      }),
+    system.length > 0 &&
+      List.Section({
+        title: t('sectionSystem', { count: system.length }),
+        children: system.map(renderFolderItem)
+      }),
+    temp.length > 0 &&
+      List.Section({
+        title: t('sectionTemp', { count: temp.length }),
+        children: temp.map(renderFolderItem)
+      })
+  ].filter(Boolean)
+
   return List({
     isLoading: loading,
     searchBarPlaceholder: t('searchPlaceholder'),
     onSearchTextChange: setSearchText,
+    searchBarAccessory: List.Dropdown({
+      tooltip: t('categoryTooltip'),
+      value: categoryFilter,
+      onChange: (value: string) =>
+        setCategoryFilter(
+          value === 'custom' || value === 'personal' || value === 'system' || value === 'temp' ? value : 'all'
+        ),
+      children: [
+        List.Dropdown.Item({ title: t('categoryAll'), value: 'all' }),
+        List.Dropdown.Item({ title: t('categoryCustom'), value: 'custom' }),
+        List.Dropdown.Item({ title: t('categoryPersonal'), value: 'personal' }),
+        List.Dropdown.Item({ title: t('categorySystem'), value: 'system' }),
+        List.Dropdown.Item({ title: t('categoryTemp'), value: 'temp' })
+      ]
+    }),
     filterBar: {
       summaryText: t('summaryText', { systemCount: folders.length, customCount: customFolders.length }),
       actions: [
-        { id: 'add-folder', title: t('addFolderAction'), icon: Icon.Plus, onAction: () => pickAndAddFolder() }
+        { id: 'add-folder', title: t('addFolderAction'), icon: Icon.Plus, onAction: () => pickAndAddFolder() },
+        { id: 'manual-add-folder', title: t('manualAddFolderAction'), icon: Icon.Pencil, onAction: () => openManualAddForm() }
       ]
     },
     actions: ActionPanel({
@@ -334,27 +485,15 @@ export default function QuickFoldersCommand() {
         })
       ]
     }),
-    children: [
-      custom.length > 0 &&
-        List.Section({
-          title: t('sectionCustom', { count: custom.length }),
-          children: custom.map(renderFolderItem)
-        }),
-      personal.length > 0 &&
-        List.Section({
-          title: t('sectionPersonal', { count: personal.length }),
-          children: personal.map(renderFolderItem)
-        }),
-      system.length > 0 &&
-        List.Section({
-          title: t('sectionSystem', { count: system.length }),
-          children: system.map(renderFolderItem)
-        }),
-      temp.length > 0 &&
-        List.Section({
-          title: t('sectionTemp', { count: temp.length }),
-          children: temp.map(renderFolderItem)
-        })
-    ].filter(Boolean)
+    children:
+      sections.length > 0
+        ? sections
+        : [
+            List.EmptyView({
+              title: t('emptyTitle'),
+              description: t('emptyDescription'),
+              icon: Icon.Folder
+            })
+          ]
   })
 }

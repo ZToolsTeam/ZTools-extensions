@@ -7,8 +7,11 @@ import {
   generateUuidV1,
   generateUuidV4,
   generateUuidV7,
+  generateUlid,
+  generateNanoId,
   formatUuid,
-  generateUuidBatch
+  generateUuidBatch,
+  parseIdentifier
 } from '../dist/uuid.js'
 
 const host = createHost()
@@ -127,6 +130,61 @@ test('UUID 视图交互闭环：打开即自动生成、Enter 一键复制、重
     await tick()
     assert.equal(view.tree().props.navigationTitle, 'UUID Generator')
     assert.ok(!/[\u4e00-\u9fa5]/.test(view.text()), `en-US UUID 视图不应含中文: ${view.text()}`)
+  } finally {
+    view.unmount()
+  }
+})
+
+test('ULID / NanoID 生成与 UUID v7/v4/v1/ULID/NanoID 自动解析闭环', async () => {
+  const t1 = 1700000000000
+  const t2 = 1700000005000
+  const ulid1 = generateUlid(t1)
+  const ulid2 = generateUlid(t2)
+  assert.match(ulid1, /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/)
+  assert.ok(ulid1 < ulid2, 'ULID 应按毫秒时间严格递增')
+  assert.throws(() => generateUlid(-1), /时间戳|Timestamp/i)
+
+  const nano = generateNanoId()
+  assert.equal(nano.length, 21)
+  assert.match(nano, /^[A-Za-z0-9_-]{21}$/)
+  assert.throws(() => generateNanoId(0), /NanoID/i)
+  assert.throws(() => generateNanoId(300), /NanoID/i)
+
+  const parsedV7 = parseIdentifier(generateUuidV7(t1))
+  assert.equal(parsedV7?.kind, 'uuid')
+  assert.equal(parsedV7?.version, 'v7')
+  assert.equal(parsedV7?.timestampMs, t1)
+  assert.equal(parsedV7?.timestampIso, new Date(t1).toISOString())
+
+  const parsedUlid = parseIdentifier(ulid1)
+  assert.equal(parsedUlid?.kind, 'ulid')
+  assert.equal(parsedUlid?.timestampMs, t1)
+  assert.equal(parsedUlid?.timestampIso, new Date(t1).toISOString())
+
+  const parsedV4 = parseIdentifier(generateUuidV4())
+  assert.equal(parsedV4?.version, 'v4')
+  assert.equal(parsedV4?.entropyBits, 122)
+
+  const parsedNano = parseIdentifier(nano)
+  assert.equal(parsedNano?.kind, 'nanoid')
+  assert.equal(parsedNano?.entropyBits, 126)
+
+  assert.equal(parseIdentifier('not-an-id'), null)
+  assert.equal(parseIdentifier('123456789012345678901'), null)
+
+  const view = await mount(genUuid)
+  try {
+    await view.dropdown('ulid')
+    assert.match(view.item('uuid-item-0').props.title, /^[0-7][0-9A-HJKMNP-TV-Z]{25}$/)
+
+    await view.dropdown('nanoid')
+    assert.match(view.item('uuid-item-0').props.title, /^[A-Za-z0-9_-]{21}$/)
+
+    await view.search(ulid1)
+    const parsedItem = view.item('uuid-parsed-result')
+    assert.match(parsedItem.props.title, new RegExp(`ULID.*${ulid1}`))
+    await view.run(parsedItem, '复制 ISO 时间戳')
+    assert.equal(host.clipboard.text, new Date(t1).toISOString())
   } finally {
     view.unmount()
   }

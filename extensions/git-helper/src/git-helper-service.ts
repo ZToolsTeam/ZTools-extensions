@@ -1,4 +1,12 @@
-import type { CommitTypeItem, GitEmergencyItem, GitignoreStackTemplate } from './types.js'
+import type {
+  CommitTypeItem,
+  ConventionalCommitOptions,
+  ConventionalCommitResult,
+  GitEmergencyItem,
+  GitignoreMergeResult,
+  GitignoreStackTemplate,
+  ShellSyntax
+} from './types.js'
 import { GIT_HELPER_MESSAGES, t } from './i18n.js'
 
 type GitHelperKey = keyof (typeof GIT_HELPER_MESSAGES)['zh-CN']
@@ -6,6 +14,7 @@ type GitHelperKey = keyof (typeof GIT_HELPER_MESSAGES)['zh-CN']
 interface EmergencyStepSpec {
   titleKey: GitHelperKey
   cmd?: string
+  powershellCmd?: string
   cmdKey?: GitHelperKey
   explainKey: GitHelperKey
 }
@@ -21,8 +30,10 @@ interface EmergencySpec {
   safetyKey: 'safetySafe' | 'safetyCaution' | 'safetyDanger'
   diffKey: 'diffBeginner' | 'diffMedium' | 'diffExpert'
   primaryCommand: string
+  powershellPrimaryCommand?: string
   steps: readonly EmergencyStepSpec[]
   principleKey: GitHelperKey
+  dangerWarningKey?: GitHelperKey
   minGitVersion?: string
 }
 
@@ -38,7 +49,32 @@ interface GitignoreSpec {
   name?: string
   nameKey?: GitHelperKey
   catKey: GitHelperKey
+  keywords?: readonly string[]
   rules: readonly string[]
+}
+
+/**
+ * 自动检测当前宿主平台对应的默认终端语法：
+ * Windows -> PowerShell；macOS / Linux -> POSIX (Bash / zsh)
+ */
+export function detectDefaultShellSyntax(): ShellSyntax {
+  const nav = (globalThis as { navigator?: { platform?: string; userAgent?: string } }).navigator
+  const platformText = `${nav?.platform ?? ''} ${nav?.userAgent ?? ''}`.trim()
+  if (platformText) {
+    if (/Mac|Linux|X11|Unix/i.test(platformText) && !/Win/i.test(platformText)) {
+      return 'posix'
+    }
+    if (/Win/i.test(platformText)) {
+      return 'powershell'
+    }
+  }
+  const proc = (globalThis as { process?: { platform?: string } }).process
+  if (proc?.platform === 'win32') return 'powershell'
+  return 'posix'
+}
+
+export function getShellDisplayName(shellSyntax: ShellSyntax): string {
+  return shellSyntax === 'powershell' ? t('shellNamePowerShell') : t('shellNamePosix')
 }
 
 const EMERGENCY_SPECS: readonly EmergencySpec[] = [
@@ -53,10 +89,12 @@ const EMERGENCY_SPECS: readonly EmergencySpec[] = [
     safetyKey: 'safetyCaution',
     diffKey: 'diffBeginner',
     primaryCommand: 'git branch backup/before-undo && git reset --soft HEAD~1',
+    powershellPrimaryCommand: 'git branch backup/before-undo; if ($?) { git reset --soft HEAD~1 }',
     steps: [
       {
         titleKey: 'emUndoStep1Title',
         cmd: 'git branch backup/before-undo && git reset --soft HEAD~1',
+        powershellCmd: 'git branch backup/before-undo; if ($?) { git reset --soft HEAD~1 }',
         explainKey: 'emUndoStep1Explain'
       },
       {
@@ -66,6 +104,7 @@ const EMERGENCY_SPECS: readonly EmergencySpec[] = [
       }
     ],
     principleKey: 'emUndoPrinciple',
+    dangerWarningKey: 'emUndoWarning',
     minGitVersion: 'Git 2.0+'
   },
   {
@@ -88,10 +127,12 @@ const EMERGENCY_SPECS: readonly EmergencySpec[] = [
       {
         titleKey: 'emAmendStep2Title',
         cmd: 'git branch backup/before-amend && git commit --amend --no-edit',
+        powershellCmd: 'git branch backup/before-amend; if ($?) { git commit --amend --no-edit }',
         explainKey: 'emAmendStep2Explain'
       }
     ],
-    principleKey: 'emAmendPrinciple'
+    principleKey: 'emAmendPrinciple',
+    dangerWarningKey: 'emAmendWarning'
   },
   {
     id: 'recover-deleted-branch-or-hard-reset',
@@ -141,7 +182,9 @@ const EMERGENCY_SPECS: readonly EmergencySpec[] = [
         explainKey: 'emWrongBranchStep2Explain'
       }
     ],
-    principleKey: 'emWrongBranchPrinciple'
+    principleKey: 'emWrongBranchPrinciple',
+    dangerWarningKey: 'emWrongBranchWarning',
+    minGitVersion: 'Git 2.23+'
   },
   {
     id: 'undo-messy-git-pull-merge',
@@ -204,10 +247,12 @@ const EMERGENCY_SPECS: readonly EmergencySpec[] = [
     safetyKey: 'safetySafe',
     diffKey: 'diffMedium',
     primaryCommand: "git fsck --no-reflog | awk '/dangling commit/ {print $3}'",
+    powershellPrimaryCommand: "git fsck --no-reflog | Select-String 'dangling commit' | ForEach-Object { ($_ -split '\\s+')[2] }",
     steps: [
       {
         titleKey: 'emStashRecoverStep1Title',
         cmd: "git fsck --no-reflog | awk '/dangling commit/ {print $3}'",
+        powershellCmd: "git fsck --no-reflog | Select-String 'dangling commit' | ForEach-Object { ($_ -split '\\s+')[2] }",
         explainKey: 'emStashRecoverStep1Explain'
       },
       {
@@ -267,7 +312,8 @@ const EMERGENCY_SPECS: readonly EmergencySpec[] = [
         explainKey: 'emCleanUntrackedStep2Explain'
       }
     ],
-    principleKey: 'emCleanUntrackedPrinciple'
+    principleKey: 'emCleanUntrackedPrinciple',
+    dangerWarningKey: 'emCleanUntrackedWarning'
   },
   {
     id: 'edit-last-commit-message',
@@ -292,7 +338,8 @@ const EMERGENCY_SPECS: readonly EmergencySpec[] = [
         explainKey: 'emEditMsgStep2Explain'
       }
     ],
-    principleKey: 'emEditMsgPrinciple'
+    principleKey: 'emEditMsgPrinciple',
+    dangerWarningKey: 'emAmendWarning'
   },
   {
     id: 'abort-or-continue-rebase',
@@ -343,6 +390,7 @@ const EMERGENCY_SPECS: readonly EmergencySpec[] = [
       }
     ],
     principleKey: 'emDiscardFilePrinciple',
+    dangerWarningKey: 'emDiscardFileWarning',
     minGitVersion: 'Git 2.23+'
   },
   {
@@ -437,11 +485,16 @@ const COMMIT_TYPE_SPECS: readonly CommitTypeSpec[] = [
   { type: 'revert', meaningKey: 'ctRevertMeaning', descKey: 'ctRevertDesc', exampleKeys: ['ctRevertEx1'] }
 ]
 
+/**
+ * 33 个主流离线 .gitignore 模板（覆盖语言、前后端/移动端/游戏引擎、云原生运维、数据科学、OS 与 IDE）
+ */
 const GITIGNORE_SPECS: readonly GitignoreSpec[] = [
+  // 语言与运行时
   {
     id: 'Node',
     name: 'Node.js / TypeScript',
     catKey: 'giCatLang',
+    keywords: ['javascript', 'js', 'ts', 'npm', 'pnpm', 'yarn', 'bun'],
     rules: [
       'node_modules/',
       'dist/',
@@ -459,24 +512,10 @@ const GITIGNORE_SPECS: readonly GitignoreSpec[] = [
     ]
   },
   {
-    id: 'ReactVue',
-    name: 'React / Vue / Next / Vite',
-    catKey: 'giCatFrontend',
-    rules: [
-      '.next/',
-      '.nuxt/',
-      '.output/',
-      '.vite/',
-      '.cache/',
-      'dist/',
-      'dist-ssr/',
-      '*.local'
-    ]
-  },
-  {
     id: 'Python',
     name: 'Python / PyTorch / Poetry',
     catKey: 'giCatLang',
+    keywords: ['py', 'pip', 'uv', 'django', 'flask', 'fastapi'],
     rules: [
       '__pycache__/',
       '*.py[cod]',
@@ -486,6 +525,7 @@ const GITIGNORE_SPECS: readonly GitignoreSpec[] = [
       'ENV/',
       '.pytest_cache/',
       '.mypy_cache/',
+      '.ruff_cache/',
       '*.egg-info/',
       'dist/',
       '.env'
@@ -495,6 +535,7 @@ const GITIGNORE_SPECS: readonly GitignoreSpec[] = [
     id: 'Java',
     name: 'Java / Maven / Gradle / Spring',
     catKey: 'giCatLang',
+    keywords: ['jvm', 'spring', 'boot', 'maven', 'gradle'],
     rules: [
       'target/',
       'build/',
@@ -514,6 +555,7 @@ const GITIGNORE_SPECS: readonly GitignoreSpec[] = [
     id: 'Go',
     name: 'Go (Golang)',
     catKey: 'giCatLang',
+    keywords: ['golang', 'gomod'],
     // vendor/ 是否提交由项目决定（go mod vendor），默认不忽略
     rules: ['bin/', '*.exe', '*.exe~', '*.dll', '*.so', '*.dylib', '*.test', '*.out', 'go.work']
   },
@@ -521,13 +563,343 @@ const GITIGNORE_SPECS: readonly GitignoreSpec[] = [
     id: 'Rust',
     name: 'Rust / Cargo',
     catKey: 'giCatLang',
+    keywords: ['cargo', 'crates'],
     // Cargo 官方建议提交 Cargo.lock（应用与库都适用），这里不忽略它
     rules: ['target/', '**/*.rs.bk', '*.pdb']
   },
   {
+    id: 'Cpp',
+    name: 'C / C++ / CMake',
+    catKey: 'giCatLang',
+    keywords: ['c++', 'clang', 'gcc', 'msvc', 'cmake', 'ninja'],
+    rules: [
+      'build/',
+      'cmake-build-*/',
+      'CMakeFiles/',
+      'CMakeCache.txt',
+      'compile_commands.json',
+      '*.o',
+      '*.obj',
+      '*.a',
+      '*.lib',
+      '*.so',
+      '*.dylib',
+      '*.dll',
+      '*.exe',
+      '*.out',
+      '*.pdb',
+      '*.ilk'
+    ]
+  },
+  {
+    id: 'CSharp',
+    name: 'C# / .NET / Visual Studio',
+    catKey: 'giCatLang',
+    keywords: ['dotnet', 'aspnet', 'vs', 'nuget', 'csproj'],
+    rules: [
+      'bin/',
+      'obj/',
+      '.vs/',
+      '*.user',
+      '*.suo',
+      '*.userosscache',
+      '*.sln.docstates',
+      'TestResults/',
+      'BenchmarkDotNet.Artifacts/',
+      '*.nupkg',
+      '*.snupkg'
+    ]
+  },
+  {
+    id: 'Swift',
+    name: 'Swift / Xcode / SPM',
+    catKey: 'giCatLang',
+    keywords: ['ios', 'macos', 'xcode', 'cocoapods', 'carthage'],
+    rules: [
+      '.build/',
+      '.swiftpm/',
+      'DerivedData/',
+      '*.xcodeproj/xcuserdata/',
+      '*.xcworkspace/xcuserdata/',
+      '*.xcuserstate',
+      '*.moved-aside',
+      '*.hmap',
+      '*.ipa',
+      '*.dSYM.zip',
+      '*.dSYM',
+      'Pods/'
+    ]
+  },
+  {
+    id: 'Kotlin',
+    name: 'Kotlin / KMP / Gradle',
+    catKey: 'giCatLang',
+    keywords: ['kt', 'kmp', 'gradle'],
+    rules: [
+      'build/',
+      '.gradle/',
+      '.kotlin/',
+      '*.class',
+      '*.jar',
+      '!gradle/wrapper/gradle-wrapper.jar',
+      'local.properties'
+    ]
+  },
+  {
+    id: 'PHP',
+    name: 'PHP / Composer / Laravel',
+    catKey: 'giCatLang',
+    keywords: ['composer', 'laravel', 'symfony'],
+    rules: [
+      'vendor/',
+      '.phpunit.result.cache',
+      '.env',
+      '.env.backup',
+      'storage/*.key',
+      'public/hot',
+      'public/storage',
+      'bootstrap/cache/*'
+    ]
+  },
+  {
+    id: 'Ruby',
+    name: 'Ruby / Rails / Bundler',
+    catKey: 'giCatLang',
+    keywords: ['rails', 'gem', 'bundler'],
+    rules: [
+      '*.gem',
+      '*.rbc',
+      '/.bundle/',
+      '/vendor/bundle',
+      '/log/*',
+      '/tmp/*',
+      '!/log/.keep',
+      '!/tmp/.keep',
+      '/storage/*',
+      'config/master.key',
+      '.byebug_history'
+    ]
+  },
+  {
+    id: 'Dart',
+    name: 'Dart / Pub',
+    catKey: 'giCatLang',
+    keywords: ['pub', 'dartlang'],
+    rules: ['.dart_tool/', '.packages', 'build/', 'pubspec.lock']
+  },
+  {
+    id: 'Elixir',
+    name: 'Elixir / Phoenix / Mix',
+    catKey: 'giCatLang',
+    keywords: ['phoenix', 'erlang', 'mix'],
+    rules: ['/_build/', '/cover/', '/deps/', '/doc/', '.fetch', 'erl_crash.dump', '*.ez', '*.beam']
+  },
+  {
+    id: 'Zig',
+    name: 'Zig',
+    catKey: 'giCatLang',
+    keywords: ['ziglang'],
+    rules: ['zig-cache/', '.zig-cache/', 'zig-out/']
+  },
+  // 前端与跨端框架
+  {
+    id: 'ReactVue',
+    name: 'React / Vue / Next / Nuxt / Vite',
+    catKey: 'giCatFrontend',
+    keywords: ['frontend', 'vite', 'next', 'nuxt', 'webpack'],
+    rules: [
+      '.next/',
+      '.nuxt/',
+      '.output/',
+      '.vite/',
+      '.cache/',
+      'dist/',
+      'dist-ssr/',
+      '*.local'
+    ]
+  },
+  {
+    id: 'Angular',
+    name: 'Angular',
+    catKey: 'giCatFrontend',
+    keywords: ['ng', 'angular'],
+    rules: ['.angular/cache/', 'dist/', 'tmp/', 'out-tsc/', 'bazel-out/']
+  },
+  {
+    id: 'Svelte',
+    name: 'Svelte / SvelteKit',
+    catKey: 'giCatFrontend',
+    keywords: ['sveltekit'],
+    rules: ['.svelte-kit/', 'build/', '.vercel/', '.netlify/', '.env', '.env.*']
+  },
+  {
+    id: 'Electron',
+    name: 'Electron / Tauri',
+    catKey: 'giCatFrontend',
+    keywords: ['desktop', 'tauri', 'electron-builder'],
+    rules: ['out/', 'release/', 'dist-electron/', 'src-tauri/target/', '*.dmg', '*.AppImage', '*.nsis']
+  },
+  {
+    id: 'Android',
+    name: 'Android / Gradle / NDK',
+    catKey: 'giCatFrontend',
+    keywords: ['apk', 'aab', 'android-studio', 'ndk'],
+    rules: [
+      '*.iml',
+      '.gradle/',
+      'local.properties',
+      '.cxx/',
+      'captures/',
+      '.externalNativeBuild/',
+      'build/',
+      'app/build/',
+      '*.apk',
+      '*.aab',
+      '*.ap_',
+      '*.dex',
+      '!gradle/wrapper/gradle-wrapper.jar'
+    ]
+  },
+  {
+    id: 'Flutter',
+    name: 'Flutter',
+    catKey: 'giCatFrontend',
+    keywords: ['mobile', 'ios', 'android', 'dart'],
+    rules: [
+      '.dart_tool/',
+      '.flutter-plugins',
+      '.flutter-plugins-dependencies',
+      '.pub-cache/',
+      '.pub/',
+      'build/',
+      'ios/Pods/',
+      'ios/.symlinks/',
+      'android/.gradle/',
+      'android/local.properties'
+    ]
+  },
+  {
+    id: 'Unity',
+    name: 'Unity',
+    catKey: 'giCatFrontend',
+    keywords: ['game', 'unity3d'],
+    rules: [
+      '[Ll]ibrary/',
+      '[Tt]emp/',
+      '[Oo]bj/',
+      '[Bb]uild/',
+      '[Bb]uilds/',
+      '[Ll]ogs/',
+      '[Uu]ser[Ss]ettings/',
+      '*.csproj',
+      '*.unityproj',
+      '*.sln',
+      '*.pidb',
+      '*.booproj'
+    ]
+  },
+  {
+    id: 'UnrealEngine',
+    name: 'Unreal Engine',
+    catKey: 'giCatFrontend',
+    keywords: ['ue5', 'ue4', 'game'],
+    rules: [
+      'Binaries/',
+      'DerivedDataCache/',
+      'Intermediate/',
+      'Saved/',
+      'Build/',
+      '*.VC.db',
+      '*.opensdf',
+      '*.opendb',
+      '*.sdf',
+      '*.sln'
+    ]
+  },
+  // 云原生与运维
+  {
+    id: 'Docker',
+    name: 'Docker / Docker Compose',
+    catKey: 'giCatDevOps',
+    keywords: ['container', 'compose', 'oci'],
+    rules: [
+      '.docker/',
+      'docker-compose.override.yml',
+      'docker-compose.local.yml',
+      '*.pid',
+      '*.log',
+      '.env',
+      '.env.local'
+    ]
+  },
+  {
+    id: 'Terraform',
+    name: 'Terraform / OpenTofu',
+    catKey: 'giCatDevOps',
+    keywords: ['iac', 'hcl', 'opentofu', 'tf'],
+    rules: [
+      '.terraform/',
+      '*.tfstate',
+      '*.tfstate.*',
+      'crash.log',
+      'crash.*.log',
+      '*.tfvars',
+      '*.tfvars.json',
+      'override.tf',
+      'override.tf.json',
+      '*_override.tf',
+      '*_override.tf.json',
+      '.terraformrc',
+      'terraform.rc'
+    ]
+  },
+  {
+    id: 'Kubernetes',
+    name: 'Kubernetes / Helm',
+    catKey: 'giCatDevOps',
+    keywords: ['k8s', 'helm', 'kubeconfig'],
+    rules: ['kubeconfig', '*.kubeconfig', 'charts/*.tgz', 'values.local.yaml', 'values.secret.yaml']
+  },
+  {
+    id: 'Ansible',
+    name: 'Ansible',
+    catKey: 'giCatDevOps',
+    keywords: ['playbook', 'ops'],
+    rules: ['*.retry', '.vault_pass', 'vault_pass.txt', '.ansible/']
+  },
+  // 数据科学与文档
+  {
+    id: 'Jupyter',
+    name: 'Jupyter Notebook / Conda',
+    catKey: 'giCatDataDocs',
+    keywords: ['ipynb', 'anaconda', 'ml', 'ai', 'data'],
+    rules: ['.ipynb_checkpoints/', '*/.ipynb_checkpoints/*', '.conda/', 'wandb/', 'mlruns/', '*.h5', '*.ckpt']
+  },
+  {
+    id: 'LaTeX',
+    name: 'LaTeX / TeX',
+    catKey: 'giCatDataDocs',
+    keywords: ['tex', 'bibtex', 'paper'],
+    rules: [
+      '*.aux',
+      '*.bbl',
+      '*.blg',
+      '*.fdb_latexmk',
+      '*.fls',
+      '*.log',
+      '*.out',
+      '*.synctex.gz',
+      '*.toc',
+      '*.lof',
+      '*.lot'
+    ]
+  },
+  // 操作系统
+  {
     id: 'macOS',
     nameKey: 'giNameMacOS',
     catKey: 'giCatOS',
+    keywords: ['apple', 'osx', 'ds_store', 'finder'],
     rules: [
       '.DS_Store',
       '.AppleDouble',
@@ -547,13 +919,30 @@ const GITIGNORE_SPECS: readonly GitignoreSpec[] = [
     id: 'Windows',
     nameKey: 'giNameWindows',
     catKey: 'giCatOS',
+    keywords: ['win', 'thumbs', 'desktop.ini'],
     rules: ['Thumbs.db', 'Thumbs.db:encryptable', 'ehthumbs.db', '[Dd]esktop.ini', '$RECYCLE.BIN/', '*.lnk']
   },
+  {
+    id: 'Linux',
+    nameKey: 'giNameLinux',
+    catKey: 'giCatOS',
+    keywords: ['ubuntu', 'debian', 'arch', 'freedesktop'],
+    rules: ['*~', '.fuse_hidden*', '.directory', '.Trash-*', '.nfs*']
+  },
+  // 编辑器与 IDE
   {
     id: 'IDEs',
     name: 'VS Code / Cursor / JetBrains IDE',
     catKey: 'giCatIDE',
+    keywords: ['vscode', 'cursor', 'idea', 'webstorm', 'pycharm', 'goland'],
     rules: ['.vscode/*', '!.vscode/extensions.json', '!.vscode/settings.json', '.idea/', '*.iml', '*.iws', '.history/']
+  },
+  {
+    id: 'VimEmacs',
+    name: 'Vim / Neovim / Emacs',
+    catKey: 'giCatIDE',
+    keywords: ['nvim', 'vi', 'emacs', 'swap'],
+    rules: ['[._]*.s[a-v][a-z]', '!*.svg', '[._]*.sw[a-p]', '[._]s[a-rt-v][a-z]', '[._]ss[a-gi-z]', 'Session.vim', '.netrwhist', '*~', '\\#*\\#', '.\\#*']
   }
 ]
 
@@ -563,10 +952,31 @@ function tr(key: GitHelperKey, locale?: 'zh-CN' | 'en-US'): string {
 }
 
 function splitTags(raw: string): string[] {
-  return raw.split(',').map((s) => s.trim()).filter(Boolean)
+  return raw
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean)
 }
 
-function buildEmergencyItem(spec: EmergencySpec, locale?: 'zh-CN' | 'en-US'): GitEmergencyItem {
+function resolveStepCmd(step: EmergencyStepSpec, shellSyntax: ShellSyntax, locale?: 'zh-CN' | 'en-US'): string {
+  if (shellSyntax === 'powershell' && step.powershellCmd) {
+    return step.powershellCmd
+  }
+  return step.cmdKey ? tr(step.cmdKey, locale) : (step.cmd ?? '')
+}
+
+function resolvePrimaryCmd(spec: EmergencySpec, shellSyntax: ShellSyntax): string {
+  if (shellSyntax === 'powershell' && spec.powershellPrimaryCommand) {
+    return spec.powershellPrimaryCommand
+  }
+  return spec.primaryCommand
+}
+
+function buildEmergencyItem(
+  spec: EmergencySpec,
+  shellSyntax: ShellSyntax = 'posix',
+  locale?: 'zh-CN' | 'en-US'
+): GitEmergencyItem {
   return {
     id: spec.id,
     title: tr(spec.titleKey, locale),
@@ -577,18 +987,19 @@ function buildEmergencyItem(spec: EmergencySpec, locale?: 'zh-CN' | 'en-US'): Gi
     safetyKind: spec.safetyKind,
     safetyLevel: tr(spec.safetyKey, locale),
     difficulty: tr(spec.diffKey, locale),
-    primaryCommand: spec.primaryCommand,
+    primaryCommand: resolvePrimaryCmd(spec, shellSyntax),
     steps: spec.steps.map((s) => ({
       title: tr(s.titleKey, locale),
-      cmd: s.cmdKey ? tr(s.cmdKey, locale) : (s.cmd ?? ''),
+      cmd: resolveStepCmd(s, shellSyntax, locale),
       explain: tr(s.explainKey, locale)
     })),
     principle: tr(spec.principleKey, locale),
+    ...(spec.dangerWarningKey ? { dangerWarning: tr(spec.dangerWarningKey, locale) } : {}),
     ...(spec.minGitVersion ? { minGitVersion: spec.minGitVersion } : {})
   }
 }
 
-/** 动态视图数组：所有展示文本通过 getter 实时按当前 locale 读取，支持语言热切换且无硬编码中文 */
+/** 动态视图数组：所有展示文本通过 getter 实时按当前 locale 读取（默认 POSIX 语法以保持向后兼容） */
 export const GIT_EMERGENCY_DATABASE: GitEmergencyItem[] = EMERGENCY_SPECS.map((spec) => ({
   id: spec.id,
   category: spec.category,
@@ -614,13 +1025,20 @@ export const GIT_EMERGENCY_DATABASE: GitEmergencyItem[] = EMERGENCY_SPECS.map((s
   get steps() {
     return spec.steps.map((s) => ({
       title: tr(s.titleKey),
-      cmd: s.cmdKey ? tr(s.cmdKey) : (s.cmd ?? ''),
+      cmd: resolveStepCmd(s, 'posix'),
       explain: tr(s.explainKey)
     }))
   },
   get principle() {
     return tr(spec.principleKey)
-  }
+  },
+  ...(spec.dangerWarningKey
+    ? {
+        get dangerWarning() {
+          return spec.dangerWarningKey ? tr(spec.dangerWarningKey) : undefined
+        }
+      }
+    : {})
 }))
 
 export const COMMIT_TYPES: CommitTypeItem[] = COMMIT_TYPE_SPECS.map((spec) => ({
@@ -639,6 +1057,7 @@ export const COMMIT_TYPES: CommitTypeItem[] = COMMIT_TYPE_SPECS.map((spec) => ({
 export const GITIGNORE_STACK_TEMPLATES: GitignoreStackTemplate[] = GITIGNORE_SPECS.map((spec) => ({
   id: spec.id,
   rules: [...spec.rules],
+  ...(spec.keywords ? { keywords: [...spec.keywords] } : {}),
   get name() {
     return spec.nameKey ? tr(spec.nameKey) : (spec.name ?? spec.id)
   },
@@ -647,15 +1066,30 @@ export const GITIGNORE_STACK_TEMPLATES: GitignoreStackTemplate[] = GITIGNORE_SPE
   }
 }))
 
-/** 整份指南仅供阅读；每行都是 shell 注释，避免把可选方案串成连续命令。 */
-export function buildEmergencyGuide(item: GitEmergencyItem): string {
-  return [t('guideScenarioPrefix', { title: item.title }), t('guideIntro'),
-    ...item.steps.flatMap((step, index) => [`${index + 1}. ${step.title}`, step.cmd, step.explain]), item.principle]
-    .flatMap(line => line.split(/\r?\n/)).map(line => `# ${line}`).join('\n')
+/** 整份指南仅供阅读；每行都是 shell 注释（#），避免把可选方案串成连续命令。 */
+export function buildEmergencyGuide(item: GitEmergencyItem, shellSyntax?: ShellSyntax): string {
+  const headerLines = [
+    t('guideScenarioPrefix', { title: item.title }),
+    ...(shellSyntax ? [t('guideShellPrefix', { shell: getShellDisplayName(shellSyntax) })] : []),
+    t('guideIntro')
+  ]
+  const bodyLines = item.steps.flatMap((step, index) => [
+    `${index + 1}. ${step.title}`,
+    step.cmd,
+    step.explain
+  ])
+  const footerLines = [
+    ...(item.dangerWarning ? [item.dangerWarning] : []),
+    item.principle
+  ]
+  return [...headerLines, ...bodyLines, ...footerLines]
+    .flatMap((line) => line.split(/\r?\n/))
+    .map((line) => `# ${line}`)
+    .join('\n')
 }
 
-export function getEmergencyDatabase(): GitEmergencyItem[] {
-  return EMERGENCY_SPECS.map((spec) => buildEmergencyItem(spec))
+export function getEmergencyDatabase(shellSyntax: ShellSyntax = 'posix'): GitEmergencyItem[] {
+  return EMERGENCY_SPECS.map((spec) => buildEmergencyItem(spec, shellSyntax))
 }
 
 export function getCommitTypes(): CommitTypeItem[] {
@@ -672,23 +1106,27 @@ export function getGitignoreStackTemplates(): GitignoreStackTemplate[] {
     id: spec.id,
     name: spec.nameKey ? tr(spec.nameKey) : (spec.name ?? spec.id),
     category: tr(spec.catKey),
+    ...(spec.keywords ? { keywords: [...spec.keywords] } : {}),
     rules: [...spec.rules]
   }))
 }
 
 /**
- * 大白话 + 拼音缩写容错检索 Git 救命锦囊（同时兼容中英文关键词）
+ * 大白话 + 拼音缩写容错检索 Git 救命锦囊（同时兼容中英文关键词与指定终端语法）
  */
-export function searchGitEmergencies(query: string): GitEmergencyItem[] {
-  const db = getEmergencyDatabase()
+export function searchGitEmergencies(
+  query: string,
+  shellSyntax: ShellSyntax = 'posix'
+): GitEmergencyItem[] {
+  const db = getEmergencyDatabase(shellSyntax)
   const q = String(query ?? '')
     .trim()
     .toLowerCase()
   if (!q) return db
 
   return db.filter((item, idx) => {
-    const zh = buildEmergencyItem(EMERGENCY_SPECS[idx], 'zh-CN')
-    const en = buildEmergencyItem(EMERGENCY_SPECS[idx], 'en-US')
+    const zh = buildEmergencyItem(EMERGENCY_SPECS[idx], shellSyntax, 'zh-CN')
+    const en = buildEmergencyItem(EMERGENCY_SPECS[idx], shellSyntax, 'en-US')
     const haystack = [
       item.title,
       item.categoryLabel,
@@ -716,7 +1154,18 @@ export function quotePosixShellArg(raw: string): string {
   return "'" + raw.replace(/'/g, "'\"'\"'") + "'"
 }
 
-const SCOPE_PATTERN = /^[A-Za-z0-9_\-./\u4e00-\u9fff]{1,23}$/
+/**
+ * 用 PowerShell 单引号保留字面值（$HOME、$(...)、反引号、双引号均不展开，单引号双写为 ''）。
+ */
+export function quotePowerShellArg(raw: string): string {
+  return "'" + raw.replace(/'/g, "''") + "'"
+}
+
+export function quoteShellArg(raw: string, shellSyntax: ShellSyntax): string {
+  return shellSyntax === 'powershell' ? quotePowerShellArg(raw) : quotePosixShellArg(raw)
+}
+
+export const SCOPE_PATTERN = /^[A-Za-z0-9_\-./\u4e00-\u9fff]{1,23}$/
 
 /**
  * 解析搜索框里的 `scope:说明`（英文冒号）。冒号前不是合法 scope（含空格、是网址协议等）时整段都当作说明；
@@ -730,62 +1179,103 @@ export function parseCommitInput(raw: string): { scope: string; subject: string 
   const head = text.slice(0, colonIdx).trim()
   const rest = text.slice(colonIdx + 1)
   if (!SCOPE_PATTERN.test(head) || rest.startsWith('//')) return { scope: '', subject: text }
-  if (COMMIT_TYPE_SPECS.some((spec) => spec.type === head.toLowerCase())) return { scope: '', subject: rest.trim() }
+  if (COMMIT_TYPE_SPECS.some((spec) => spec.type === head.toLowerCase())) {
+    return { scope: '', subject: rest.trim() }
+  }
   return { scope: head, subject: rest.trim() }
 }
 
 /**
- * 构建符合 Conventional Commits 规范的提交文本与可执行 git commit 命令
+ * 构建符合 Conventional Commits 规范的提交文本与可执行 git commit 命令（支持 Body、Footer、Breaking Change 与双平台 Shell 语法）
  */
-export function buildConventionalCommit(options: {
-  type: string
-  scope?: string
-  subject: string
-  breaking?: boolean
-}): {
-  isValid: boolean
-  message: string
-  gitCommand: string
-  validationHint?: string
-} {
+export function buildConventionalCommit(
+  options: ConventionalCommitOptions
+): ConventionalCommitResult {
+  const shellSyntax: ShellSyntax = options.shellSyntax ?? 'posix'
   const cleanType = String(options.type || 'feat').trim()
   const cleanScope = String(options.scope || '')
     .trim()
     .replace(/[()\r\n]/g, '')
   // 换行与制表符按空格处理（粘贴多行说明时常见），其余控制字符拒绝
-  const rawSubject = String(options.subject || '').replace(/[\r\n\t]+/g, ' ').trim()
+  const rawSubject = String(options.subject || '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim()
+  const rawBody = String(options.body || '')
+    .replace(/\r\n/g, '\n')
+    .trim()
+  const rawFooter = String(options.footer || '')
+    .replace(/\r\n/g, '\n')
+    .trim()
+  const rawBreakingDesc = String(options.breakingDescription || '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .trim()
+
   const bang = options.breaking ? '!' : ''
   const scopePart = cleanScope ? `(${cleanScope})` : ''
 
-  const hasControl = /[\u0000-\u001f\u007f]/.test(cleanType + cleanScope + rawSubject)
-  if (!rawSubject || hasControl) {
-    const placeholder = t('commitPlaceholder')
-    const msg = `${cleanType}${scopePart}${bang}: ${placeholder}`
+  // 检查控制字符（允许 body / footer 中的换行 \n）
+  const hasHeaderControl = /[\u0000-\u001f\u007f]/.test(cleanType + cleanScope + rawSubject + rawBreakingDesc)
+  const hasBodyControl = /[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(rawBody + rawFooter)
+
+  if (cleanScope && !SCOPE_PATTERN.test(cleanScope)) {
+    const placeholder = rawSubject || t('commitPlaceholder')
+    const header = `${cleanType}${scopePart}${bang}: ${placeholder}`
     return {
       isValid: false,
-      message: msg,
+      header,
+      message: header,
       gitCommand: '',
-      validationHint: hasControl
-        ? t('commitErrControlChars')
-        : t('commitErrEmpty')
+      shellSyntax,
+      validationHint: t('commitErrScopeInvalid')
     }
   }
 
-  const normalizedSubject = rawSubject
-  const message = `${cleanType}${scopePart}${bang}: ${normalizedSubject}`
-  const escaped = quotePosixShellArg(message)
+  if (!rawSubject || hasHeaderControl || hasBodyControl) {
+    const placeholder = t('commitPlaceholder')
+    const header = `${cleanType}${scopePart}${bang}: ${placeholder}`
+    return {
+      isValid: false,
+      header,
+      message: header,
+      gitCommand: '',
+      shellSyntax,
+      validationHint:
+        hasHeaderControl || hasBodyControl ? t('commitErrControlChars') : t('commitErrEmpty')
+    }
+  }
+
+  const header = `${cleanType}${scopePart}${bang}: ${rawSubject}`
+  const footerBlocks: string[] = []
+  if (options.breaking && rawBreakingDesc) {
+    footerBlocks.push(`BREAKING CHANGE: ${rawBreakingDesc}`)
+  }
+  if (rawFooter) {
+    footerBlocks.push(rawFooter)
+  }
+
+  const paragraphs = [header]
+  if (rawBody) paragraphs.push(rawBody)
+  if (footerBlocks.length > 0) paragraphs.push(footerBlocks.join('\n'))
+
+  const message = paragraphs.join('\n\n')
+  const mArgs = paragraphs.map((p) => `-m ${quoteShellArg(p, shellSyntax)}`).join(' ')
 
   return {
     isValid: true,
+    header,
     message,
-    gitCommand: `git commit -m ${escaped}`
+    gitCommand: `git commit ${mArgs}`,
+    shellSyntax
   }
 }
 
 /**
  * 组合多个技术栈生成去重后的标准 `.gitignore` 文件内容
  */
-export function generateGitignoreContent(selectedStackIds: string[], customRules: string[] = []): {
+export function generateGitignoreContent(
+  selectedStackIds: string[],
+  customRules: string[] = []
+): {
   content: string
   totalUniqueRules: number
   selectedStacks: string[]
@@ -793,13 +1283,14 @@ export function generateGitignoreContent(selectedStackIds: string[], customRules
   const effectiveIds = [...new Set(selectedStackIds)]
 
   const seenRules = new Set<string>()
-  // 首行只写来源；具体模板名已在下面每段的 ### 标题里，不再在首行罗列
   const sections: string[] = [t('gitignoreGeneratedHeader')]
   const localizedTemplates = getGitignoreStackTemplates()
 
   for (const stackId of effectiveIds) {
     const tpl = localizedTemplates.find(
-      (tplItem) => tplItem.id.toLowerCase() === stackId.toLowerCase() || tplItem.name.toLowerCase().includes(stackId.toLowerCase())
+      (tplItem) =>
+        tplItem.id.toLowerCase() === stackId.toLowerCase() ||
+        tplItem.name.toLowerCase().includes(stackId.toLowerCase())
     )
     if (!tpl) continue
 
@@ -817,7 +1308,9 @@ export function generateGitignoreContent(selectedStackIds: string[], customRules
     }
   }
 
-  const cleanCustom = [...new Set(customRules.map((r) => r.trim()))].filter((r) => r && !seenRules.has(r))
+  const cleanCustom = [...new Set(customRules.map((r) => r.trim()))].filter(
+    (r) => r && !seenRules.has(r)
+  )
   if (cleanCustom.length > 0) {
     sections.push(`\n${t('gitignoreCustomRulesHeader')}`)
     for (const r of cleanCustom) {
@@ -830,5 +1323,85 @@ export function generateGitignoreContent(selectedStackIds: string[], customRules
     content: sections.join('\n') + '\n',
     totalUniqueRules: seenRules.size,
     selectedStacks: effectiveIds
+  }
+}
+
+/**
+ * 安全合并已有 `.gitignore` 与新生成的规则：
+ * - 100% 保留用户原有注释、空行、顺序和自定义规则，绝不覆盖；
+ * - 按规则行精确去重，仅追加目标文件中尚未存在的规则与对应分段标题。
+ */
+export function mergeGitignoreContent(
+  existingContent: string,
+  generatedContent: string
+): GitignoreMergeResult {
+  const normalizedExisting = String(existingContent ?? '')
+  const existingLines = normalizedExisting.split(/\r?\n/)
+  const existingRules = new Set<string>()
+
+  for (const line of existingLines) {
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith('#')) continue
+    existingRules.add(trimmed)
+  }
+
+  const generatedLines = String(generatedContent ?? '').split(/\r?\n/)
+  const appendedLines: string[] = []
+  let pendingHeading: string | null = null
+  let addedRulesCount = 0
+  let skippedDuplicatesCount = 0
+
+  for (const rawLine of generatedLines) {
+    const trimmed = rawLine.trim()
+    if (!trimmed) continue
+    if (trimmed.startsWith('###')) {
+      pendingHeading = trimmed
+      continue
+    }
+    if (trimmed.startsWith('#')) {
+      continue
+    }
+    if (existingRules.has(trimmed)) {
+      skippedDuplicatesCount += 1
+      continue
+    }
+    existingRules.add(trimmed)
+    if (pendingHeading) {
+      if (appendedLines.length > 0) appendedLines.push('')
+      appendedLines.push(pendingHeading)
+      pendingHeading = null
+    }
+    appendedLines.push(trimmed)
+    addedRulesCount += 1
+  }
+
+  if (addedRulesCount === 0) {
+    return {
+      mergedContent: normalizedExisting,
+      addedRulesCount: 0,
+      skippedDuplicatesCount,
+      changed: false
+    }
+  }
+
+  const eol = normalizedExisting.includes('\r\n') ? '\r\n' : '\n'
+  if (!normalizedExisting.trim()) {
+    return {
+      mergedContent: generatedContent,
+      addedRulesCount,
+      skippedDuplicatesCount,
+      changed: true
+    }
+  }
+
+  const base = normalizedExisting.replace(/(?:\r?\n)+$/, '')
+  const block = [t('gitignoreGeneratedHeader'), ...appendedLines].join(eol)
+  const mergedContent = `${base}${eol}${eol}${block}${eol}`
+
+  return {
+    mergedContent,
+    addedRulesCount,
+    skippedDuplicatesCount,
+    changed: true
   }
 }

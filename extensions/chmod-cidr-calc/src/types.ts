@@ -1,5 +1,7 @@
 export type CalcMode = 'cidr' | 'chmod'
 
+export type SubnetSplitCount = 2 | 4 | 8
+
 export interface CidrCalculationResult {
   input: string
   ipAddress: string
@@ -16,6 +18,45 @@ export interface CidrCalculationResult {
   netmaskBinary: string
   addressScope: string
   usageHint: string
+}
+
+export interface CidrSubnetSplitItem {
+  index: number
+  cidr: string
+  networkAddress: string
+  prefixLength: number
+  broadcastAddress: string
+  firstUsableIp: string
+  lastUsableIp: string
+  totalHosts: number
+  usableHosts: number
+}
+
+export interface CidrSubnetSplitResult {
+  parentCidr: string
+  parts: SubnetSplitCount
+  childPrefixLength: number
+  usableHostsPerSubnet: number
+  subnets: CidrSubnetSplitItem[]
+}
+
+export interface IpMembershipResult {
+  ipAddress: string
+  cidr: string
+  networkAddress: string
+  prefixLength: number
+  netmask: string
+  firstUsableIp: string
+  lastUsableIp: string
+  broadcastAddress: string
+  hasBroadcast: boolean
+  isMember: boolean
+  isNetworkAddress: boolean
+  isBroadcastAddress: boolean
+  offsetInSubnet?: number
+  totalHosts: number
+  usableHosts: number
+  addressScope: string
 }
 
 export interface ChmodRoleBreakdown {
@@ -36,5 +77,18 @@ export interface ChmodCalculationResult {
   chmodRecursiveCommand: string
   isWorldWritable: boolean
   securityWarning?: string
+  impliedDirUmask: string
+  impliedFileUmask?: string
   roles: ChmodRoleBreakdown[]
+}
+
+export interface UmaskCalculationResult {
+  umask: string
+  umaskCommand: string
+  dirOctal: string
+  dirSymbolic: string
+  fileOctal: string
+  fileSymbolic: string
+  dirRoles: ChmodRoleBreakdown[]
+  fileRoles: ChmodRoleBreakdown[]
 }

@@ -40,6 +40,10 @@ import {
   fetchProcessPortSnapshot,
   filterProcessesByPort,
   matchPortRows,
+  isPortQuery,
+  getProcessListeningPorts,
+  getLocalBrowsablePort,
+  extractCommandSummary,
   type ProcessPort
 } from './logic.js'
 
@@ -48,16 +52,16 @@ import { resolveErrorMessage } from './error-i18n.js'
 
 export * from './logic.js'
 
-type ProcessViewFilter = 'port' | 'memory' | 'cpu' | 'high-load' | 'system' | 'user' | 'name' | 'pid'
+type ProcessViewFilter = 'memory' | 'cpu' | 'name' | 'port' | 'high-load' | 'user' | 'system' | 'pid'
 
-/**
- * 复制文本：等宿主确认写入成功后才提示成功；写入失败（内容为空、超过上限、剪贴板被占用等）时提示失败原因，不能假装已复制
- */
 /** 系统文件管理器名称：Windows 路径为资源管理器，其余（macOS）为访达 */
 function fileManagerName(samplePath: string): string {
   return /^[a-zA-Z]:[\\/]|^\\\\/.test(samplePath) ? t('fileMgrExplorer') : t('fileMgrFinder')
 }
 
+/**
+ * 复制文本：等宿主确认写入成功后才提示成功；写入失败（内容为空、超过上限、剪贴板被占用等）时提示失败原因，不能假装已复制
+ */
 async function copyWithToast(text: string, successTitle: string, successMessage?: string): Promise<void> {
   try {
     await Clipboard.copy(text)
@@ -70,6 +74,114 @@ async function copyWithToast(text: string, successTitle: string, successMessage?
     return
   }
   await showToast({ style: Toast.Style.Success, title: successTitle, message: successMessage })
+}
+
+/** 安全包裹 Markdown 代码块，避免路径或命令行中的反引号破坏渲染 */
+function formatCodeBlock(text: string): string {
+  const safe = text.replace(/```/g, '\\`\\`\\`')
+  return `\`\`\`text\n${safe}\n\`\`\``
+}
+
+/** 构建右侧 Detail 面板（严格基于宿主实时数据，无真实数据时如实说明） */
+function buildProcessDetail(
+  proc: ProcessItem,
+  detailInfo: ProcessDetailInfo | undefined,
+  procServices: ProcessServiceInfo[],
+  listeningPorts: ProcessPort[],
+  parentName: string | undefined
+) {
+  const risk = getTerminationRisk(proc.pid, proc.name)
+  const memVal = proc.workingSetBytes ?? proc.memoryBytes ?? 0
+  const privateMem = detailInfo?.privateBytes ?? (proc.privateBytes > 0 ? proc.privateBytes : null)
+  const execPath = detailInfo?.path || proc.path || ''
+  const cmdLine = detailInfo?.commandLine || proc.commandLine || ''
+  const threads = detailInfo?.threadCount ?? proc.threadCount
+  const handles = detailInfo?.handleCount ?? (proc.handleCount && proc.handleCount > 0 ? proc.handleCount : null)
+  const parentPid = detailInfo?.parentPid ?? (proc.parentPid > 0 ? proc.parentPid : null)
+  const isHighLoad = proc.cpuPercent >= 25 || memVal >= 1024 * 1024 * 1024
+
+  const sections: string[] = [`# ${proc.name}`]
+  if (risk === 'forbidden') {
+    sections.push(t('detailCriticalBanner'))
+  } else if (risk === 'high-risk') {
+    sections.push(t('detailHighRiskBanner'))
+  }
+
+  sections.push(
+    `### ${t('detailSectionCmdLine')}\n${cmdLine ? formatCodeBlock(cmdLine) : `_${t('detailNoCmdLine')}_`}`
+  )
+  sections.push(
+    `### ${t('detailSectionExecPath')}\n${execPath ? formatCodeBlock(execPath) : `_${t('detailNoPath')}_`}`
+  )
+
+  if (listeningPorts.length > 0) {
+    const portLines = listeningPorts
+      .slice(0, 12)
+      .map((p) => {
+        const proto = p.protocol ? p.protocol.toUpperCase() : 'TCP'
+        const addr = p.localAddress || '127.0.0.1'
+        const state = p.state ? ` (${p.state})` : ''
+        return `- \`${proto}\` \`${addr}:${p.localPort}\`${state}`
+      })
+      .join('\n')
+    sections.push(`### ${t('detailSectionPorts')}\n${portLines}`)
+  }
+
+  const profileFields = describeProcessProfile(proc, detailInfo, procServices)
+  const portText = listeningPorts.length > 0
+    ? [...new Set(listeningPorts.map((p) => `:${p.localPort}`))].join(', ')
+    : ''
+
+  const metaItems = [
+    Detail.Metadata.Label({ title: t('detailMetaPid'), text: String(proc.pid) }),
+    ...(parentPid !== null && parentPid > 0
+      ? [
+          Detail.Metadata.Label({
+            title: t('detailMetaParentPid'),
+            text: parentName ? `${parentName} (${parentPid})` : String(parentPid)
+          })
+        ]
+      : []),
+    Detail.Metadata.Label({ title: t('detailMetaCpu'), text: `${proc.cpuPercent.toFixed(1)}%` }),
+    Detail.Metadata.Label({ title: t('detailMetaMemory'), text: formatBytes(memVal) }),
+    ...(privateMem !== null && privateMem > 0 && privateMem !== memVal
+      ? [Detail.Metadata.Label({ title: t('detailMetaPrivateMem'), text: formatBytes(privateMem) })]
+      : []),
+    ...(threads !== undefined && threads !== null && threads > 0
+      ? [Detail.Metadata.Label({ title: t('detailMetaThreads'), text: String(threads) })]
+      : []),
+    ...(handles !== null && handles > 0
+      ? [Detail.Metadata.Label({ title: t('detailMetaHandles'), text: String(handles) })]
+      : []),
+    ...(portText ? [Detail.Metadata.Label({ title: t('detailMetaPorts'), text: portText })] : []),
+    Detail.Metadata.Separator(),
+    Detail.Metadata.TagList(
+      { title: t('detailMetaProtection') },
+      Detail.Metadata.TagList.Item({
+        text:
+          risk === 'forbidden'
+            ? t('detailMetaProtectedLocked')
+            : risk === 'high-risk'
+              ? t('detailMetaHighRisk')
+              : t('detailMetaNormal'),
+        color: risk === 'forbidden' || risk === 'high-risk' ? Color.Red : Color.SecondaryText
+      }),
+      ...(isHighLoad
+        ? [Detail.Metadata.TagList.Item({ text: t('tagHighLoad'), color: Color.Red })]
+        : [])
+    ),
+    ...(profileFields.length > 0
+      ? [
+          Detail.Metadata.Separator(),
+          ...profileFields.map((f) => Detail.Metadata.Label({ title: f.title, text: f.text }))
+        ]
+      : [])
+  ]
+
+  return Detail({
+    markdown: sections.join('\n\n'),
+    metadata: Detail.Metadata({}, ...metaItems)
+  })
 }
 
 export default function ProcessMonitorCommand({ initialView = 'memory' }: { initialView?: ProcessViewFilter } = {}) {
@@ -124,8 +236,8 @@ export default function ProcessMonitorCommand({ initialView = 'memory' }: { init
         setServices((prev) => ({ ...prev, [proc.pid]: svcRes }))
       }
       detailLoadedRef.current[proc.pid] = true
-    } catch {
-      // ignore background detail errors
+    } catch (err) {
+      console.warn('[process-monitor] loadProcessExtra failed:', err)
     }
   }
 
@@ -230,11 +342,11 @@ export default function ProcessMonitorCommand({ initialView = 'memory' }: { init
   }, [autoRefresh])
 
   useEffect(() => {
-    const portMode = viewFilter === 'port' || /^port:/i.test(searchText)
-    const query = portMode ? JSON.stringify([viewFilter, searchText]) : null
+    if (!inRealHost) return
+    const portMode = viewFilter === 'port' || isPortQuery(searchText)
+    const query = portMode ? JSON.stringify([viewFilter, searchText]) : 'background'
     const queryChanged = query !== portsQueryRef.current
     portsQueryRef.current = query
-    if (!portMode) return
     let active = true
     let sequence = 0
     let inFlight = false
@@ -244,9 +356,19 @@ export default function ProcessMonitorCommand({ initialView = 'memory' }: { init
       inFlight = true
       try {
         const snapshot = await fetchProcessPortSnapshot()
-        if (active && request === sequence) { setPorts(snapshot.rows); setPortsPartial(snapshot.partial); setPortsError('') }
+        if (active && request === sequence) {
+          setPorts(snapshot.rows)
+          setPortsPartial(snapshot.partial)
+          setPortsError('')
+        }
       } catch (error) {
-        if (active && request === sequence) { setPorts([]); setPortsPartial(false); setPortsError(error instanceof Error ? error.message : String(error)) }
+        if (active && request === sequence) {
+          setPorts([])
+          setPortsPartial(false)
+          if (portMode) {
+            setPortsError(error instanceof Error ? error.message : String(error))
+          }
+        }
       } finally {
         if (request === sequence) inFlight = false
       }
@@ -254,7 +376,8 @@ export default function ProcessMonitorCommand({ initialView = 'memory' }: { init
     refreshPortsRef.current = () => load(true)
     // 暂停仅冻结定时更新；首次进入或查询变化仍读取一次。
     if (autoRefresh || queryChanged) void load()
-    const timer = autoRefresh ? setInterval(() => { void load() }, 2000) : undefined
+    const intervalMs = portMode ? 2000 : 6000
+    const timer = autoRefresh ? setInterval(() => { void load() }, intervalMs) : undefined
     const backgroundTimer = timer as unknown as { unref?: () => void } | undefined
     backgroundTimer?.unref?.()
     return () => {
@@ -364,6 +487,7 @@ export default function ProcessMonitorCommand({ initialView = 'memory' }: { init
 
     setProcesses((prev) => prev.filter((p) => p.pid !== proc.pid))
     void refreshData(false)
+    void refreshPortsRef.current?.()
   }
 
   async function handleOpenLocation(proc: ProcessItem) {
@@ -406,15 +530,22 @@ export default function ProcessMonitorCommand({ initialView = 'memory' }: { init
       ? 'pid'
       : 'memory'
 
-  const portMode = viewFilter === 'port' || /^port:/i.test(searchText)
+  const portMode = viewFilter === 'port' || isPortQuery(searchText)
   const portRows = portMode ? matchPortRows(ports, searchText) : []
-  const baseFiltered = portMode ? filterProcessesByPort(processes, ports, searchText) : filterProcesses(processes, searchText, tab, sortBy)
+  const baseFiltered = portMode
+    ? filterProcessesByPort(processes, ports, searchText)
+    : filterProcesses(processes, searchText, tab, sortBy)
   const filtered =
     viewFilter === 'high-load'
       ? baseFiltered.filter(
           (p) => p.cpuPercent >= 5 || (p.workingSetBytes ?? p.memoryBytes ?? 0) >= 250 * 1024 * 1024
         )
       : baseFiltered
+
+  const procNameByPid = new Map<number, string>()
+  for (const p of processes) {
+    procNameByPid.set(p.pid, p.name)
+  }
 
   const totalMem = systemInfo.totalMemoryBytes || systemInfo.totalMemory || 0
   const availMem = systemInfo.availableMemoryBytes || systemInfo.availableMemory || 0
@@ -423,29 +554,36 @@ export default function ProcessMonitorCommand({ initialView = 'memory' }: { init
     systemInfo.memoryUsagePercent || (totalMem > 0 ? Math.round((usedMem / totalMem) * 100) : 0)
   const totalCpuPercent = resolveCpuLoadPercent(systemInfo, processes)
 
-  const maxMemBytes = Math.max(
-    1,
-    ...processes.map((p) => p.workingSetBytes ?? p.memoryBytes ?? 0)
-  )
+  function handleSelectionChange(id: string | null) {
+    if (!id) return
+    const pid = Number(id)
+    if (!Number.isInteger(pid) || pid <= 0 || detailLoadedRef.current[pid]) return
+    const target = processes.find((p) => p.pid === pid)
+    if (target) {
+      detailLoadedRef.current[pid] = true
+      void loadProcessExtra(target)
+    }
+  }
 
   return List({
     navigationTitle: t('navTitle'),
     searchBarPlaceholder: portMode ? t('searchPortPlaceholder') : t('searchDefaultPlaceholder'),
     onSearchTextChange: setSearchText,
-    isShowingDetail: false,
+    onSelectionChange: handleSelectionChange,
+    isShowingDetail: true,
     isLoading,
     searchBarAccessory: List.Dropdown({
       tooltip: t('viewDropdownTooltip'),
       value: viewFilter,
       onChange: (val: string) => setViewFilter(val as ProcessViewFilter),
       children: [
-        List.Dropdown.Item({ title: t('viewPort'), value: 'port' }),
         List.Dropdown.Item({ title: t('viewMemory'), value: 'memory' }),
         List.Dropdown.Item({ title: t('viewCpu'), value: 'cpu' }),
-        List.Dropdown.Item({ title: t('viewHighLoad'), value: 'high-load' }),
-        List.Dropdown.Item({ title: t('viewSystem'), value: 'system' }),
-        List.Dropdown.Item({ title: t('viewUser'), value: 'user' }),
         List.Dropdown.Item({ title: t('viewName'), value: 'name' }),
+        List.Dropdown.Item({ title: t('viewPort'), value: 'port' }),
+        List.Dropdown.Item({ title: t('viewHighLoad'), value: 'high-load' }),
+        List.Dropdown.Item({ title: t('viewUser'), value: 'user' }),
+        List.Dropdown.Item({ title: t('viewSystem'), value: 'system' }),
         List.Dropdown.Item({ title: t('viewPid'), value: 'pid' })
       ]
     }),
@@ -467,21 +605,21 @@ export default function ProcessMonitorCommand({ initialView = 'memory' }: { init
               }),
       actions: [
         {
-          id: 'refresh-list',
-          label: t('refreshListBtn'),
-          title: t('refreshListBtn'),
-          style: 'secondary',
-          onAction: () => {
-            void handleRefresh()
-          }
-        },
-        {
           id: 'toggle-auto-refresh',
           label: autoRefresh ? t('pauseAutoRefreshBtn') : t('resumeAutoRefreshBtn'),
           title: autoRefresh ? t('pauseAutoRefreshBtn') : t('resumeAutoRefreshBtn'),
           style: 'secondary',
           onAction: () => {
             handleToggleAutoRefresh()
+          }
+        },
+        {
+          id: 'refresh-list',
+          label: t('refreshListBtn'),
+          title: t('refreshListBtn'),
+          style: 'secondary',
+          onAction: () => {
+            void handleRefresh()
           }
         }
       ]
@@ -496,128 +634,157 @@ export default function ProcessMonitorCommand({ initialView = 'memory' }: { init
               icon: Icon.ExclamationMark
             })
           ]
-        : []),
-      List.Section({
-        title: portMode
-          ? t('sectionPortsTitle', { count: filtered.length })
-          : t('sectionProcsTitle', { count: filtered.length }),
-        children: filtered.map((proc) => {
-          const isCrit = getTerminationRisk(proc.pid, proc.name) === 'forbidden'
-          const memVal = proc.workingSetBytes ?? proc.memoryBytes ?? 0
-          const memRatio = Math.min(100, Math.max(4, Math.round((memVal / maxMemBytes) * 100)))
-          const isHighLoad = proc.cpuPercent >= 25 || memVal >= 1024 * 1024 * 1024
-          const procServices = services[proc.pid] || []
-          const svcHint = procServices.length > 0 ? t('svcHint', { count: procServices.length }) : ''
+        : filtered.length === 0 && !isLoading
+          ? [
+              List.EmptyView({
+                title: portMode ? t('emptyPortTitle') : t('emptyTitle'),
+                description: t('emptyDesc'),
+                icon: Icon.MagnifyingGlass
+              })
+            ]
+          : [
+              List.Section({
+                title: portMode
+                  ? t('sectionPortsTitle', { count: filtered.length })
+                  : t('sectionProcsTitle', { count: filtered.length }),
+                children: filtered.map((proc) => {
+                  const risk = getTerminationRisk(proc.pid, proc.name)
+                  const isCrit = risk === 'forbidden'
+                  const isHighRisk = risk === 'high-risk'
+                  const memVal = proc.workingSetBytes ?? proc.memoryBytes ?? 0
+                  const isHighLoad = proc.cpuPercent >= 25 || memVal >= 1024 * 1024 * 1024
+                  const detailInfo = details[proc.pid]
+                  const procServices = services[proc.pid] || []
+                  const listeningPorts = getProcessListeningPorts(portMode ? portRows : ports, proc.pid)
+                  const browsablePort = getLocalBrowsablePort(portMode ? portRows : ports, proc.pid)
+                  const portBadge = listeningPorts.length > 0
+                    ? [...new Set(listeningPorts.map((p) => `:${p.localPort}`))].slice(0, 2).join(' ')
+                    : ''
+                  const cmdSummary = extractCommandSummary(detailInfo?.commandLine || proc.commandLine || '', proc.name)
+                  const parentPid = detailInfo?.parentPid ?? (proc.parentPid > 0 ? proc.parentPid : null)
+                  const parentName = parentPid ? procNameByPid.get(parentPid) : undefined
 
-          const viewProfileAction = Action({
-            title: t('actionViewProfile'),
-            icon: Icon.MagnifyingGlass,
-            shortcut: { modifiers: ['ctrl'], key: 'i' },
-            onAction: () => handleShowProfile(proc)
-          })
-          const locateDirAction = Action({
-            title: t('actionLocateDir'),
-            icon: Icon.Folder,
-            shortcut: { modifiers: ['ctrl'], key: 'o' },
-            onAction: () => handleOpenLocation(proc)
-          })
-          const copyActions = [
-            Action({
-              title: t('actionCopyPid'),
-              icon: Icon.Key,
-              shortcut: { modifiers: ['ctrl'], key: 'c' },
-              onAction: () => copyWithToast(String(proc.pid), t('copiedPidTitle'), String(proc.pid))
-            }),
-            Action({
-              title: t('actionCopyExecPath'),
-              icon: Icon.Document,
-              shortcut: { modifiers: ['ctrl', 'shift'], key: 'c' },
-              onAction: () => {
-                const targetPath = details[proc.pid]?.path || proc.path
-                if (targetPath) {
-                  return copyWithToast(targetPath, t('copiedExecPathTitle'), targetPath)
-                }
-                showToast({
-                  style: Toast.Style.Failure,
-                  title: t('pathUnavailableTitle'),
-                  message: t('pathUnavailableMsg')
-                })
-              }
-            }),
-            Action({
-              title: t('actionCopyCmdLine'),
-              icon: Icon.Terminal,
-              onAction: () => {
-                // 只复制系统真实给出的命令行；没有时如实提示，不拿路径或进程名冒充
-                const cmdLine = details[proc.pid]?.commandLine || proc.commandLine
-                if (cmdLine) return copyWithToast(cmdLine, t('copiedCmdLineTitle'), cmdLine)
-                showToast({
-                  style: Toast.Style.Failure,
-                  title: t('noCmdLineTitle'),
-                  message: t('noCmdLineMsg', { name: proc.name, pid: proc.pid })
-                })
-              }
-            }),
-            Action({
-              title: t('refreshListBtn'),
-              icon: Icon.ArrowClockwise,
-              shortcut: { modifiers: ['ctrl'], key: 'r' },
-              onAction: handleRefresh
-            })
-          ]
-
-          return List.Item({
-            id: String(proc.pid),
-            title: proc.name,
-            subtitle: [
-              `PID: ${proc.pid}`,
-              ...(portMode ? [t('portLabel', { ports: [...new Set(portRows.filter(p => p.pid === proc.pid).map(p => p.localPort))].join(', ') })] : []),
-              ...(proc.threadCount ? [t('threadsLabel', { count: proc.threadCount })] : []),
-              ...(svcHint ? [svcHint] : []),
-              proc.path || proc.commandLine || t('pathNotProvided')
-            ].join(' · '),
-            icon: isCrit ? Icon.Shield : isHighLoad ? Icon.ExclamationMark : Icon.Terminal,
-            accessories: [
-              { progress: { value: memRatio } },
-              ...(isCrit
-                ? [{ tag: { value: t('tagCritical') } }]
-                : isHighLoad
-                ? [{ tag: { value: t('tagHighLoad'), color: Color.Red } }]
-                : [{ tag: { value: proc.isSystem ? t('tagSystemService') : t('tagUserApp') } }]),
-              { text: `CPU ${proc.cpuPercent.toFixed(1)}%` },
-              { text: formatBytes(memVal) }
-            ],
-            actions: ActionPanel({
-              title: `${proc.name} (PID: ${proc.pid})`,
-              children: isCrit
-                ? [viewProfileAction, locateDirAction, ...copyActions]
-                : [
+                  const openPortAction = browsablePort !== null
+                    ? [
+                        Action.OpenInBrowser({
+                          title: t('actionOpenLocalPort', { port: browsablePort }),
+                          url: `http://localhost:${browsablePort}`,
+                          icon: Icon.Globe,
+                          shortcut: { modifiers: ['ctrl', 'shift'], key: 'o' }
+                        })
+                      ]
+                    : []
+                  const viewProfileAction = Action({
+                    title: t('actionViewProfile'),
+                    icon: Icon.MagnifyingGlass,
+                    shortcut: { modifiers: ['ctrl'], key: 'i' },
+                    onAction: () => handleShowProfile(proc)
+                  })
+                  const locateDirAction = Action({
+                    title: t('actionLocateDir'),
+                    icon: Icon.Folder,
+                    shortcut: { modifiers: ['ctrl'], key: 'o' },
+                    onAction: () => handleOpenLocation(proc)
+                  })
+                  const copyActions = [
                     Action({
-                      title: t('actionGracefulClose'),
-                      icon: Icon.Stop,
-                      onAction: () => handleTerminate(proc, 'graceful')
+                      title: t('actionCopyPid'),
+                      icon: Icon.Key,
+                      shortcut: { modifiers: ['ctrl'], key: 'c' },
+                      onAction: () => copyWithToast(String(proc.pid), t('copiedPidTitle'), String(proc.pid))
                     }),
                     Action({
-                      title: t('actionEndProcess'),
-                      icon: Icon.XMarkCircle,
-                      style: 'destructive',
-                      onAction: () => handleTerminate(proc, 'force')
+                      title: t('actionCopyExecPath'),
+                      icon: Icon.Document,
+                      shortcut: { modifiers: ['ctrl', 'shift'], key: 'c' },
+                      onAction: () => {
+                        const targetPath = details[proc.pid]?.path || proc.path
+                        if (targetPath) {
+                          return copyWithToast(targetPath, t('copiedExecPathTitle'), targetPath)
+                        }
+                        showToast({
+                          style: Toast.Style.Failure,
+                          title: t('pathUnavailableTitle'),
+                          message: t('pathUnavailableMsg')
+                        })
+                      }
                     }),
                     Action({
-                      title: t('actionForceEndTree'),
-                      icon: Icon.Trash,
-                      style: 'destructive',
-                      shortcut: { modifiers: ['ctrl'], key: 'return' },
-                      onAction: () => handleTerminate(proc, 'tree')
+                      title: t('actionCopyCmdLine'),
+                      icon: Icon.Terminal,
+                      onAction: () => {
+                        // 只复制系统真实给出的命令行；没有时如实提示，不拿路径或进程名冒充
+                        const cmdLine = details[proc.pid]?.commandLine || proc.commandLine
+                        if (cmdLine) return copyWithToast(cmdLine, t('copiedCmdLineTitle'), cmdLine)
+                        showToast({
+                          style: Toast.Style.Failure,
+                          title: t('noCmdLineTitle'),
+                          message: t('noCmdLineMsg', { name: proc.name, pid: proc.pid })
+                        })
+                      }
                     }),
-                    locateDirAction,
-                    viewProfileAction,
-                    ...copyActions
+                    Action({
+                      title: t('refreshListBtn'),
+                      icon: Icon.ArrowClockwise,
+                      shortcut: { modifiers: ['ctrl'], key: 'r' },
+                      onAction: handleRefresh
+                    })
                   ]
-            })
-          })
-        })
-      })
+
+                  return List.Item({
+                    id: String(proc.pid),
+                    title: proc.name,
+                    subtitle: [
+                      ...(portBadge ? [portBadge] : []),
+                      `PID ${proc.pid}`,
+                      ...(cmdSummary ? [cmdSummary] : [])
+                    ].join(' · '),
+                    icon: isCrit ? Icon.Shield : isHighLoad ? Icon.ExclamationMark : Icon.Terminal,
+                    accessories: [
+                      ...(isCrit
+                        ? [{ tag: { value: t('tagCritical'), color: Color.Red } }]
+                        : isHighRisk
+                          ? [{ tag: { value: t('tagHighRisk'), color: Color.Red } }]
+                          : isHighLoad
+                            ? [{ tag: { value: t('tagHighLoad'), color: Color.Red } }]
+                            : []),
+                      { text: `${proc.cpuPercent.toFixed(1)}%` },
+                      { text: formatBytes(memVal) }
+                    ],
+                    detail: buildProcessDetail(proc, detailInfo, procServices, listeningPorts, parentName),
+                    actions: ActionPanel({
+                      title: `${proc.name} (PID: ${proc.pid})`,
+                      children: isCrit
+                        ? [...openPortAction, locateDirAction, viewProfileAction, ...copyActions]
+                        : [
+                            Action({
+                              title: t('actionGracefulClose'),
+                              icon: Icon.Stop,
+                              onAction: () => handleTerminate(proc, 'graceful')
+                            }),
+                            Action({
+                              title: t('actionEndProcess'),
+                              icon: Icon.XMarkCircle,
+                              style: 'destructive',
+                              onAction: () => handleTerminate(proc, 'force')
+                            }),
+                            Action({
+                              title: t('actionForceEndTree'),
+                              icon: Icon.Trash,
+                              style: 'destructive',
+                              shortcut: { modifiers: ['ctrl'], key: 'return' },
+                              onAction: () => handleTerminate(proc, 'tree')
+                            }),
+                            ...openPortAction,
+                            locateDirAction,
+                            viewProfileAction,
+                            ...copyActions
+                          ]
+                    })
+                  })
+                })
+              })
+            ])
     ]
   })
 }

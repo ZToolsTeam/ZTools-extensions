@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { createHost, mount } from '../../shared/test-harness.mjs'
-import DefaultCommand, { commands } from '../dist/index.js'
+import { createHost, mount, tick } from '../../shared/test-harness.mjs'
+import DefaultCommand, { commands, readFavorites } from '../dist/index.js'
 
 test('各快捷入口按对应分类查询，并复制该条目的真实内容', async () => {
   for (const [feature, category, query, id, action, expected] of [
@@ -23,19 +23,18 @@ test('各快捷入口按对应分类查询，并复制该条目的真实内容',
   }
 })
 
-test('从不同字典切换时清除上个字典的搜索词，默认入口仍是命令库', async () => {
+test('从不同字典切换时保留当前搜索词，默认入口仍是命令库', async () => {
   createHost()
   const view = await mount(DefaultCommand)
   try {
     assert.equal(view.tree().props.searchBarAccessory.props.value, 'linux')
     await view.search('tar')
     await view.dropdown('http')
-    assert.equal(view.tree().props.searchText, '')
-    assert.ok(view.items().length > 1)
+    assert.equal(view.tree().props.searchText, 'tar')
     await view.search('502')
     await view.dropdown('port')
-    assert.equal(view.tree().props.searchText, '')
-    assert.ok(view.items().length > 1)
+    assert.equal(view.tree().props.searchText, '502')
+    assert.ok(view.item('502'))
   } finally { view.unmount() }
 })
 
@@ -142,12 +141,55 @@ test('跨分类全局搜索：支持「全部」视图与单分类下自动跨�
     await view.search('6379')
     assert.ok(view.item('6379'), 'linux 分类下搜 6379 应跨分类命中 Redis 6379')
 
-    // 切换至 all 全部视图，应同时展示三大分类条目
+    // 切换至 all 全部视图并清空搜索词，应同时展示三大分类条目
     await view.dropdown('all')
+    await view.search('')
     assert.equal(view.tree().props.searchBarAccessory.props.value, 'all')
     assert.ok(view.item('cmd-curl'))
     assert.ok(view.item('502'))
     assert.ok(view.item('6379'))
+  } finally {
+    view.unmount()
+  }
+})
+
+test('单条示例独立复制：可直接通过 ActionPanel 复制第 2、3 条命令示例', async () => {
+  const host = createHost()
+  const view = await mount(commands['linux-commands'])
+  try {
+    await view.search('tar')
+    const item = view.item('cmd-tar')
+    const actions = view.actions(item)
+    const ex3 = actions.find((a) => a.props.title.startsWith('复制示例 3：'))
+    assert.ok(ex3, '必须存在示例 3 独立复制动作')
+    await view.run(item, ex3.props.title)
+    assert.equal(host.clipboard.text, 'tar --exclude=node_modules -zcvf backup.tar.gz ./project')
+  } finally {
+    view.unmount()
+  }
+})
+
+test('常用收藏置顶与持久化：收藏后排在列表顶部、支持收藏分类筛选与取消收藏', async () => {
+  const host = createHost()
+  const view = await mount(DefaultCommand, host)
+  try {
+    // 收藏 cmd-awk 并验证持久化和置顶
+    const awk = view.item('cmd-awk')
+    await view.run(awk, '收藏置顶')
+    await tick()
+    assert.deepEqual(await readFavorites(), ['linux:cmd-awk'])
+    assert.equal(view.items()[0].props.id, 'cmd-awk', '收藏条目必须置顶到列表首位')
+
+    // 切到「我的收藏」分类仅显示收藏项
+    await view.dropdown('favorites')
+    assert.equal(view.items().length, 1)
+    assert.equal(view.items()[0].props.id, 'cmd-awk')
+
+    // 取消收藏后清空
+    await view.run(view.item('cmd-awk'), '取消收藏')
+    await tick()
+    assert.deepEqual(await readFavorites(), [])
+    assert.equal(view.items().length, 0)
   } finally {
     view.unmount()
   }

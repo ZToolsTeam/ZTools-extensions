@@ -1,7 +1,7 @@
 import test, {beforeEach,afterEach} from 'node:test'
 import assert from 'node:assert/strict'
 import {createHost,mount,tick} from '../../shared/test-harness.mjs'
-import Command,{commands,scanMacNetwork,saveMac,readSavedMacs,wakeMacDevice} from '../dist/index.js'
+import Command,{commands,scanMacNetwork,saveMac,removeSavedMac,saveDeviceNote,readSavedDevices,readSavedMacs,wakeMacDevice,lookupOuiVendor} from '../dist/index.js'
 const iface={id:'en0|192.0.2.100|255.255.255.0',name:'en0',ip:'192.0.2.100',netmask:'255.255.255.0',subnet:'192.0.2.0/24',broadcast:'192.0.2.255',prefix:24}
 const mac='02:11:22:33:44:55'
 const report=()=>({success:true,devices:[{ip:'192.0.2.8',mac,openPorts:[80,443],response:'TCP',latencyMs:1.75}],warnings:[],range:'192.0.2.0/24',scanned:254,durationMs:1250,checkedAt:new Date().toISOString()})
@@ -108,4 +108,49 @@ test('扫描失败后错误行回车即重新扫描；清单不再申请用不�
  assert.ok(v.items().some(n=>n.props.id==='device-192.0.2.8'))
  const {readFileSync}=await import('node:fs');const manifest=JSON.parse(readFileSync(new URL('../plugin.json',import.meta.url)))
  assert.ok(!manifest.permissions.includes('shell'))
+})
+
+test('支持真实主机名、OUI 厂商识别、自定义备注与 WoL 收藏删除/离线设备管理',async()=>{
+ assert.equal(lookupOuiVendor('00:11:32:AA:BB:CC'),'Synology')
+ assert.equal(lookupOuiVendor('02:11:22:33:44:55'),null)
+ const nasMac='00:11:32:12:34:56'
+ const offlineMac='00:E0:4C:AA:BB:CC'
+ await saveMac(offlineMac)
+ await saveDeviceNote(offlineMac,'公司台式机',{lastIp:'192.0.2.50'})
+ await saveDeviceNote(nasMac,'家庭 NAS',{lastIp:'192.0.2.10'})
+ host.ipc.lan_network=async p=>p.action==='interfaces'?{success:true,interfaces:[iface]}:p.action==='scan'?{...report(),devices:[{ip:'192.0.2.10',mac:nasMac,hostname:'DiskStation.local',openPorts:[22,80,445,3389],response:'TCP',latencyMs:2.1}]}:p.action==='wake'?{success:true,bytes:102,mac:p.mac,broadcast:iface.broadcast}:{success:true,cancelled:true}
+ const v=await open()
+ const item=v.item('device-192.0.2.10')
+ assert.match(item.props.subtitle,/家庭 NAS/)
+ assert.match(item.props.subtitle,/DiskStation\.local/)
+ assert.match(item.props.subtitle,/Synology/)
+ const titles=v.actions(item).map(a=>a.props.title)
+ assert.ok(titles.includes('复制 SSH 连接命令'))
+ assert.ok(titles.includes('复制远程桌面命令'))
+ assert.ok(titles.includes('复制 SMB 共享路径'))
+ assert.ok(titles.includes('设置设备备注'))
+ const detail=v.actions(item)[1].props.target.props.markdown
+ assert.match(detail,/DiskStation\.local/)
+ assert.match(detail,/Synology/)
+ assert.match(detail,/22 \(SSH\)/)
+ // 离线已收藏 WoL 设备应出现在下方分区并可直接唤醒或删除
+ const offlineItem=v.item(`saved-${offlineMac}`)
+ assert.equal(offlineItem.props.title,'公司台式机')
+ await v.run(offlineItem,'立即发送唤醒包')
+ assert.equal(calls('wake').length,1)
+ assert.equal(calls('wake')[0][1].mac,offlineMac)
+ await v.run(offlineItem,'移出 WoL 收藏')
+ assert.deepEqual(await readSavedMacs(),[])
+ assert.deepEqual(await readSavedDevices(),[])
+ // 搜索支持按备注、主机名与厂商筛选
+ await v.search('Synology')
+ assert.ok(v.items().some(n=>n.props.id==='device-192.0.2.10'))
+ // 清除备注
+ await saveDeviceNote(nasMac,'')
+ await saveMac(nasMac)
+ const savedAfter=await readSavedDevices()
+ assert.equal(savedAfter.length,1)
+ assert.equal(savedAfter[0].name,'')
+ await removeSavedMac(nasMac)
+ assert.deepEqual(await readSavedMacs(),[])
 })

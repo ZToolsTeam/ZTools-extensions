@@ -52,8 +52,9 @@ export function loadEnvFile(envPath) {
   return env
 }
 
-// 自动预加载本地环境变量
-loadEnvFile()
+// 自动预加载本地环境变量：优先级 外部显式环境变量 > .env.local > .env（避免被根目录 .env 占位符屏蔽）
+loadEnvFile(path.join(rootDir, '.env.local'))
+loadEnvFile(path.join(rootDir, '.env'))
 
 // 存储桶与地域由环境变量 OSS_BUCKET / OSS_REGION 注入（演练模式未传时使用占位值）
 export const DEFAULT_CDN_BASE_URL = 'https://cdn.ztools.cn'
@@ -842,6 +843,9 @@ export async function deployPluginsStorage(options = {}) {
   }
   if (!ossConfig.accessKeyId || !ossConfig.accessKeySecret) {
     throw new Error('缺少阿里云 OSS 凭证 (OSS_ACCESS_KEY_ID / OSS_ACCESS_KEY_SECRET)，已停止上传。仅想演练请加 --dry-run')
+  }
+  if (!dryRun && (!/^[\x21-\x7E]+$/.test(ossConfig.accessKeyId) || !/^[\x21-\x7E]+$/.test(ossConfig.accessKeySecret))) {
+    throw new Error('阿里云 OSS 凭证包含非法字符或未替换的占位文本，请检查 .env.local 或环境变量 OSS_ACCESS_KEY_ID / OSS_ACCESS_KEY_SECRET')
   }
   if (!ossConfig.bucket || (!ossConfig.region && !ossConfig.endpoint)) {
     throw new Error('缺少阿里云 OSS 存储桶配置 (OSS_BUCKET / OSS_REGION)，已停止上传。仅想演练请加 --dry-run')

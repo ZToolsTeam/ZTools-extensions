@@ -21,14 +21,75 @@ import {
   applyMemoMutation,
   isWritableMemoStore,
   filterMemos,
+  extractAllTags,
+  parseMemoTags,
+  buildClipboardMemoDraft,
+  countMemoStats,
+  buildMemoExportFilename,
+  formatMemoMarkdown,
   sanitizeStoredMemos,
   readLegacyMemos,
   readLegacyNotes,
   formatListDate,
   MEMOS_STORAGE_KEY,
+  TAG_FILTER_ALL,
+  TAG_FILTER_PINNED,
   type MemoItem,
   type MemoMutation
 } from './logic.js'
+
+interface HostBridge {
+  transport?: {
+    methods?: Record<
+      string,
+      (request: { messageId: string; params: Record<string, unknown> }) => Promise<{
+        success?: boolean
+        data?: unknown
+        error?: { message?: string }
+      }>
+    >
+  }
+}
+
+let hostSeq = 0
+async function callHostMethod<T>(method: string, params: Record<string, unknown>): Promise<T> {
+  const root = globalThis as unknown as { window?: { __ztoolsElectron?: HostBridge }; __ztoolsElectron?: HostBridge }
+  const fn = root.window?.__ztoolsElectron?.transport?.methods?.[method] ?? root.__ztoolsElectron?.transport?.methods?.[method]
+  if (typeof fn !== 'function') throw new Error(t('exportHostUnsupported'))
+  const reply = await fn({ messageId: `memo_${Date.now()}_${++hostSeq}`, params })
+  if (!reply || reply.success !== true) {
+    throw new Error(t('exportFailedTitle'))
+  }
+  return reply.data as T
+}
+
+export interface MarkdownExportTransport {
+  showSaveDialog: (params: { title: string; defaultName: string; filters: string }) => Promise<{ canceled?: boolean; filePath?: string }>
+  writeFile: (params: { path: string; content: string; encoding: 'utf8' }) => Promise<unknown>
+}
+
+export async function exportMemoToMarkdown(
+  memo: MemoItem,
+  transport: MarkdownExportTransport = {
+    showSaveDialog: (params) => callHostMethod<{ canceled?: boolean; filePath?: string }>('window_show_save_dialog', params),
+    writeFile: (params) => callHostMethod('filesystem_write_file', params)
+  }
+): Promise<{ status: 'saved'; filePath: string } | { status: 'canceled' }> {
+  const picked = await transport.showSaveDialog({
+    title: t('exportDialogTitle'),
+    defaultName: buildMemoExportFilename(memo.title),
+    filters: t('exportDialogFilter')
+  })
+  if (!picked || picked.canceled || !picked.filePath) {
+    return { status: 'canceled' }
+  }
+  await transport.writeFile({
+    path: picked.filePath,
+    content: formatMemoMarkdown(memo),
+    encoding: 'utf8'
+  })
+  return { status: 'saved', filePath: picked.filePath }
+}
 
 /** 读取失败时的状态：resettable 表示读回的原值可以先备份再重新开始（读取直接报错时拿不到原值，只能重试） */
 interface LoadError {
@@ -86,6 +147,7 @@ export function MemoForm({ memo, initialTitle = '', onSave }: { memo?: MemoItem;
 export default function MemoCommand() {
   useLocale()
   const [searchText, setSearchText] = useState('')
+  const [selectedTag, setSelectedTag] = useState(TAG_FILTER_ALL)
   const [memos, setMemos] = useState<MemoItem[]>([])
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState<LoadError | undefined>(undefined)
@@ -296,7 +358,45 @@ export default function MemoCommand() {
     await showToast(Toast.Style.Success, successTitle)
   }
 
-  const filtered = filterMemos(memos, searchText)
+  // 从当前剪贴板一键新建便签；空剪贴板或读取失败如实提示
+  const createFromClipboard = async () => {
+    let clipText: string | undefined
+    try {
+      clipText = await Clipboard.readText()
+    } catch (err: unknown) {
+      await showToast(Toast.Style.Failure, t('clipboardReadFailedTitle'), err instanceof Error ? err.message : String(err))
+      return
+    }
+    const draft = buildClipboardMemoDraft(clipText ?? '')
+    if (!draft) {
+      await showToast(Toast.Style.Failure, t('clipboardReadFailedTitle'), t('clipboardEmptyError'))
+      return
+    }
+    const initialTag =
+      selectedTag !== TAG_FILTER_ALL && selectedTag !== TAG_FILTER_PINNED ? selectedTag : ''
+    const ok = await commit({ type: 'create', item: createMemo([], draft.title, draft.content, initialTag)[0] })
+    if (ok) await showToast(Toast.Style.Success, t('createdFromClipboardToast'))
+  }
+
+  // 导出单条便签为 .md 文件
+  const exportMemoMarkdown = async (memo: MemoItem) => {
+    try {
+      const res = await exportMemoToMarkdown(memo)
+      if (res.status === 'saved') {
+        await showToast(Toast.Style.Success, t('exportSuccessToast'), res.filePath)
+      }
+    } catch (err: unknown) {
+      await showToast(Toast.Style.Failure, t('exportFailedTitle'), err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const allTags = extractAllTags(memos)
+  const effectiveTag =
+    selectedTag === TAG_FILTER_ALL || selectedTag === TAG_FILTER_PINNED || allTags.includes(selectedTag)
+      ? selectedTag
+      : TAG_FILTER_ALL
+
+  const filtered = filterMemos(memos, searchText, effectiveTag)
   const query = searchText.trim()
 
   const globalActions = ActionPanel({ title: t('panelMemoTitle') }, [
@@ -304,8 +404,31 @@ export default function MemoCommand() {
   ])
 
   const items = filtered.length > 0
-    ? filtered.map((item) =>
-        List.Item({
+    ? filtered.map((item) => {
+        const tags = parseMemoTags(item.tag)
+        const stats = countMemoStats(item.content)
+        const metadataChildren = [
+          ...(tags.length > 0
+            ? [
+                List.Item.Detail.Metadata.TagList({
+                  title: t('metaTagsTitle'),
+                  children: tags.map((tag) => List.Item.Detail.Metadata.TagList.Item({ key: tag, text: `#${tag}` }))
+                })
+              ]
+            : []),
+          List.Item.Detail.Metadata.Label({
+            title: t('metaStatsTitle'),
+            text: t('metaStatsValue', { chars: stats.chars, lines: stats.lines })
+          }),
+          ...(item.updateTime > 0
+            ? [List.Item.Detail.Metadata.Label({ title: t('metaUpdatedTitle'), text: formatListDate(item.updateTime) })]
+            : []),
+          ...(item.createTime > 0
+            ? [List.Item.Detail.Metadata.Label({ title: t('metaCreatedTitle'), text: formatListDate(item.createTime) })]
+            : [])
+        ]
+
+        return List.Item({
           id: item.id,
           title: item.title,
           subtitle: item.tag || undefined,
@@ -314,18 +437,22 @@ export default function MemoCommand() {
             ...(item.pinned ? [{ tag: t('pinnedTag') }] : []),
             ...(item.updateTime > 0 ? [{ text: formatListDate(item.updateTime) }] : [])
           ],
-          detail: List.Item.Detail({ markdown: item.content || t('emptyContentMarkdown') }),
+          detail: List.Item.Detail({
+            markdown: item.content || t('emptyContentMarkdown'),
+            metadata: List.Item.Detail.Metadata({}, metadataChildren)
+          }),
           actions: ActionPanel({ title: item.title }, [
             Action({ title: t('copyContentAction'), icon: Icon.Clipboard, onAction: () => copyText(item.content, t('noContentError'), t('copiedContentToast')) }),
             Action({ title: t('pasteContentAction'), icon: Icon.ArrowRight, shortcut: { modifiers: ['ctrl'], key: 'return' }, onAction: () => pasteText(item.content, t('noContentError'), t('pastedContentToast')) }),
             Action({ title: item.pinned ? t('unpinMemoAction') : t('pinMemoAction'), icon: Icon.Pin, shortcut: { modifiers: ['ctrl'], key: 'p' }, onAction: () => togglePin(item) }),
             Action({ title: t('editMemoAction'), icon: Icon.Pencil, shortcut: { modifiers: ['ctrl'], key: 'e' }, onAction: () => openEdit(item) }),
+            Action({ title: t('exportMarkdownAction'), icon: Icon.Download, shortcut: { modifiers: ['cmd', 'shift'], key: 'm' }, onAction: () => exportMemoMarkdown(item) }),
             // 「新建便签」只放在 List 级：客户端会以「全局操作」附在每条便签的动作后面，这里不再重复
             Action({ title: t('copyTitleAction'), icon: Icon.Clipboard, onAction: () => copyText(item.title, t('noTitleError'), t('copiedTitleToast')) }),
             Action({ title: t('deleteMemoAction'), icon: Icon.Trash, style: Action.Style.Destructive, shortcut: { modifiers: ['ctrl'], key: 'backspace' }, onAction: () => remove(item) })
           ])
         })
-      )
+      })
     : [
         List.Item({
           id: 'empty',
@@ -337,12 +464,28 @@ export default function MemoCommand() {
         })
       ]
 
+  const tagDropdownItems = [
+    List.Dropdown.Item({ value: TAG_FILTER_ALL, title: t('tagFilterAll'), icon: Icon.Tag }),
+    List.Dropdown.Item({ value: TAG_FILTER_PINNED, title: t('tagFilterPinned'), icon: Icon.Pin }),
+    ...allTags.map((tag) =>
+      List.Dropdown.Item({ value: tag, title: t('tagFilterPrefix', { tag }), icon: Icon.Tag })
+    )
+  ]
+
   return List({
     isLoading: loading,
     isShowingDetail: filtered.length > 0,
     searchBarPlaceholder: t('searchPlaceholder'),
     searchText,
     onSearchTextChange: setSearchText,
+    searchBarAccessory: List.Dropdown(
+      {
+        tooltip: t('tagDropdownTooltip'),
+        value: effectiveTag,
+        onChange: setSelectedTag
+      },
+      tagDropdownItems
+    ),
     filterBar: {
       actions: [
         {
@@ -352,6 +495,13 @@ export default function MemoCommand() {
           icon: Icon.Plus,
           style: 'primary',
           onAction: () => openCreate(query)
+        },
+        {
+          id: 'create-from-clipboard',
+          label: t('createFromClipboardAction'),
+          title: t('createFromClipboardAction'),
+          icon: Icon.Clipboard,
+          onAction: createFromClipboard
         }
       ]
     },

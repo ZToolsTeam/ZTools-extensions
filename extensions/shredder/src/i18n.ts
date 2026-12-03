@@ -79,7 +79,8 @@ const MESSAGES = {
     confirmWarning: "粉碎后无法从回收站找回。注意：在 SSD（固态硬盘）上，由于磨损均衡（Wear Leveling）和 TRIM 机制，多次覆写无法保证覆盖原始闪存块，且系统还原点或卷影副本中仍可能留有副本。",
     shredAllSuccess: "已按「{standard}」粉碎 {count} 个文件（{bytes}）",
     shredAllFailed: "粉碎失败，{count} 个文件均未处理。{detail}",
-    shredPartialResult: "已粉碎 {okCount} 个文件（{bytes}），{failCount} 个失败。{detail}"
+    shredPartialResult: "已粉碎 {okCount} 个文件（{bytes}），{failCount} 个失败。{detail}",
+    authorizeFolderTitle: "授权文件所在文件夹以执行物理粉碎"
   },
   "en-US": {
     importFailed: "Import failed",
@@ -159,7 +160,8 @@ const MESSAGES = {
     confirmWarning: "Shredded files cannot be recovered from Recycle Bin. Note: On SSDs, wear leveling and TRIM prevent guaranteed overwriting of original flash blocks, and copies may still remain in Restore Points or Volume Shadow Copies.",
     shredAllSuccess: "Shredded {count} file(s) ({bytes}) using \"{standard}\"",
     shredAllFailed: "Shredding failed; {count} file(s) unprocessed. {detail}",
-    shredPartialResult: "Shredded {okCount} file(s) ({bytes}), {failCount} failed. {detail}"
+    shredPartialResult: "Shredded {okCount} file(s) ({bytes}), {failCount} failed. {detail}",
+    authorizeFolderTitle: "Authorize Parent Folder for Secure Shredding"
   }
 };
 

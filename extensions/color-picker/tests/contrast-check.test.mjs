@@ -60,12 +60,14 @@ test('异常输入：无法识别、超过两种颜色时给出提示且不开�
   } finally { view.unmount() }
 })
 
-test('色值转换空输入时不展示空白详情栏；无法识别时也不空白', async () => {
+test('色值转换采用布局一（isShowingDetail=true）：空输入与无法识别时右栏均有非空引导说明', async () => {
   const view = await mount(ColorPickerCommand)
   try {
-    assert.equal(view.tree().props.isShowingDetail, false)
+    assert.equal(view.tree().props.isShowingDetail, true)
+    assert.ok(view.item('hint').props.detail.props.markdown.length > 0, '空态右栏展示屏幕取色与支持格式引导')
     await view.search('nonsense')
-    assert.equal(view.tree().props.isShowingDetail, false)
+    assert.equal(view.tree().props.isShowingDetail, true)
+    assert.ok(view.item('invalid').props.detail.props.markdown.length > 0, '无法识别时右栏展示用法说明')
     await view.search('#0A84FF')
     assert.equal(view.tree().props.isShowingDetail, true)
     assert.ok(!view.text().includes('⌘/Ctrl'), '快捷键文案按平台只写一种')

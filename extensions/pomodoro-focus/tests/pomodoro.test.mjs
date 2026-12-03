@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { createHost, mount, mountPushed, tick } from '../../shared/test-harness.mjs'
 import Command, { commands, localDay } from '../dist/index.js'
 import { COUNTDOWN_STORAGE_KEY, loadCountdowns, changeCountdown } from '../dist/countdown-storage.js'
+import { DAILY_STATS_STORAGE_KEY, applyFocusStateToDailyStats, createEmptyDailyStats, loadDailyFocusStats } from '../dist/focus-stats.js'
 import { calculateDaysLeft, parseCustomFocusMinutes, validateCountdownInput } from '../dist/pomodoro-service.js'
 let host, views, state
 const fresh = () => ({ id: 'session-1', title: '25 分钟深度专注', status: 'running', mode: 'pomodoro', phase: 'focus', totalDurationMs: 1_500_000, remainingMs: 1_500_000, completedCycles: 0 })
@@ -193,4 +194,76 @@ test('搜索框输入 5~180 纯数字动态生成自定义专注项并真实调�
 
   await v.search('4')
   assert.equal(v.items().some(i => i.props.id === 'pomodoro-custom-focus'), false)
+})
+
+test('专注预设（25m/45m/短休/长休）可直接启动与切换，真实透传宿主参数', async () => {
+  host.ipc.focus_start = async (params) => {
+    const mins = params.durationMinutes ?? 25
+    return state = {
+      ...fresh(),
+      id: `session-${mins}`,
+      mode: params.mode ?? 'pomodoro',
+      title: params.title,
+      totalDurationMs: mins * 60_000,
+      remainingMs: mins * 60_000
+    }
+  }
+  const v = await open()
+  assert.ok(v.item('preset-focus-25'))
+  assert.ok(v.item('preset-focus-45'))
+  assert.ok(v.item('preset-short-break-5'))
+  assert.ok(v.item('preset-long-break-15'))
+
+  // 空闲时启动 45 分钟深度专注
+  await v.run(v.item('preset-focus-45'), '立即开始 45 分钟深度专注')
+  assert.equal(host.ipcCalls.at(-1)[0], 'focus_start')
+  assert.equal(host.ipcCalls.at(-1)[1].durationMinutes, 45)
+  assert.equal(host.ipcCalls.at(-1)[1].mode, 'single')
+  assert.match(v.text(), /45:00/)
+
+  // 运行中切换至 5 分钟短休息：先 focus_cancel 再 focus_start
+  await v.run(v.item('preset-short-break-5'), '切换为 5 分钟短休息（取消当前计时）')
+  assert.deepEqual(host.ipcCalls.slice(-2).map(([m]) => m), ['focus_cancel', 'focus_start'])
+  assert.equal(host.ipcCalls.at(-1)[1].durationMinutes, 5)
+  assert.match(v.text(), /05:00/)
+})
+
+test('今日统计基于宿主真实完成回执持久化、防重复累加且跨天自动归零', async () => {
+  const today = localDay()
+  // 1. 单次 45 分钟专注完成 -> 今日 +1 次 / +45 分钟；重复同 sessionId 不重复累加
+  const s1 = applyFocusStateToDailyStats(
+    createEmptyDailyStats(today),
+    { ...fresh(), id: 'single-45', mode: 'single', status: 'completed', phase: 'focus', totalDurationMs: 45 * 60_000, remainingMs: 0 },
+    today
+  )
+  assert.equal(s1.changed, true)
+  assert.equal(s1.stats.completedSessions, 1)
+  assert.equal(s1.stats.totalFocusMinutes, 45)
+  const s1Dup = applyFocusStateToDailyStats(
+    s1.stats,
+    { ...fresh(), id: 'single-45', mode: 'single', status: 'completed', phase: 'focus', totalDurationMs: 45 * 60_000, remainingMs: 0 },
+    today
+  )
+  assert.equal(s1Dup.changed, false)
+  assert.equal(s1Dup.stats.completedSessions, 1)
+
+  // 2. 跨天自动归零，不沿用昨日统计
+  const nextDay = applyFocusStateToDailyStats(s1.stats, null, '2099-01-01')
+  assert.equal(nextDay.stats.completedSessions, 0)
+  assert.equal(nextDay.stats.totalFocusMinutes, 0)
+
+  // 3. 真实页面持久化：宿主完成 1 轮番茄（completedCycles=1）后写入 LocalStorage，重开页面准确恢复
+  state = { ...fresh(), id: 'pomo-today', mode: 'pomodoro', phase: 'short_break', completedCycles: 1, totalDurationMs: 300_000, remainingMs: 240_000 }
+  const v = await open()
+  assert.match(v.text(), /今日 1 次 \/ 25 分钟/)
+  assert.ok(host.storage.has(DAILY_STATS_STORAGE_KEY))
+  v.unmount()
+
+  // 宿主已无活跃计时，重开后今日统计仍持久化保留
+  state = null
+  const reopened = await open()
+  assert.match(reopened.text(), /今日 1 次 \/ 25 分钟/)
+  const stored = await loadDailyFocusStats(today)
+  assert.equal(stored.completedSessions, 1)
+  assert.equal(stored.totalFocusMinutes, 25)
 })

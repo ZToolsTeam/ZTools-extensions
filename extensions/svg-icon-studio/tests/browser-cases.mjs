@@ -45,7 +45,7 @@ test.after(() => { browser.window.close(); fs.rmSync(root, { recursive: true, fo
 
 test('真实编译及 SSR：文字、实体、花括号、换行和数值精度在三个格式一致', async () => {
   const source = svg('<a fill="red" transform="translate(1 2)"><title fill="red">标题</title><text>link</text></a><g id="p1.23456" stroke-width="1.23456"><text xml:space="preserve">  余额 123.4567 元 {1+1} {{7*7}} &amp;quot; &lt; &gt;\n换行  <tspan>中间</tspan> 尾部  </text><path d="M1.23456 2.34567L4 5"/></g>')
-  const result = optimizeSvgSource(source), original = xml(source)
+  const result = optimizeSvgSource(source, { floatPrecision: null }), original = xml(source)
   for (const rendered of [xml(result.optimizedSvg), ...await renderComponents(result)]) {
     assert.equal(rendered.getElementsByTagName('parsererror').length, 0)
     assert.equal(rendered.getElementsByTagName('text')[1].textContent, original.getElementsByTagName('text')[1].textContent)
@@ -62,7 +62,7 @@ test('真实编译及 SSR：文字、实体、花括号、换行和数值精度�
 })
 
 test('样式使用真实 CSSOM，重复无效声明不覆盖有效值；React 属性类型正确', async () => {
-  const result = optimizeSvgSource(svg('<g tabindex="-1" class="icon" style="fill:red;fill:not-a-color;stroke-width:1.23456"><filter><feConvolveMatrix preserveAlpha="true"/></filter><path d="M0 0h2"/></g>'))
+  const result = optimizeSvgSource(svg('<g tabindex="-1" class="icon" style="fill:red;fill:not-a-color;stroke-width:1.23456"><filter><feConvolveMatrix preserveAlpha="true"/></filter><path d="M0 0h2"/></g>'), { floatPrecision: null })
   for (const rendered of [xml(result.optimizedSvg), ...await renderComponents(result)]) {
     const group = rendered.getElementsByTagName('g')[0]
     assert.equal(group.style.fill, 'red')
@@ -102,44 +102,44 @@ test('XML 畸形与输入上限拒绝，自闭合 SVG 与体积增长如实显�
   assert.match(empty.optimizedSvg, /xmlns=/)
 })
 
-test('声明式真实链路：四项结果分别复制；异常新输入清除旧结果；剪贴板校验后才报成功', async () => {
+test('声明式真实链路：导出产物分别复制；异常新输入清除旧结果；剪贴板校验后才报成功', async () => {
   const view = await mount(Command); views.push(view)
   host.clipboard.text = svg('<text>余额123.4567 ``` {{7*7}}</text>')
   const result = optimizeSvgSource(host.clipboard.text)
-  await view.run(view.item('svg-input'), '从剪贴板载入 SVG')
-  assert.match(host.lastToast().title, /已载入并校验/)
-  assert.equal(view.items().length, 4); assert.equal(view.tree().props.searchBarAccessory, undefined)
+  await view.tree().props.filterBar.actions[1].onAction(); await tick()
+  assert.match(host.lastToast().title, /已载入并完成压缩/)
+  assert.equal(view.items().length, 8); assert.ok(view.tree().props.searchBarAccessory)
   const expected = { svg: result.optimizedSvg, react: result.reactTsxCode, vue: result.vueSfcCode, uri: result.dataUri }
-  for (const item of view.items()) {
+  for (const id of ['svg', 'react', 'vue', 'uri']) {
+    const item = view.item(id)
     const action = view.actions(item)[0]
     await view.run(item, action.props.title)
-    assert.equal(host.clipboard.text, expected[item.props.id])
+    assert.equal(host.clipboard.text, expected[id])
   }
   await view.run(view.item('uri'), '复制 Base64 Data URI')
   assert.equal(host.clipboard.text, result.base64DataUri)
-  assert.match(view.item('svg').props.detail.props.markdown, /^````xml/)
+  assert.match(view.item('svg').props.detail.props.markdown, /````xml/)
   host.clipboard.text = '<svg><g></svg>'
-  await view.tree().props.filterBar.actions[0].onAction(); await tick()
+  await view.tree().props.filterBar.actions[1].onAction(); await tick()
   assert.match(host.lastToast().title, /未能载入/)
-  assert.deepEqual(view.items().map(item => item.props.id), ['svg-input'])
-  assert.match(view.text(), /INVALID_SVG_DOCUMENT/)
+  assert.equal(view.items().length, 0)
 })
 
 
 test('多行源码表单提交保留换行，格式筛选不修改源码，错误编辑不能替换已有结果', async () => {
   const view = await mount(Command); views.push(view)
-  await view.run(view.item('svg-input'), '编辑源码')
+  await view.tree().props.filterBar.actions[2].onAction(); await tick()
   const form = await mountPushed(host); views.push(form)
   const source = svg('<text xml:space="preserve">第一行\n  第二行</text>')
   await form.fill('source', source)
-  await form.run(null, '校验并生成')
+  await form.run(null, '校验并压缩')
   assert.match(view.item('svg').props.detail.props.markdown, /第一行\n  第二行/)
   await view.search('vue'); assert.deepEqual(view.items().map(item => item.props.id), ['vue'])
-  await view.search(''); await view.tree().props.filterBar.actions[1].onAction(); await tick()
+  await view.search(''); await view.tree().props.filterBar.actions[2].onAction(); await tick()
   const badForm = await mountPushed(host); views.push(badForm)
   assert.equal(badForm.field('source').props.value, source)
   await badForm.fill('source', '<svg><path></svg>')
-  await badForm.run(null, '校验并生成')
+  await badForm.run(null, '校验并压缩')
   assert.match(host.lastToast().title, /校验未通过/)
   assert.equal(host.pushed.length, 1)
   assert.match(view.item('svg').props.detail.props.markdown, /第一行\n  第二行/)
@@ -151,19 +151,19 @@ test('延迟剪贴板读取不能覆盖新编辑；卸载丢弃回包；读取�
   try {
     bridge.readClipboardText = () => new Promise(done => { resolve = done })
     const view = await mount(Command); views.push(view)
-    await view.run(view.item('svg-input'), '从剪贴板载入 SVG')
-    await view.run(view.item('svg-input'), '编辑源码')
+    void view.tree().props.filterBar.actions[1].onAction()
+    await view.tree().props.filterBar.actions[2].onAction(); await tick()
     const form = await mountPushed(host); views.push(form)
-    await form.fill('source', svg('<text>新的编辑</text>')); await form.run(null, '校验并生成')
+    await form.fill('source', svg('<text>新的编辑</text>')); await form.run(null, '校验并压缩')
     resolve(svg('<text>过期剪贴板</text>')); await tick()
     assert.match(view.text(), /新的编辑/); assert.doesNotMatch(view.text(), /过期剪贴板/)
     assert.equal(host.toasts.length, 0)
-    await view.tree().props.filterBar.actions[0].onAction(); await tick()
+    void view.tree().props.filterBar.actions[1].onAction()
     view.unmount(); resolve(svg('<text>卸载后返回</text>')); await tick()
     assert.equal(host.toasts.length, 0)
     bridge.readClipboardText = async () => { throw new Error('读取失败测试') }
     const failed = await mount(Command); views.push(failed)
-    await failed.run(failed.item('svg-input'), '从剪贴板载入 SVG')
+    await failed.tree().props.filterBar.actions[1].onAction(); await tick()
     assert.match(host.lastToast().title, /未能载入/)
     assert.match(host.lastToast().message, /读取失败测试/)
   } finally { bridge.readClipboardText = read }

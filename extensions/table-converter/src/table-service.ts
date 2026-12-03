@@ -1,24 +1,58 @@
-import type { DetectedSourceFormat, SourceFormat, TableConversionTarget, TableGrid, JsonValue } from './types.js'
-import { boundedJoin, cellValue, jsonGrid, makeGrid, matrixGrid } from './table-model.js'
+import type {
+  ConversionOptions,
+  DelimiterOption,
+  DetectedSourceFormat,
+  JsonValue,
+  SourceFormat,
+  SqlDialect,
+  TableConversionTarget,
+  TableGrid
+} from './types.js'
+import { boundedJoin, cellValue, jsonGrid, makeGrid, matrixGrid, transposeGrid } from './table-model.js'
 import { parseDelimitedRows, parseHtmlTable, parseMarkdownTable, markdownCell, escapeHtml } from './text-formats.js'
-import { parseSqlInsert, gridToSql } from './sql-format.js'
+import { parseSqlInsert, gridToSql, gridToSqlDdl, sqlDialectLabel } from './sql-format.js'
 import { t } from './i18n.js'
-export { parseDelimitedRows, gridToSql }
 
-export function detectAndParse(rawText: string, hasHeader = true, source: SourceFormat = 'auto'): { format: DetectedSourceFormat; grid: TableGrid } {
+export { parseDelimitedRows, gridToSql, gridToSqlDdl, sqlDialectLabel, transposeGrid }
+
+export interface ParsedTableResult {
+  format: DetectedSourceFormat
+  grid: TableGrid
+  delimiter?: ',' | '\t' | ';' | '|'
+}
+
+export function detectAndParse(
+  rawText: string,
+  hasHeader = true,
+  source: SourceFormat = 'auto',
+  customDelimiter: DelimiterOption = 'auto'
+): ParsedTableResult {
   if (rawText.length > 2_000_000) throw new Error(t('errInputCharLimit'))
   const text = rawText.replace(/^\uFEFF/, ''), trimmed = text.trim()
   if (!text.length) return { format: 'empty', grid: makeGrid([], []) }
+
   let format: Exclude<DetectedSourceFormat, 'empty' | 'unrecognized'>
-  if (source !== 'auto') format = source
-  else if (/^[\[{]/.test(trimmed)) format = 'json'
-  else if (/^INSERT\b/i.test(trimmed)) format = 'sql'
-  else if (/^<(?:table\b|!--)/i.test(trimmed)) format = 'html'
-  // GFM 分隔行：每格至少一个 -，可带 : 对齐标记（|-|-|、|:-:|--:|、--- | --- 均合法）
-  else if (/^[ \t]*\|?(?:[ \t]*:?-+:?[ \t]*\|)+(?:[ \t]*:?-+:?[ \t]*)?$/m.test(text)) format = 'markdown'
-  else {
+  let detectedDelimiter: ',' | '\t' | ';' | '|' | undefined
+
+  if (source !== 'auto') {
+    format = source
+    if (format === 'tsv') detectedDelimiter = customDelimiter === 'auto' ? '\t' : customDelimiter
+    else if (format === 'csv') detectedDelimiter = customDelimiter === 'auto' ? ',' : customDelimiter
+  } else if (customDelimiter !== 'auto') {
+    detectedDelimiter = customDelimiter
+    format = customDelimiter === '\t' ? 'tsv' : 'csv'
+  } else if (/^[\[{]/.test(trimmed)) {
+    format = 'json'
+  } else if (/^INSERT\b/i.test(trimmed)) {
+    format = 'sql'
+  } else if (/^<(?:table\b|!--)/i.test(trimmed)) {
+    format = 'html'
+  } else if (/^[ \t]*\|?(?:[ \t]*:?-+:?[ \t]*\|)+(?:[ \t]*:?-+:?[ \t]*)?$/m.test(text)) {
+    // GFM 分隔行：每格至少一个 -，可带 : 对齐标记（|-|-|、|:-:|--:|、--- | --- 均合法）
+    format = 'markdown'
+  } else {
     // 仅统计首条记录引号外的分隔符，避免把 CSV 单元格内的制表符识别成 TSV。
-    let quoted = false, tabs = 0, commas = 0
+    let quoted = false, tabs = 0, commas = 0, semicolons = 0
     for (let i = 0; i < text.length; i++) {
       const char = text[i]
       if (char === '"') {
@@ -28,21 +62,52 @@ export function detectAndParse(rawText: string, hasHeader = true, source: Source
         if (char === '\r' || char === '\n') break
         if (char === '\t') tabs++
         if (char === ',') commas++
+        if (char === ';') semicolons++
       }
     }
     // 自动识别时，单行且没有任何分隔符的普通文本不是表格，交给界面给出中性引导而不是“0 行 × 1 列”。
-    if (trimmed && !tabs && !commas && !/[\r\n]/.test(trimmed)) return { format: 'unrecognized', grid: makeGrid([], []) }
-    format = tabs > commas ? 'tsv' : 'csv'
+    if (trimmed && !tabs && !commas && !semicolons && !/[\r\n]/.test(trimmed)) {
+      return { format: 'unrecognized', grid: makeGrid([], []) }
+    }
+    if (tabs > commas && tabs >= semicolons) {
+      format = 'tsv'
+      detectedDelimiter = '\t'
+    } else if (semicolons > commas && commas === 0 && tabs === 0) {
+      format = 'csv'
+      detectedDelimiter = ';'
+    } else {
+      format = 'csv'
+      detectedDelimiter = ','
+    }
   }
-  const grid = format === 'json' ? jsonGrid(trimmed, hasHeader)
-    : format === 'sql' ? parseSqlInsert(text)
-    : matrixGrid(format === 'html' ? parseHtmlTable(trimmed) : format === 'markdown' ? parseMarkdownTable(trimmed)
-      : parseDelimitedRows(text, format === 'tsv' ? '\t' : ','), hasHeader)
-  return { format, grid }
+
+  const grid = format === 'json'
+    ? jsonGrid(trimmed, hasHeader)
+    : format === 'sql'
+      ? parseSqlInsert(text)
+      : matrixGrid(
+        format === 'html'
+          ? parseHtmlTable(trimmed)
+          : format === 'markdown'
+            ? parseMarkdownTable(trimmed)
+            : parseDelimitedRows(text, detectedDelimiter ?? (format === 'tsv' ? '\t' : ',')),
+        hasHeader
+      )
+  return { format, grid, ...(detectedDelimiter ? { delimiter: detectedDelimiter } : {}) }
 }
 
-export function gridToJson(grid: TableGrid): string {
+export function gridToJson(grid: TableGrid, pretty = true): string {
   if (!grid.rows.length) return '[]'
+  if (!pretty) {
+    function* compactRows() {
+      for (let r = 0; r < grid.rows.length; r++) {
+        const item: Record<string, JsonValue | undefined> = Object.create(null)
+        grid.headers.forEach((name, c) => { item[name] = cellValue(grid, r, c) })
+        yield JSON.stringify(item)
+      }
+    }
+    return boundedJoin(compactRows(), ',', '[', ']')
+  }
   function* rows() {
     for (let r = 0; r < grid.rows.length; r++) {
       const item: Record<string, JsonValue | undefined> = Object.create(null)
@@ -75,14 +140,25 @@ export function gridToHtml(grid: TableGrid): string {
   return boundedJoin(rows(), '\n', `<table>\n  <thead><tr>${header}</tr></thead>\n  <tbody>\n`, '\n  </tbody>\n</table>')
 }
 
-export function gridToCsv(grid: TableGrid): string {
+export function gridToTsv(grid: TableGrid): string {
+  if (!grid.headers.length) return ''
+  const encode = (text: string) => /[\t"\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
+  function* rows() {
+    yield grid.headers.map(encode).join('\t')
+    for (const row of grid.rows) yield row.map(encode).join('\t')
+  }
+  return boundedJoin(rows(), '\r\n')
+}
+
+export function gridToCsv(grid: TableGrid, options: { bom?: boolean } = {}): string {
   if (!grid.headers.length) return ''
   const encode = (text: string) => /[,"\r\n]/.test(text) || text === '' ? `"${text.replace(/"/g, '""')}"` : text
   function* rows() {
     yield grid.headers.map(encode).join(',')
     for (const row of grid.rows) yield row.map(encode).join(',')
   }
-  return boundedJoin(rows(), '\r\n')
+  const content = boundedJoin(rows(), '\r\n')
+  return options.bom ? `\uFEFF${content}` : content
 }
 
 export function fencedPreview(content: string, language: string): string {
@@ -93,24 +169,95 @@ export function fencedPreview(content: string, language: string): string {
   return `${fence}${language}\n${normalized}\n${fence}`
 }
 
-export function buildAllConversionTargets(grid: TableGrid, sqlTableName = 'my_table'): TableConversionTarget[] {
-  const typeSummary = grid.headers.map((h, i) => `${h}: ${grid.inferredTypes[i]}`).join(' · ')
+export function buildAllConversionTargets(
+  grid: TableGrid,
+  sqlTableNameOrOptions: string | ConversionOptions = 'my_table'
+): TableConversionTarget[] {
+  const options: ConversionOptions = typeof sqlTableNameOrOptions === 'string'
+    ? { sqlTableName: sqlTableNameOrOptions }
+    : sqlTableNameOrOptions
+  const sqlTableName = options.sqlTableName ?? 'my_table'
+  const sqlDialect: SqlDialect = options.sqlDialect ?? 'sqlite'
+  const sqlIncludeDdl = options.sqlIncludeDdl ?? false
+  const csvBom = options.csvBom ?? false
+  const jsonPretty = options.jsonPretty ?? true
+  const workingGrid = options.transpose ? transposeGrid(grid) : grid
+
+  const typeSummary = workingGrid.headers.map((h, i) => `${h}: ${workingGrid.inferredTypes[i]}`).join(' · ')
+  const dialectName = sqlDialectLabel(sqlDialect)
+
   const specs = [
-    ['markdown', t('targetMdTitle'), t('targetMdSub'), t('targetMdBadge'), () => gridToMarkdown(grid)],
-    ['json', t('targetJsonTitle'), t('targetJsonSub'), t('targetJsonBadge'), () => gridToJson(grid)],
-    ['sql', t('targetSqlTitle', { table: sqlTableName }), t('targetSqlSub'), 'SQLite', () => {
-      if (grid.headers.length && !grid.rows.length) throw new Error(t('errSqlNoDataRows'))
-      return gridToSql(grid, sqlTableName)
-    }],
-    ['html', t('targetHtmlTitle'), t('targetHtmlSub'), t('targetHtmlBadge'), () => gridToHtml(grid)],
-    ['csv', t('targetCsvTitle'), t('targetCsvSub'), t('targetCsvBadge'), () => gridToCsv(grid)]
+    [
+      'markdown',
+      t('targetMdTitle'),
+      t('targetMdSub'),
+      t('targetMdBadgeSource'),
+      'markdown',
+      '.md',
+      () => gridToMarkdown(workingGrid)
+    ],
+    [
+      'tsv',
+      t('targetTsvTitle'),
+      t('targetTsvSub'),
+      t('targetTsvBadge'),
+      'tsv',
+      '.tsv',
+      () => gridToTsv(workingGrid)
+    ],
+    [
+      'json',
+      t('targetJsonTitle'),
+      t('targetJsonSub'),
+      jsonPretty ? t('targetJsonBadgePretty') : t('targetJsonBadgeCompact'),
+      'json',
+      '.json',
+      () => gridToJson(workingGrid, jsonPretty)
+    ],
+    [
+      'sql',
+      t('targetSqlTitle', { dialect: dialectName, table: sqlTableName }),
+      sqlIncludeDdl ? t('targetSqlSubWithDdl', { dialect: dialectName }) : t('targetSqlSubInsertOnly', { dialect: dialectName }),
+      sqlIncludeDdl ? t('targetSqlBadgeDdl') : dialectName,
+      'sql',
+      '.sql',
+      () => {
+        if (workingGrid.headers.length && !workingGrid.rows.length && !sqlIncludeDdl) {
+          throw new Error(t('errSqlNoDataRows'))
+        }
+        return gridToSql(workingGrid, sqlTableName, { dialect: sqlDialect, includeDdl: sqlIncludeDdl })
+      }
+    ],
+    [
+      'csv',
+      csvBom ? t('targetCsvTitleBom') : t('targetCsvTitle'),
+      csvBom ? t('targetCsvSubBom') : t('targetCsvSub'),
+      csvBom ? t('targetCsvBadgeBom') : t('targetCsvBadgePlain'),
+      'csv',
+      '.csv',
+      () => gridToCsv(workingGrid, { bom: csvBom })
+    ],
+    [
+      'html',
+      t('targetHtmlTitle'),
+      t('targetHtmlSub'),
+      t('targetHtmlBadge'),
+      'html',
+      '.html',
+      () => gridToHtml(workingGrid)
+    ]
   ] as const
-  return specs.map<TableConversionTarget>(([id, title, subtitle, badge, convert]) => {
-    const base = { id, title, subtitle, badge, language: id, typeSummary }
+
+  return specs.map<TableConversionTarget>(([id, title, subtitle, badge, language, fileExtension, convert]) => {
+    const base = { id, title, subtitle, badge, language, fileExtension, typeSummary }
     try {
-      const fullText = convert(), lines = fullText.split(/\r?\n/)
-      const clipped = lines.length > 100 || fullText.length > 30_000
-      const previewText = clipped ? lines.slice(0, 100).join('\n').slice(0, 30_000) + t('previewTruncatedNote') : fullText
+      const fullText = convert()
+      const visibleText = fullText.replace(/^\uFEFF/, '')
+      const lines = visibleText.split(/\r?\n/)
+      const clipped = lines.length > 100 || visibleText.length > 30_000
+      const previewText = clipped
+        ? lines.slice(0, 100).join('\n').slice(0, 30_000) + t('previewTruncatedNote')
+        : visibleText
       return { ...base, fullText, previewText }
     } catch (error) {
       return { ...base, fullText: '', previewText: '', error: error instanceof Error ? error.message : String(error) }

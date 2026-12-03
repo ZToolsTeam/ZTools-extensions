@@ -11,9 +11,9 @@ import { extractErrorCode, resolveErrorMessage } from './error-i18n.js'
 export const getNotInClientMessage = (): string => t('notInClient')
 
 /** 文件夹导入和拖入展开支持的图片扩展名与单次上限 */
-export const OCR_IMPORT_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp', '.bmp', '.gif', '.tiff'] as const
+export const OCR_IMPORT_EXTENSIONS = ['.png', '.jpg', '.jpeg', '.heic', '.tif', '.tiff', '.webp', '.bmp', '.gif'] as const
 export const OCR_IMPORT_MAX_FILES = 100
-export const OCR_IMPORT_SUPPORTED_TEXT = 'PNG / JPG / WebP / BMP / GIF / TIFF'
+export const OCR_IMPORT_SUPPORTED_TEXT = 'PNG / JPG / HEIC / TIFF / WebP / BMP / GIF'
 export const OCR_IMPORT_RULES: FileImportRules = {
   extensions: OCR_IMPORT_EXTENSIONS,
   maxFiles: OCR_IMPORT_MAX_FILES
@@ -216,6 +216,50 @@ export function firstLine(text: string, max = 60): string {
 /** 文字数（不含空白），用于列表右侧 */
 export function countCharacters(text: string): number {
   return text.replace(/\s/g, '').length
+}
+
+/** 统计非空文本行数 */
+export function countLines(text: string): number {
+  const normalized = text.replace(/\r\n?/g, '\n').trim()
+  if (!normalized) return 0
+  return normalized.split('\n').length
+}
+
+const CJK_OR_FULLWIDTH_RE = /[\u3000-\u303F\u3040-\u30FF\u3400-\u4DBF\u4E00-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF]/
+
+/**
+ * 智能合并 OCR 断行段落：
+ * - 保留空行作为自然段落分隔；
+ * - 段落内中文/日文/韩文及全角标点无缝衔接，英文断词连字符自动合并，其他情况以单空格连接。
+ */
+export function mergeOcrParagraphs(text: string): string {
+  const normalized = text.replace(/\r\n?/g, '\n').trim()
+  if (!normalized) return ''
+  const paragraphs = normalized.split(/\n[ \t]*\n+/)
+  return paragraphs
+    .map(paragraph => {
+      const lines = paragraph
+        .split('\n')
+        .map(line => line.trim())
+        .filter(Boolean)
+      if (lines.length === 0) return ''
+      let merged = lines[0]!
+      for (let i = 1; i < lines.length; i += 1) {
+        const next = lines[i]!
+        const prevLast = merged[merged.length - 1] ?? ''
+        const nextFirst = next[0] ?? ''
+        if (merged.endsWith('-') && /[A-Za-z]/.test(nextFirst) && merged.length > 1 && /[A-Za-z]/.test(merged[merged.length - 2] ?? '')) {
+          merged = `${merged.slice(0, -1)}${next}`
+        } else if (CJK_OR_FULLWIDTH_RE.test(prevLast) || CJK_OR_FULLWIDTH_RE.test(nextFirst)) {
+          merged = `${merged}${next}`
+        } else {
+          merged = `${merged} ${next}`
+        }
+      }
+      return merged
+    })
+    .filter(Boolean)
+    .join('\n\n')
 }
 
 /** 识别文字放进 Markdown 代码块原样显示，避免换行被合并；文字里的反引号围栏加长 */

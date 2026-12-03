@@ -2,7 +2,19 @@ import { t } from './i18n.js'
 import type { FontPreview, InstalledFont } from './types.js'
 import { resolveErrorMessage } from './error-i18n.js'
 let sequence = 0
-interface Reply { success?: boolean; data?: { success?: boolean; fonts?: InstalledFont[]; preview?: FontPreview; revealRequested?: boolean }; error?: { message?: string } }
+interface Reply {
+  success?: boolean
+  data?: {
+    success?: boolean
+    fonts?: InstalledFont[]
+    preview?: FontPreview
+    revealRequested?: boolean
+    canceled?: boolean
+    filePaths?: string[]
+    path?: string
+  }
+  error?: { message?: string }
+}
 interface Bridge { transport?: { methods?: Record<string, (request: unknown) => Promise<Reply>> } }
 export class FontClient {
   async request(params: Record<string, unknown>, signal: AbortSignal) {
@@ -31,5 +43,26 @@ export class FontClient {
   }
   async reveal(id: string, signal: AbortSignal) {
     if ((await this.request({ action: 'reveal', id }, signal)).revealRequested !== true) throw new Error(t('revealUnconfirmed'))
+  }
+  async pickLocalFontFiles(): Promise<string[]> {
+    const methods = (globalThis as unknown as { __ztoolsElectron?: Bridge }).__ztoolsElectron?.transport?.methods
+    const openDialog = methods?.window_show_open_dialog
+    if (typeof openDialog !== 'function') throw new Error(t('hostNoDialog'))
+    const id = `font_open_${Date.now()}_${++sequence}`
+    const result = await openDialog({
+      messageId: id,
+      params: {
+        title: t('openLocalDialogTitle'),
+        filters: t('openLocalDialogFilter'),
+        properties: ['openFile', 'multiSelections']
+      },
+      timeoutMs: 60000
+    })
+    if (result?.success !== true) throw new Error(resolveErrorMessage(result?.error, t('openLocalFailed')))
+    const data = result.data
+    if (!data || data.canceled === true) return []
+    if (Array.isArray(data.filePaths)) return data.filePaths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
+    if (typeof data.path === 'string' && data.path.trim().length > 0) return [data.path.trim()]
+    return []
   }
 }

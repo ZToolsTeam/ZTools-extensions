@@ -42,7 +42,7 @@ test('批量快捷入口直接生成JSON，数量输入和重新生成后的复�
     }
     await view.dropdown('single')
     assert.equal(view.tree().props.searchText, '')
-    assert.equal(view.items().length, 5)
+    assert.equal(view.items().length, 9)
   } finally { view.unmount() }
 })
 
@@ -77,21 +77,58 @@ test('[异常] 批量条数无效时如实提示已按 10 条生成，有效条�
   } finally { view.unmount() }
 })
 
-test('单项：无校验位的数据不宣称算法合规，声明不否认与真实信息重合；姓名企业 JSON 分字段', async () => {
+test('单项：9 类常用字段独立生成（含邮箱/UUID/IPv4/姓名/企业），支持一键重新生成与批量 CSV/SQL', async () => {
   const host = createHost()
   const view = await mount(() => MockDataCommand({ initialTab: 'single', initialSeed: 42 }))
   try {
+    const ids = view.items().map((i) => i.props.id)
+    assert.deepEqual(ids, [
+      'mock-id-card',
+      'mock-mobile-phone',
+      'mock-email',
+      'mock-name',
+      'mock-company',
+      'mock-credit-code',
+      'mock-bank-card',
+      'mock-uuid',
+      'mock-ipv4'
+    ])
     const status = id => JSON.stringify(view.item(id), (k, v) => (typeof v === 'function' ? undefined : v))
       .match(/"title":"校验状态","text":"([^"]+)"/)?.[1]
     assert.equal(status('mock-id-card'), '校验位按标准算法计算')
     assert.equal(status('mock-mobile-phone'), '无校验位，仅保证格式')
-    assert.equal(status('mock-person-company'), '无校验位，仅保证格式')
+    assert.equal(status('mock-name'), '无校验位，仅保证格式')
+    assert.equal(status('mock-company'), '无校验位，仅保证格式')
     assert.doesNotMatch(view.text(), /不对应任何真实|100%/)
     assert.match(view.item('mock-mobile-phone').props.detail.props.markdown, /可能与真实号码/)
-    await view.run(view.item('mock-person-company'), '复制键值对 JSON')
-    const json = JSON.parse(host.clipboard.text)
-    assert.deepEqual(Object.keys(json), ['name', 'companyName'])
-    assert.ok(!json.companyName.includes(json.name))
+
+    // 验证邮箱（RFC 2606）、UUID v4（RFC 4122）、IPv4（RFC 5737）格式
+    assert.match(view.item('mock-email').props.subtitle, /@example\.(com|org|net)$/)
+    assert.match(view.item('mock-uuid').props.subtitle, /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/)
+    assert.match(view.item('mock-ipv4').props.subtitle, /^(192\.0\.2|198\.51\.100|203\.0\.113)\.\d{1,3}$/)
+
+    // 姓名与企业为独立条目，不再拼接在同一值里
+    await view.run(view.item('mock-name'), '复制键值对 JSON')
+    const nameJson = JSON.parse(host.clipboard.text)
+    assert.deepEqual(Object.keys(nameJson), ['name'])
+    await view.run(view.item('mock-company'), '复制键值对 JSON')
+    const companyJson = JSON.parse(host.clipboard.text)
+    assert.deepEqual(Object.keys(companyJson), ['companyName'])
+    assert.ok(!companyJson.companyName.includes(nameJson.name))
+
+    // filterBar 一键重新生成生效
+    const prevUuid = view.item('mock-uuid').props.subtitle
+    await view.tree().props.filterBar.actions.find((a) => a.id === 'regenerate').onAction()
+    assert.notEqual(view.item('mock-uuid').props.subtitle, prevUuid)
+
+    // filterBar 一键切换批量模式并验证 CSV / SQL 输出
+    await view.tree().props.filterBar.actions.find((a) => a.id === 'switch-mode').onAction()
+    await view.search('2')
+    await view.run(view.item('batch-users-csv'), '复制完整 CSV 文本')
+    assert.equal(host.clipboard.text.split('\n').length, 3)
+    await view.run(view.item('batch-users-sql'), '复制完整 SQL 语句')
+    assert.equal(host.clipboard.text.split('\n').length, 2)
+    assert.match(host.clipboard.text, /^INSERT INTO mock_users \(/)
   } finally { view.unmount() }
 })
 

@@ -2,6 +2,7 @@ import React, { Action, ActionPanel, Form, Icon, List, Toast, confirmAlert, show
 import { enrichAndSortCountdowns, formatRemainingMmSs, parseCustomFocusMinutes, resolveCountdownRepeat, validateCountdownInput } from './pomodoro-service.js'
 import { changeCountdown, loadCountdowns } from './countdown-storage.js'
 import { focusCall, type FocusState } from './focus-host.js'
+import { createEmptyDailyStats, syncDailyFocusStats, type DailyFocusStats } from './focus-stats.js'
 import type { CountdownCategory, CountdownItem, CountdownRepeat } from './types.js'
 import { t } from './i18n.js'
 
@@ -59,6 +60,7 @@ export function PomodoroFocusCommand({ startImmediately = false, newCountdown = 
   const { push } = useNavigation()
   const [state, setState] = useState<FocusState | null>(null), [items, setItems] = useState<CountdownItem[]>([])
   const [category, setCategory] = useState('all'), [query, setQuery] = useState(''), [day, setDay] = useState(localDay())
+  const [dailyStats, setDailyStats] = useState<DailyFocusStats>(() => createEmptyDailyStats(localDay()))
   const [loaded, setLoaded] = useState(false), [busy, setBusy] = useState(false), [error, setError] = useState('')
   const [startBlocked, setStartBlocked] = useState(false)
   // guard 只管用户操作；每秒轮询单独用 polling，不能让轮询占住锁把用户按键悄悄吞掉。
@@ -72,11 +74,16 @@ export function PomodoroFocusCommand({ startImmediately = false, newCountdown = 
     finally { guard.current = false; if (alive.current) setBusy(false) }
   }
   const refresh = async (autoStart = false) => perform(async () => {
+    const today = localDay()
     const [current, countdowns] = await Promise.all([focusCall('focus_get_current'), loadCountdowns()])
     let next = current
     const occupied = ['running', 'paused'].includes(current?.status ?? '')
     if (autoStart && !occupied) next = await focusCall('focus_start', { mode: 'pomodoro', title: t('focusDefaultTitle') })
-    if (alive.current) { setState(next); setItems(countdowns); setError(''); setLoaded(true); ready.current = true; setStartBlocked(autoStart && occupied) }
+    const nextStats = await syncDailyFocusStats(next, today)
+    if (alive.current) {
+      setState(next); setItems(countdowns); setDay(today); setDailyStats(nextStats)
+      setError(''); setLoaded(true); ready.current = true; setStartBlocked(autoStart && occupied)
+    }
     // “立即开始专注”被已有计时挡住时如实说明，不能静默无反应。
     if (alive.current && autoStart && occupied && current) {
       const breaking = current.phase !== 'focus'
@@ -98,7 +105,12 @@ export function PomodoroFocusCommand({ startImmediately = false, newCountdown = 
       polling.current = true
       const issued = generation.current
       const fresh = () => alive.current && !guard.current && issued === generation.current
-      void focusCall('focus_get_current').then(next => { if (fresh()) { setState(next); setDay(localDay()) } })
+      void focusCall('focus_get_current').then(async next => {
+        if (!fresh()) return
+        const today = localDay()
+        const nextStats = await syncDailyFocusStats(next, today)
+        if (fresh()) { setState(next); setDay(today); setDailyStats(nextStats) }
+      })
         .catch(e => { if (fresh()) setError(t('errPollTimerFailed', { error: errorText(e) })) })
         .finally(() => { polling.current = false })
     }, 1000)
@@ -106,7 +118,9 @@ export function PomodoroFocusCommand({ startImmediately = false, newCountdown = 
   }, [])
   const timerAction = (method: string, params: Record<string, unknown> = {}) => perform(async () => {
     const next = await focusCall(method, params)
-    if (alive.current) { setState(next); setError(''); setStartBlocked(false) }
+    const today = localDay()
+    const nextStats = await syncDailyFocusStats(next, today)
+    if (alive.current) { setState(next); setDay(today); setDailyStats(nextStats); setError(''); setStartBlocked(false) }
   }, t('errActionUnconfirmed'))
   // 先取消休息再开始专注；取消成功、开始失败时界面停在已取消状态并提示失败，不假装已开始。
   const skipBreakAndFocus = () => perform(async () => {
@@ -114,7 +128,20 @@ export function PomodoroFocusCommand({ startImmediately = false, newCountdown = 
     if (!alive.current) return
     setState(cancelled); setStartBlocked(false)
     const next = await focusCall('focus_start', { mode: 'pomodoro', title: t('focusDefaultTitle') })
-    if (alive.current) { setState(next); setError('') }
+    const today = localDay()
+    const nextStats = await syncDailyFocusStats(next, today)
+    if (alive.current) { setState(next); setDay(today); setDailyStats(nextStats); setError('') }
+  }, t('errStartFocusFailed'))
+  const startPreset = (params: Record<string, unknown>, shouldCancelFirst: boolean) => perform(async () => {
+    if (shouldCancelFirst) {
+      const cancelled = await focusCall('focus_cancel')
+      if (!alive.current) return
+      setState(cancelled); setStartBlocked(false)
+    }
+    const next = await focusCall('focus_start', params)
+    const today = localDay()
+    const nextStats = await syncDailyFocusStats(next, today)
+    if (alive.current) { setState(next); setDay(today); setDailyStats(nextStats); setError('') }
   }, t('errStartFocusFailed'))
   const active = state?.status === 'running' || state?.status === 'paused'
   const paused = state?.status === 'paused'
@@ -126,7 +153,45 @@ export function PomodoroFocusCommand({ startImmediately = false, newCountdown = 
   const customFocusMinutes = parseCustomFocusMinutes(query)
   const startCustomFocus = (minutes: number) =>
     timerAction('focus_start', { mode: 'single', durationMinutes: minutes, title: t('customFocusSessionTitle', { minutes }) })
-  const rows = enrichAndSortCountdowns(items, day).filter(item => (category === 'all' || item.category === category) && `${item.title} ${item.targetDate}`.toLowerCase().includes(query.trim().toLowerCase()))
+  const normalizedQuery = query.trim().toLowerCase()
+  const focusPresets = [
+    {
+      id: 'preset-focus-25',
+      title: t('presetFocus25Title'),
+      subtitle: t('presetFocus25Subtitle'),
+      minutes: 25,
+      icon: Icon.Clock,
+      params: { mode: 'pomodoro', title: t('presetFocus25Title') }
+    },
+    {
+      id: 'preset-focus-45',
+      title: t('presetFocus45Title'),
+      subtitle: t('presetFocus45Subtitle'),
+      minutes: 45,
+      icon: Icon.Bolt,
+      params: { mode: 'single', durationMinutes: 45, title: t('presetFocus45Title') }
+    },
+    {
+      id: 'preset-short-break-5',
+      title: t('presetShortBreakTitle'),
+      subtitle: t('presetShortBreakSubtitle'),
+      minutes: 5,
+      icon: Icon.Checkmark,
+      params: { mode: 'single', durationMinutes: 5, title: t('presetShortBreakTitle') }
+    },
+    {
+      id: 'preset-long-break-15',
+      title: t('presetLongBreakTitle'),
+      subtitle: t('presetLongBreakSubtitle'),
+      minutes: 15,
+      icon: Icon.Checkmark,
+      params: { mode: 'single', durationMinutes: 15, title: t('presetLongBreakTitle') }
+    }
+  ]
+  const visiblePresets = normalizedQuery
+    ? focusPresets.filter(preset => `${preset.title} ${preset.subtitle} ${preset.minutes}`.toLowerCase().includes(normalizedQuery))
+    : focusPresets
+  const rows = enrichAndSortCountdowns(items, day).filter(item => (category === 'all' || item.category === category) && `${item.title} ${item.targetDate}`.toLowerCase().includes(normalizedQuery))
   const remove = (item: CountdownItem) => perform(async () => {
     if (!await confirmAlert({ title: t('confirmDeleteTitle', { title: item.title }), primaryAction: { title: t('confirmDeletePrimary'), style: 'destructive' } })) return
     if (!alive.current) return
@@ -135,7 +200,7 @@ export function PomodoroFocusCommand({ startImmediately = false, newCountdown = 
   }, t('errDeleteFailedKept'))
   return <List navigationTitle={t('navTitle')} isShowingDetail={false} isLoading={!loaded && !error || busy} searchText={query} onSearchTextChange={setQuery} searchBarPlaceholder={t('searchPlaceholder')}
     searchBarAccessory={<List.Dropdown value={category} onChange={setCategory}><List.Dropdown.Item title={t('filterAll')} value="all" /><List.Dropdown.Item title={t('catWork')} value="work" /><List.Dropdown.Item title={t('catFinance')} value="finance" /><List.Dropdown.Item title={t('catLife')} value="life" /></List.Dropdown>}
-    filterBar={{ summaryText: error || t('summaryBar', { count: rows.length }), actions: [{ id: 'refresh', title: t('btnRefresh'), onAction: () => refresh() }, { id: 'new', title: t('btnNewCountdown'), onAction: () => push(<CountdownForm onSaved={setItems} />) }] }}>
+    filterBar={{ summaryText: error || t('summaryBar', { sessions: dailyStats.completedSessions, minutes: dailyStats.totalFocusMinutes, count: rows.length }), actions: [{ id: 'refresh', title: t('btnRefresh'), onAction: () => refresh() }, { id: 'new', title: t('btnNewCountdown'), onAction: () => push(<CountdownForm onSaved={setItems} />) }] }}>
     {error ? <List.Item id="load-error" title={t('loadErrorTitle')} subtitle={error} icon={Icon.ExclamationMark} actions={<ActionPanel><Action title={t('actionReload')} onAction={() => refresh()} /></ActionPanel>} /> : loaded ? <>
       {customFocusMinutes !== null && (
         <List.Item
@@ -155,19 +220,42 @@ export function PomodoroFocusCommand({ startImmediately = false, newCountdown = 
           }
         />
       )}
-      <List.Item id="pomodoro-timer" title={active ? (paused ? t('timerStatePaused', { phase }) : t('timerStateRunning', { phase })) : t('timerReadyTitle')} subtitle={t('timerCyclesSubtitle', { cycles: state?.completedCycles ?? 0, warning: state?.notificationWarning ? ` · ${state.notificationWarning}` : '' })} icon={active && !paused ? Icon.Clock : Icon.Play}
-        accessories={[{ text: formatRemainingMmSs(active ? state!.remainingMs : 25 * 60_000) }]} actions={<ActionPanel>
-          {startBlocked && skipAction}
-          {primaryAction}
-          {!startBlocked && skipAction}
-          {active && <Action title={t('actionCancelTimer')} icon={Icon.Stop} onAction={() => timerAction('focus_cancel')} />}
-        </ActionPanel>} />
-      {rows.map(item => { const original = items.find(value => value.id === item.id)!; return <List.Item key={item.id} id={item.id} title={item.title} subtitle={item.targetDateFormatted} icon={Icon.Calendar} accessories={[{ text: item.daysLeftText }]} actions={<ActionPanel>
-        <Action title={t('actionEditCountdown')} onAction={() => push(<CountdownForm initialItem={original} onSaved={setItems} />)} />
-        <Action.CopyToClipboard title={t('actionCopySummary')} content={t('copySummaryContent', { title: item.title, daysLeftText: item.daysLeftText, targetDateFormatted: item.targetDateFormatted })} />
-        <Action title={t('actionDeleteCountdown')} style={Action.Style.Destructive} onAction={() => remove(original)} />
-      </ActionPanel>} /> })}
-      {!rows.length && customFocusMinutes === null && <List.Item id="empty-countdowns" title={items.length ? t('emptyNoMatch') : t('emptyNoCountdowns')} subtitle={t('emptySubtitle')} />}
+      <List.Section title={t('sectionFocusTitle')}>
+        <List.Item id="pomodoro-timer" title={active ? (paused ? t('timerStatePaused', { phase }) : t('timerStateRunning', { phase })) : t('timerReadyTitle')} subtitle={t('timerCyclesSubtitle', { cycles: state?.completedCycles ?? 0, sessions: dailyStats.completedSessions, minutes: dailyStats.totalFocusMinutes, warning: state?.notificationWarning ? ` · ${state.notificationWarning}` : '' })} icon={active && !paused ? Icon.Clock : Icon.Play}
+          accessories={[{ text: formatRemainingMmSs(active ? state!.remainingMs : 25 * 60_000) }]} actions={<ActionPanel>
+            {startBlocked && skipAction}
+            {primaryAction}
+            {!startBlocked && skipAction}
+            {active && <Action title={t('actionCancelTimer')} icon={Icon.Stop} onAction={() => timerAction('focus_cancel')} />}
+          </ActionPanel>} />
+        {visiblePresets.map(preset => (
+          <List.Item
+            key={preset.id}
+            id={preset.id}
+            title={preset.title}
+            subtitle={active ? t('presetBusyHint') : preset.subtitle}
+            icon={preset.icon}
+            accessories={[{ text: formatRemainingMmSs(preset.minutes * 60_000) }]}
+            actions={
+              <ActionPanel>
+                <Action
+                  title={active ? t('presetActionSwitch', { title: preset.title }) : t('presetActionStart', { title: preset.title })}
+                  icon={Icon.Play}
+                  onAction={() => startPreset(preset.params, active)}
+                />
+              </ActionPanel>
+            }
+          />
+        ))}
+      </List.Section>
+      <List.Section title={t('sectionCountdownsTitle', { count: rows.length })}>
+        {rows.map(item => { const original = items.find(value => value.id === item.id)!; return <List.Item key={item.id} id={item.id} title={item.title} subtitle={item.targetDateFormatted} icon={Icon.Calendar} accessories={[{ text: item.daysLeftText }]} actions={<ActionPanel>
+          <Action title={t('actionEditCountdown')} onAction={() => push(<CountdownForm initialItem={original} onSaved={setItems} />)} />
+          <Action.CopyToClipboard title={t('actionCopySummary')} content={t('copySummaryContent', { title: item.title, daysLeftText: item.daysLeftText, targetDateFormatted: item.targetDateFormatted })} />
+          <Action title={t('actionDeleteCountdown')} style={Action.Style.Destructive} onAction={() => remove(original)} />
+        </ActionPanel>} /> })}
+        {!rows.length && customFocusMinutes === null && <List.Item id="empty-countdowns" title={items.length ? t('emptyNoMatch') : t('emptyNoCountdowns')} subtitle={t('emptySubtitle')} />}
+      </List.Section>
     </> : null}
   </List>
 }

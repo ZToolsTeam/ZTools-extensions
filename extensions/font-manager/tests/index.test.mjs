@@ -110,3 +110,46 @@ test('收藏与取消收藏字体：LocalStorage 持久化、置顶展示与收�
   await tick()
   assert.deepEqual(v2.items().map(i => i.props.id), ['Winter', 'Example'])
 })
+
+test('按字体家族聚合多字重，并支持切换家族字重与预览字号', async () => {
+  const familyFonts = [
+    { id: 'SHS-Light', family: 'Source Han Sans CN', style: 'Light', filePath: '/tmp/shs-light.otf', hasLicense: true, system: false },
+    { id: 'SHS-Regular', family: 'Source Han Sans CN', style: 'Regular', filePath: '/tmp/shs-reg.otf', hasLicense: true, system: false },
+    { id: 'SHS-Bold', family: 'Source Han Sans CN', style: 'Bold', filePath: '/tmp/shs-bold.otf', hasLicense: true, system: false },
+    { id: 'Mono-Reg', family: 'JetBrains Mono', style: 'Regular', filePath: '/tmp/jb.ttf', hasLicense: true, system: false }
+  ]
+  host.ipc.font_manager = async p => p.action === 'list' ? { success: true, fonts: familyFonts } : p.action === 'preview' ? { success: true, preview: preview(p.id) } : { success: true, revealRequested: true }
+  const v = await open()
+  // 4 个样式聚合成 2 个字体家族，优先选中 Regular
+  assert.equal(v.items().length, 2)
+  assert.equal(v.items()[0].props.id, 'SHS-Regular')
+  assert.match(v.items()[0].props.subtitle, /Regular · 共 3 个字重/)
+  await delay(); await tick()
+  assert.match(v.item('SHS-Regular').props.detail.props.markdown, /家族字重（3）/)
+  assert.match(v.item('SHS-Regular').props.detail.props.markdown, /中号 \(28px\)/)
+
+  // 切换预览字号（中号 -> 大号）
+  await v.run(v.item('SHS-Regular'), '切换预览字号（当前：中号 (28px)）')
+  await tick()
+  assert.match(v.item('SHS-Regular').props.detail.props.markdown, /大号 \(44px\)/)
+})
+
+test('显式「打开本地字体」入口存在，并支持拖入本地字体文件且拒绝非字体格式', async () => {
+  const v = await open()
+  const openBtn = v.tree().props.filterBar.actions.find(a => a.id === 'open-local-font')
+  assert.ok(openBtn, 'filterBar 应包含显式「打开本地字体」按钮')
+  assert.equal(openBtn.title, '打开本地字体')
+
+  // 拖入本地 .otf 字体文件
+  await v.tree().props.onFileInput({ files: ['/tmp/CustomBrand.otf'], source: 'drop' })
+  await tick()
+  const localItem = v.item('local:/tmp/CustomBrand.otf')
+  assert.ok(localItem, '应载入本地字体条目')
+  assert.equal(localItem.props.title, 'CustomBrand')
+  assert.match(localItem.props.detail.props.markdown, /本地未安装字体文件/)
+
+  // 拖入非字体文件应如实拒绝
+  await v.tree().props.onFileInput({ files: ['/tmp/readme.txt'], source: 'drop' })
+  await tick()
+  assert.match(host.lastToast().title, /仅支持/)
+})

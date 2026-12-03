@@ -1,10 +1,73 @@
 import { boundedJoin, cellValue, displayValue, makeGrid, parseJsonPreservingData } from './table-model.js'
-import type { JsonValue, TableGrid } from './types.js'
+import type { JsonValue, SqlDialect, SqlFormatOptions, TableGrid } from './types.js'
 import { t } from './i18n.js'
 
 const identifierKey = (name: string) => name.replace(/[A-Z]/g, letter => letter.toLowerCase())
 
-/** SQLite 字面量 INSERT 子集：只解析文本，从不执行 SQL。 */
+export function sqlDialectLabel(dialect: SqlDialect): string {
+  switch (dialect) {
+    case 'mysql': return 'MySQL'
+    case 'postgresql': return 'PostgreSQL'
+    default: return 'SQLite'
+  }
+}
+
+function quoteSqlIdentifier(name: string, dialect: SqlDialect): string {
+  if (dialect === 'mysql') return `\`${name.replace(/`/g, '``')}\``
+  return `"${name.replace(/"/g, '""')}"`
+}
+
+function quoteSqlString(text: string, dialect: SqlDialect): string {
+  if (dialect === 'mysql') {
+    return `'${text.replace(/\\/g, '\\\\').replace(/'/g, "''")}'`
+  }
+  return `'${text.replace(/'/g, "''")}'`
+}
+
+function inferSqlColumnType(grid: TableGrid, colIndex: number, dialect: SqlDialect): string {
+  const kind = grid.inferredTypes[colIndex]
+  if (kind === 'number') {
+    let allInt = true
+    let needsBigInt = false
+    for (let r = 0; r < grid.rows.length; r++) {
+      const value = cellValue(grid, r, colIndex)
+      if (value === null || value === undefined) continue
+      if (typeof value !== 'number' || !Number.isInteger(value)) {
+        allInt = false
+        break
+      }
+      if (value < -2147483648 || value > 2147483647) needsBigInt = true
+    }
+    if (allInt) {
+      if (dialect === 'sqlite') return 'INTEGER'
+      return needsBigInt ? 'BIGINT' : 'INTEGER'
+    }
+    if (dialect === 'sqlite') return 'REAL'
+    if (dialect === 'mysql') return 'DOUBLE'
+    return 'DOUBLE PRECISION'
+  }
+  if (kind === 'boolean') {
+    if (dialect === 'sqlite') return 'INTEGER'
+    if (dialect === 'mysql') return 'TINYINT(1)'
+    return 'BOOLEAN'
+  }
+  if (kind === 'json') {
+    if (dialect === 'mysql') return 'JSON'
+    if (dialect === 'postgresql') return 'JSONB'
+    return 'TEXT'
+  }
+  if (dialect === 'mysql') {
+    let maxLen = 0
+    for (let r = 0; r < grid.rows.length; r++) {
+      const len = (grid.rows[r]?.[colIndex] ?? '').length
+      if (len > maxLen) maxLen = len
+    }
+    return maxLen > 255 ? 'TEXT' : 'VARCHAR(255)'
+  }
+  return 'TEXT'
+}
+
+/** 字面量 INSERT 子集：只解析文本，从不执行 SQL。 */
 export function parseSqlInsert(text: string): TableGrid {
   let position = 0
   const rest = () => text.slice(position)
@@ -60,25 +123,47 @@ export function parseSqlInsert(text: string): TableGrid {
   return { ...result, headers, warnings: [] }
 }
 
-export function gridToSql(grid: TableGrid, tableName = 'my_table'): string {
-  if (!grid.headers.length || !grid.rows.length) return ''
+function assertValidSqlIdentifiers(grid: TableGrid, tableName: string): void {
   if (new Set(grid.headers.map(identifierKey)).size !== grid.headers.length) throw new Error(t('errSqlCaseInsensitiveCol'))
-  const quoteIdentifier = (name: string) => `"${name.replace(/"/g, '""')}"`
   if (!tableName || /\0/.test(tableName) || grid.headers.some(name => name.includes('\0'))) throw new Error(t('errSqlEmptyOrNulName'))
+}
+
+export function gridToSqlDdl(grid: TableGrid, tableName = 'my_table', dialect: SqlDialect = 'sqlite'): string {
+  if (!grid.headers.length) return ''
+  assertValidSqlIdentifiers(grid, tableName)
+  const quoteIdentifier = (name: string) => quoteSqlIdentifier(name, dialect)
+  const columns = grid.headers.map((name, i) => `  ${quoteIdentifier(name)} ${inferSqlColumnType(grid, i, dialect)}`)
+  return `CREATE TABLE ${quoteIdentifier(tableName)} (\n${columns.join(',\n')}\n);`
+}
+
+export function gridToSql(grid: TableGrid, tableName = 'my_table', options: SqlFormatOptions = {}): string {
+  const dialect: SqlDialect = options.dialect ?? 'sqlite'
+  const includeDdl = options.includeDdl ?? false
+  if (!grid.headers.length) return ''
+  if (!grid.rows.length && !includeDdl) return ''
+  assertValidSqlIdentifiers(grid, tableName)
+  const quoteIdentifier = (name: string) => quoteSqlIdentifier(name, dialect)
+  const ddlPrefix = includeDdl ? `${gridToSqlDdl(grid, tableName, dialect)}${grid.rows.length ? '\n\n' : ''}` : ''
+  if (!grid.rows.length) return ddlPrefix
   function* tuples() {
     for (let r = 0; r < grid.rows.length; r++) {
       const row = grid.rows[r]!
-    const cells = grid.headers.map((_, c) => {
-      const value = cellValue(grid, r, c)
-      if (value === null || value === undefined) return 'NULL'
-      if (typeof value === 'number') return String(value)
-      if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE'
-      const text = typeof value === 'object' ? JSON.stringify(value) : row[c]!
-      if (text.includes('\0')) throw new Error(t('errSqlNulText'))
-      return `'${text.replace(/'/g, "''")}'`
-    })
+      const cells = grid.headers.map((_, c) => {
+        const value = cellValue(grid, r, c)
+        if (value === null || value === undefined) return 'NULL'
+        if (typeof value === 'number') return String(value)
+        if (typeof value === 'boolean') return value ? 'TRUE' : 'FALSE'
+        const text = typeof value === 'object' ? JSON.stringify(value) : row[c]!
+        if (text.includes('\0')) throw new Error(t('errSqlNulText'))
+        return quoteSqlString(text, dialect)
+      })
       yield `  (${cells.join(', ')})`
     }
   }
-  return boundedJoin(tuples(), ',\n', `INSERT INTO ${quoteIdentifier(tableName)} (${grid.headers.map(quoteIdentifier).join(', ')})\nVALUES\n`, ';')
+  return boundedJoin(
+    tuples(),
+    ',\n',
+    `${ddlPrefix}INSERT INTO ${quoteIdentifier(tableName)} (${grid.headers.map(quoteIdentifier).join(', ')})\nVALUES\n`,
+    ';'
+  )
 }

@@ -117,6 +117,21 @@ export function cellValue(grid: TableGrid, r: number, c: number): JsonValue | un
   return raw
 }
 
+/** 行列转置：原表头作为新第一列，原各行数据依次作为后续列。 */
+export function transposeGrid(grid: TableGrid): TableGrid {
+  if (!grid.headers.length) return makeGrid([], [])
+  const matrix: string[][] = [grid.headers, ...grid.rows]
+  const rowCount = matrix.length
+  const colCount = grid.headers.length
+  assertGridSize(rowCount, colCount)
+  const transposed: string[][] = Array.from({ length: colCount }, (_, c) =>
+    Array.from({ length: rowCount }, (_, r) => matrix[r]?.[c] ?? '')
+  )
+  const newHeaders = transposed[0] ?? []
+  const newRows = transposed.slice(1)
+  return makeGrid(newHeaders, newRows)
+}
+
 /** 逐行累计预算，避免长表头或转义导致输出在检查前膨胀。 */
 export function boundedJoin(parts: Iterable<string>, separator: string, prefix = '', suffix = ''): string {
   const encoder = new TextEncoder(), result: string[] = []

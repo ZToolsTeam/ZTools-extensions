@@ -1,5 +1,5 @@
 import { t } from './i18n.js'
-import type { EnvChange, EnvPlan, EnvSnapshot } from './types.js'
+import type { EnvChange, EnvPath, EnvPlan, EnvScope, EnvSnapshot } from './types.js'
 import { resolveErrorMessage } from './error-i18n.js'
 interface Reply { success?: boolean; data?: unknown; error?: { message?: string } }
 interface Bridge { transport?: { methods?: Record<string, (request: unknown) => Promise<Reply>> } }
@@ -51,4 +51,123 @@ export function darwinPathProblem(value: string) {
 }
 export function exportEnvSnapshot(snapshot: EnvSnapshot) {
   return JSON.stringify({ version: 1, exportedAt: new Date().toISOString(), platform: snapshot.platform, notice: snapshot.notice, sources: snapshot.sources, variables: snapshot.variables, paths: snapshot.paths }, null, 2)
+}
+
+export function pathSeparator(platform: string): string {
+  return platform === 'win32' ? ';' : ':'
+}
+
+export function normalizePathEntry(entry: string, platform: string): string {
+  const trimmed = entry.trim()
+  if (!trimmed) return ''
+  if (platform === 'win32') {
+    const unified = trimmed.replace(/\//g, '\\')
+    const stripped = /^[A-Za-z]:\\+$/.test(unified) ? `${unified.slice(0, 2)}\\` : unified.replace(/\\+$/, '')
+    return stripped.toLowerCase()
+  }
+  return trimmed === '/' ? '/' : trimmed.replace(/\/+$/, '')
+}
+
+/** 按作用域检测重复的 PATH 条目（保留首次出现，后续重复项返回 `${scope}:${index}` 集合）。 */
+export function findDuplicatePathKeys(paths: EnvPath[], platform: string): Set<string> {
+  const seenByScope = new Map<string, Set<string>>()
+  const duplicates = new Set<string>()
+  for (const p of paths) {
+    const norm = normalizePathEntry(p.value, platform)
+    if (!norm) continue
+    let seen = seenByScope.get(p.scope)
+    if (!seen) {
+      seen = new Set<string>()
+      seenByScope.set(p.scope, seen)
+    }
+    if (seen.has(norm)) duplicates.add(`${p.scope}:${p.index}`)
+    else seen.add(norm)
+  }
+  return duplicates
+}
+
+export function getScopePathState(snapshot: EnvSnapshot, scope: EnvScope): { key: string; entries: string[] } {
+  const sep = pathSeparator(snapshot.platform)
+  const found = snapshot.variables.find(v => v.scope === scope && isPathKey(v.key, snapshot.platform))
+  if (found) {
+    return {
+      key: found.key,
+      entries: found.value === '' ? [] : found.value.split(sep)
+    }
+  }
+  const fromPaths = snapshot.paths.filter(p => p.scope === scope).sort((a, b) => a.index - b.index).map(p => p.value)
+  return {
+    key: snapshot.platform === 'win32' ? 'Path' : 'PATH',
+    entries: fromPaths
+  }
+}
+
+export function deduplicatePathEntries(entries: string[], platform: string): { kept: string[]; removed: string[] } {
+  const seen = new Set<string>()
+  const kept: string[] = []
+  const removed: string[] = []
+  for (const entry of entries) {
+    const norm = normalizePathEntry(entry, platform)
+    if (norm && seen.has(norm)) {
+      removed.push(entry)
+    } else {
+      if (norm) seen.add(norm)
+      kept.push(entry)
+    }
+  }
+  return { kept, removed }
+}
+
+export function buildCleanedAndDeduplicatedPath(snapshot: EnvSnapshot, scope: EnvScope): { key: string; value: string; removed: string[] } {
+  const sep = pathSeparator(snapshot.platform)
+  const state = getScopePathState(snapshot, scope)
+  const missingIndexSet = new Set(
+    snapshot.paths.filter(p => p.scope === scope && p.status === 'missing').map(p => p.index)
+  )
+  const seen = new Set<string>()
+  const kept: string[] = []
+  const removed: string[] = []
+  for (let i = 0; i < state.entries.length; i++) {
+    const entry = state.entries[i]!
+    const norm = normalizePathEntry(entry, snapshot.platform)
+    if (missingIndexSet.has(i)) {
+      removed.push(entry)
+      continue
+    }
+    if (norm && seen.has(norm)) {
+      removed.push(entry)
+      continue
+    }
+    if (norm) seen.add(norm)
+    kept.push(entry)
+  }
+  return { key: state.key, value: kept.join(sep), removed }
+}
+
+/** 显式调用宿主目录选择窗口，用户取消返回 null。 */
+export async function pickDirectory(title: string): Promise<string | null> {
+  const root = globalThis as unknown as {
+    window?: { __ztoolsElectron?: Bridge }
+    __ztoolsElectron?: Bridge
+  }
+  const methods = root.window?.__ztoolsElectron?.transport?.methods ?? root.__ztoolsElectron?.transport?.methods
+  const selectFolder = methods?.window_show_select_folder_dialog
+  if (typeof selectFolder === 'function') {
+    const result = await selectFolder({ messageId: `env_dir_${Date.now()}_${++sequence}`, params: { title } })
+    if (result?.success !== true) throw new Error(resolveErrorMessage(result?.error, t('envRequestFailed')))
+    const data = record(result.data) ? result.data : {}
+    if (data.canceled === true) return null
+    const folderPath = typeof data.folderPath === 'string' ? data.folderPath : typeof data.filePath === 'string' ? data.filePath : ''
+    return folderPath.trim() || null
+  }
+  const openDialog = methods?.window_show_open_dialog
+  if (typeof openDialog === 'function') {
+    const result = await openDialog({ messageId: `env_dir_${Date.now()}_${++sequence}`, params: { title, properties: ['openDirectory'] } })
+    if (result?.success !== true) throw new Error(resolveErrorMessage(result?.error, t('envRequestFailed')))
+    const data = record(result.data) ? result.data : {}
+    if (data.canceled === true) return null
+    const folderPath = typeof data.filePath === 'string' ? data.filePath : Array.isArray(data.filePaths) && typeof data.filePaths[0] === 'string' ? data.filePaths[0] : ''
+    return folderPath.trim() || null
+  }
+  throw new Error(t('errDialogUnsupported'))
 }

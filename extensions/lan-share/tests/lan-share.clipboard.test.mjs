@@ -1,110 +1,173 @@
-// 复制地址的集成测试：真实声明式运行时 + 测试宿主剪贴板（可注入写入失败）+ 模拟客户端共享服务
-// 覆盖：写入成功才提示「已复制…」；宿主拒绝写入时提示「复制失败」与原因，不提示成功、不留下未处理的 rejection；
-// 服务未运行时不提供复制地址
+// 真实宿主链路集成测试：真实声明式运行时 + createRealHost 装配真实 BuiltinPluginHostService(LanSharePlugin HTTP Server)
+// 覆盖：空态引导、真实启动与分享临时文件、复制访问/下载地址与剪贴板失败报错、4 位 PIN 保护真实 HTTP 401/200 校验、停止服务清理无僵尸状态
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { getDeclarativeBridge, Toast } from '@ztools/declarative-ui'
-import { createHost, mount, tick } from '../../shared/test-harness.mjs'
-import { installLanHost } from './lan-host-fake.mjs'
+import { createRealHost, mount, tick } from '../../shared/real-host-harness.mjs'
 import LanShareCommand from '../dist/index.js'
 
-const host = createHost()
 const rejections = []
 process.on('unhandledRejection', (reason) => rejections.push(reason))
 
-test.beforeEach(() => {
-  host.reset()
-  rejections.length = 0
-})
-
-/** 让宿主剪贴板写入抛错（模拟 HostMethodError：剪贴板被占用 / IPC 断开），返回恢复函数 */
-function failClipboard(error) {
+/** 接管剪贴板记录或注入失败（测试剪贴板写入契约） */
+function interceptClipboard(impl) {
   const bridge = getDeclarativeBridge()
   const original = bridge.copyToClipboard
-  bridge.copyToClipboard = async () => {
-    throw error
-  }
+  bridge.copyToClipboard = impl
   return () => {
     bridge.copyToClipboard = original
   }
 }
 
-async function mountRunning() {
-  const state = installLanHost(host, { existing: ['D:\\Share\\a.txt'] })
-  state.running = true
-  state.files.set('id1', { id: 'id1', name: 'a.txt', path: 'D:\\Share\\a.txt', size: 10, sizeBytes: 10, shared: true, isDirectory: false })
+async function createRunningView() {
+  const host = createRealHost({ pluginId: 'lan-share', locale: 'zh-CN' })
+  const tempFile = host.writeTempFile('share/hello.txt', 'hello-ztools-lan-share')
+  await host.services.files.grantOpenPath(tempFile, host.caller)
+
+  // 通过真实 LanSharePlugin 添加文件（会自动启动真实本地 HTTP Server）
+  const addRes = await host.services.builtinHost.handlePluginCall(
+    'LanSharePlugin',
+    'addFiles',
+    { paths: [tempFile], port: 0 },
+    undefined,
+    host.caller
+  )
+  assert.equal(addRes.ok, true)
+  assert.equal(addRes.running, true)
+  const fileId = addRes.files[0].id
+
   const view = await mount(LanShareCommand)
-  await tick(20)
+  await tick(30)
   host.toasts.length = 0
-  return view
+  return { host, view, fileId, status: addRes }
 }
 
-test('复制访问地址：写入成功后才提示「已复制访问地址」', async () => {
-  const view = await mountRunning()
-  await view.run(view.item('lan-service'), '复制访问地址')
-  await tick(10)
-  assert.equal(host.clipboard.text, 'http://192.168.1.20:8765')
-  assert.equal(host.lastToast().style, Toast.Style.Success)
-  assert.equal(host.lastToast().title, '已复制访问地址')
-  assert.deepEqual(rejections, [])
-  view.unmount()
+async function cleanupRealView(host, view) {
+  try {
+    view?.unmount()
+  } finally {
+    try {
+      await host.services.builtinHost.handlePluginCall('LanSharePlugin', 'stopShareServer', {}, undefined, host.caller)
+    } finally {
+      await host.dispose()
+    }
+  }
+}
+
+test('空态引导：未启动且无文件时展示诚实空态引导项，不提供复制地址', async () => {
+  rejections.length = 0
+  const host = createRealHost({ pluginId: 'lan-share', locale: 'zh-CN' })
+  const view = await mount(LanShareCommand)
+  try {
+    await tick(30)
+    const service = view.item('lan-service')
+    const titles = view.actions(service).map((a) => a.props.title)
+    assert.equal(titles[0], '启动共享服务')
+    assert.equal(titles.includes('复制访问地址'), false)
+    assert.ok(view.item('lan-empty-files'), '无共享文件时应展示诚实空态引导项')
+    assert.equal(/http:\/\//.test(view.tree().props.filterBar.summaryText), false)
+    assert.deepEqual(rejections, [])
+  } finally {
+    await cleanupRealView(host, view)
+  }
 })
 
-test('复制下载地址：地址与客户端共享网页的下载链接一致', async () => {
-  const view = await mountRunning()
-  await view.run(view.item('lan-file-id1'), '复制下载地址')
-  await tick(10)
-  assert.equal(host.clipboard.text, 'http://192.168.1.20:8765/download/id1/a.txt')
-  assert.equal(host.lastToast().title, '已复制下载地址')
-  view.unmount()
-})
-
-test('[故障] 复制访问地址：宿主拒绝写入时提示「复制失败」与原因，不提示成功、无未处理 rejection', async () => {
-  const view = await mountRunning()
-  host.clipboard.text = 'SENTINEL'
-  const restore = failClipboard(Object.assign(new Error('剪贴板被其他程序占用'), { name: 'HostMethodError', code: 'CLIPBOARD_BUSY' }))
+test('复制访问地址与下载地址：真实宿主写入成功后才提示成功', async () => {
+  rejections.length = 0
+  const { host, view, fileId, status } = await createRunningView()
+  const copied = []
+  const restore = interceptClipboard(async (text) => {
+    copied.push(String(text))
+  })
   try {
     await view.run(view.item('lan-service'), '复制访问地址')
-    await tick(10)
+    await tick(15)
+    assert.equal(copied[0], `http://${status.primaryIp}:${status.port}`)
+    assert.equal(host.lastToast().style, Toast.Style.Success)
+    assert.equal(host.lastToast().title, '已复制访问地址')
+
+    await view.run(view.item(`lan-file-${fileId}`), '复制下载地址')
+    await tick(15)
+    assert.equal(copied[1], `http://${status.primaryIp}:${status.port}/download/${fileId}/hello.txt`)
+    assert.equal(host.lastToast().title, '已复制下载地址')
+    assert.deepEqual(rejections, [])
   } finally {
     restore()
+    await cleanupRealView(host, view)
   }
-  assert.equal(host.clipboard.text, 'SENTINEL')
-  assert.equal(host.toasts.length, 1)
-  assert.equal(host.lastToast().style, Toast.Style.Failure)
-  assert.equal(host.lastToast().title, '复制失败')
-  assert.equal(host.lastToast().message, '剪贴板被其他程序占用')
-  assert.deepEqual(rejections, [])
-  view.unmount()
 })
 
-test('[故障] 复制下载地址：宿主抛出非 Error 值时提示失败并带原因', async () => {
-  const view = await mountRunning()
-  const restore = failClipboard('IPC 管道已断开')
+test('[故障] 剪贴板写入失败（Error / 非 Error）：提示「复制失败」与原因且无未处理 rejection', async () => {
+  rejections.length = 0
+  const { host, view, fileId } = await createRunningView()
+  const restoreErr = interceptClipboard(async () => {
+    throw Object.assign(new Error('剪贴板被其他程序占用'), { name: 'HostMethodError', code: 'CLIPBOARD_BUSY' })
+  })
   try {
-    await view.run(view.item('lan-file-id1'), '复制下载地址')
-    await tick(10)
+    await view.run(view.item('lan-service'), '复制访问地址')
+    await tick(15)
+    assert.equal(host.toasts.length, 1)
+    assert.equal(host.lastToast().style, Toast.Style.Failure)
+    assert.equal(host.lastToast().title, '复制失败')
+    assert.equal(host.lastToast().message, '剪贴板被其他程序占用')
+
+    host.toasts.length = 0
+    const restoreStr = interceptClipboard(async () => {
+      throw 'IPC 管道已断开'
+    })
+    try {
+      await view.run(view.item(`lan-file-${fileId}`), '复制下载地址')
+      await tick(15)
+      assert.equal(host.toasts.length, 1)
+      assert.equal(host.lastToast().style, Toast.Style.Failure)
+      assert.equal(host.lastToast().message, 'IPC 管道已断开')
+    } finally {
+      restoreStr()
+    }
+    assert.deepEqual(rejections, [])
   } finally {
-    restore()
+    restoreErr()
+    await cleanupRealView(host, view)
   }
-  assert.equal(host.toasts.length, 1)
-  assert.equal(host.lastToast().style, Toast.Style.Failure)
-  assert.equal(host.lastToast().message, 'IPC 管道已断开')
-  assert.deepEqual(rejections, [])
-  view.unmount()
 })
 
-test('[边界] 服务未运行时不提供复制地址，文件行也没有下载地址', async () => {
-  const state = installLanHost(host)
-  state.files.set('id1', { id: 'id1', name: 'a.txt', path: 'D:\\Share\\a.txt', size: 10, sizeBytes: 10, shared: true, isDirectory: false })
-  const view = await mount(LanShareCommand)
-  await tick(20)
-  const titles = view.actions(view.item('lan-service')).map((a) => a.props.title)
-  assert.equal(titles[0], '启动共享服务')
-  assert.ok(titles.includes('刷新共享状态'))
-  assert.equal(titles.includes('复制访问地址'), false)
-  const fileTitles = view.actions(view.item('lan-file-id1')).map((a) => a.props.title)
-  assert.equal(fileTitles.includes('复制下载地址'), false)
-  assert.equal(/http:\/\//.test(view.tree().props.filterBar.summaryText), false)
-  view.unmount()
+test('4 位 PIN 保护与停止清理：真实 HTTP Server 验证 401/200，停止后清理 URL 不留僵尸展示', async () => {
+  rejections.length = 0
+  const { host, view, fileId, status } = await createRunningView()
+  try {
+    // 通过动作面板开启 4 位 PIN 保护
+    await view.run(view.item('lan-service'), '开启 4 位 PIN 保护')
+    await tick(30)
+
+    const updatedStatus = await host.services.builtinHost.handlePluginCall(
+      'LanSharePlugin',
+      'getLanShareStatus',
+      {},
+      undefined,
+      host.caller
+    )
+    assert.equal(updatedStatus.requirePin, true)
+    assert.match(updatedStatus.pin, /^\d{4}$/)
+
+    // 验证真实 HTTP Server 拦截无 PIN 请求（401），放行带正确 PIN 的文件下载（200）
+    const baseUrl = `http://127.0.0.1:${status.port}`
+    const unauthRes = await fetch(`${baseUrl}/download/${fileId}/hello.txt`)
+    assert.equal(unauthRes.status, 401)
+    const authRes = await fetch(`${baseUrl}/download/${fileId}/hello.txt?pin=${updatedStatus.pin}`)
+    assert.equal(authRes.status, 200)
+    assert.equal(await authRes.text(), 'hello-ztools-lan-share')
+
+    // 停止服务后应立即清理 URL 与二维码，不再提供复制访问/下载地址
+    await view.run(view.item('lan-service'), '停止共享服务')
+    await tick(30)
+    const stoppedTitles = view.actions(view.item('lan-service')).map((a) => a.props.title)
+    assert.equal(stoppedTitles[0], '启动共享服务')
+    assert.equal(stoppedTitles.includes('复制访问地址'), false)
+    const fileTitles = view.actions(view.item(`lan-file-${fileId}`)).map((a) => a.props.title)
+    assert.equal(fileTitles.includes('复制下载地址'), false)
+    assert.equal(/http:\/\//.test(view.tree().props.filterBar.summaryText), false)
+    assert.deepEqual(rejections, [])
+  } finally {
+    await cleanupRealView(host, view)
+  }
 })

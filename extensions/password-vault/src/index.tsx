@@ -35,6 +35,28 @@ export * from './types.js'
 export * from './vault-crypto.js'
 
 const VAULT_STORAGE_KEY = 'ztools.password-vault.envelope.v1'
+const IDLE_AUTO_LOCK_MS = 5 * 60 * 1000
+
+/** 仅允许安全的 http(s) 网址直开，拒绝 javascript:/file:/data: 等危险协议 */
+export function resolveOpenableUrl(endpoint: string): string | null {
+  const trimmed = String(endpoint || '').trim()
+  if (!trimmed || /\s/.test(trimmed)) return null
+  let candidate = trimmed
+  if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed)) {
+    if (!/^https?:\/\//i.test(trimmed)) return null
+  } else if (/^(?:localhost|[a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)(?::\d{1,5})?(?:\/.*)?$/.test(trimmed)) {
+    candidate = `https://${trimmed}`
+  } else {
+    return null
+  }
+  try {
+    const parsed = new URL(candidate)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    return parsed.href
+  } catch {
+    return null
+  }
+}
 
 function parseStoredEnvelope(raw: unknown): EncryptedVaultEnvelope {
   const value: unknown = typeof raw === 'string' ? JSON.parse(raw) : raw
@@ -188,6 +210,165 @@ export function VaultEntryForm({ initialPassword = '', initialEntry, onSave }: V
         placeholder={t('fieldNotePlaceholder')}
         value={note}
         onChange={setNote}
+      />
+    </Form>
+  )
+}
+
+interface ImportEncryptedBackupFormProps {
+  hasExistingVault: boolean
+  onImport: (envelope: EncryptedVaultEnvelope, backupPassword: string, decryptedEntries: VaultEntry[]) => Promise<void>
+}
+
+export function ImportEncryptedBackupForm({ hasExistingVault, onImport }: ImportEncryptedBackupFormProps) {
+  useLocale()
+  const { pop } = useNavigation()
+  const [backupJson, setBackupJson] = useState('')
+  const [backupPassword, setBackupPassword] = useState('')
+  const [busy, setBusy] = useState(false)
+  const submitting = useRef(false)
+
+  const handleSubmit = useCallback(async () => {
+    if (submitting.current) return
+    const raw = backupJson.trim()
+    if (!raw) {
+      await showToast({ style: Toast.Style.Failure, title: t('toastImportFailedTitle'), message: t('toastImportEmptyJson') })
+      return
+    }
+    submitting.current = true
+    setBusy(true)
+    try {
+      const envelope = parseStoredEnvelope(raw)
+      const decrypted = await decryptVaultEntries(backupPassword, envelope)
+      if (hasExistingVault) {
+        const confirmed = await confirmAlert({
+          title: t('confirmReplaceVaultTitle'),
+          message: t('confirmReplaceVaultMsg', { count: decrypted.length }),
+          primaryAction: { title: t('confirmReplaceVaultPrimary'), style: 'destructive' },
+          dismissAction: { title: t('confirmCancel') }
+        })
+        if (!confirmed) return
+      }
+      await onImport(envelope, backupPassword, decrypted)
+      pop()
+    } catch (error) {
+      await showToast({
+        style: Toast.Style.Failure,
+        title: t('toastImportFailedTitle'),
+        message: error instanceof Error ? error.message : String(error)
+      })
+    } finally {
+      submitting.current = false
+      setBusy(false)
+    }
+  }, [backupJson, backupPassword, hasExistingVault, onImport, pop])
+
+  return (
+    <Form
+      navigationTitle={t('formTitleImportBackup')}
+      isLoading={busy}
+      actions={
+        <ActionPanel>
+          <Action.SubmitForm title={t('formSubmitImportBackup')} icon={Icon.Upload} onSubmit={handleSubmit} />
+        </ActionPanel>
+      }
+    >
+      <Form.Description title={t('descImportBackupTitle')} text={t('descImportBackupText')} />
+      <Form.TextArea
+        id="backupJson"
+        title={t('fieldBackupJsonLabel')}
+        placeholder={t('fieldBackupJsonPlaceholder')}
+        value={backupJson}
+        onChange={setBackupJson}
+        autoFocus={true}
+      />
+      <Form.PasswordField
+        id="backupPassword"
+        title={t('fieldBackupPwdLabel')}
+        placeholder={t('fieldBackupPwdPlaceholder')}
+        value={backupPassword}
+        onChange={setBackupPassword}
+      />
+    </Form>
+  )
+}
+
+interface ChangeMasterPasswordFormProps {
+  onChangePassword: (currentPassword: string, nextPassword: string) => Promise<void>
+}
+
+export function ChangeMasterPasswordForm({ onChangePassword }: ChangeMasterPasswordFormProps) {
+  useLocale()
+  const { pop } = useNavigation()
+  const [currentPassword, setCurrentPassword] = useState('')
+  const [nextPassword, setNextPassword] = useState('')
+  const [confirmNextPassword, setConfirmNextPassword] = useState('')
+  const [busy, setBusy] = useState(false)
+  const submitting = useRef(false)
+
+  const handleSubmit = useCallback(async () => {
+    if (submitting.current) return
+    const check = validateMasterPassword(nextPassword, { isNewVault: true })
+    if (!check.valid) {
+      await showToast({ style: Toast.Style.Failure, title: t('toastInvalidMasterTitle'), message: check.error })
+      return
+    }
+    if (nextPassword !== confirmNextPassword) {
+      await showToast({
+        style: Toast.Style.Failure,
+        title: t('toastMasterMismatchTitle'),
+        message: t('errMasterPasswordMismatch')
+      })
+      return
+    }
+    submitting.current = true
+    setBusy(true)
+    try {
+      await onChangePassword(currentPassword, nextPassword)
+      pop()
+    } catch (error) {
+      await showToast({
+        style: Toast.Style.Failure,
+        title: t('toastChangeMasterFailedTitle'),
+        message: error instanceof Error ? error.message : String(error)
+      })
+    } finally {
+      submitting.current = false
+      setBusy(false)
+    }
+  }, [currentPassword, nextPassword, confirmNextPassword, onChangePassword, pop])
+
+  return (
+    <Form
+      navigationTitle={t('formTitleChangeMasterPwd')}
+      isLoading={busy}
+      actions={
+        <ActionPanel>
+          <Action.SubmitForm title={t('formSubmitChangeMasterPwd')} icon={Icon.Key} onSubmit={handleSubmit} />
+        </ActionPanel>
+      }
+    >
+      <Form.PasswordField
+        id="currentMasterPassword"
+        title={t('fieldCurrentMasterPwdLabel')}
+        placeholder={t('fieldCurrentMasterPwdPlaceholder')}
+        value={currentPassword}
+        onChange={setCurrentPassword}
+        autoFocus={true}
+      />
+      <Form.PasswordField
+        id="newMasterPassword"
+        title={t('fieldNewMasterPwdLabel')}
+        placeholder={t('fieldNewMasterPwdPlaceholder')}
+        value={nextPassword}
+        onChange={setNextPassword}
+      />
+      <Form.PasswordField
+        id="confirmNewMasterPassword"
+        title={t('fieldConfirmNewMasterPwdLabel')}
+        placeholder={t('fieldConfirmNewMasterPwdPlaceholder')}
+        value={confirmNextPassword}
+        onChange={setConfirmNextPassword}
       />
     </Form>
   )
@@ -472,6 +653,91 @@ export function PasswordVault({
     }
   }, [storedEnvelope])
 
+  const handleImportEncryptedBackup = useCallback(
+    async (envelope: EncryptedVaultEnvelope, backupPassword: string, decryptedEntries: VaultEntry[]) => {
+      if (!mountedRef.current || !readReadyRef.current) throw new Error(t('errReReadAndUnlock'))
+      if (mutatingRef.current) throw new Error(t('errSavingBusy'))
+      const expected = hasExistingVault ? rawEnvelopeRef.current : undefined
+      if (hasExistingVault && expected === undefined) throw new Error(t('errStateChanged'))
+      mutatingRef.current = true
+      try {
+        const serialized = serializeEncryptedBackup(envelope)
+        const saved = await LocalStorage.compareAndSet(VAULT_STORAGE_KEY, expected, serialized)
+        if (!saved) {
+          readReadyRef.current = false
+          sessionEpoch.current++
+          if (mountedRef.current) {
+            setIsUnlocked(false)
+            setMasterPassword('')
+            setEntries([])
+            entriesRef.current = []
+            setLoadError(t('errDataChangedRead'))
+          }
+          throw new Error(t('errDataChangedRetry'))
+        }
+        if (mountedRef.current) {
+          rawEnvelopeRef.current = serialized
+          setStoredEnvelope(envelope)
+          setHasExistingVault(true)
+          setMasterPassword(backupPassword)
+          entriesRef.current = decryptedEntries
+          sessionEpoch.current++
+          setEntries(decryptedEntries)
+          setIsUnlocked(true)
+          setRevealedId(null)
+          setPasswordInput('')
+          setConfirmPasswordInput('')
+          setAuthError('')
+          setConfirmError('')
+        }
+        await showToast({
+          style: Toast.Style.Success,
+          title: t('toastImportSuccessTitle'),
+          message: t('toastImportSuccessMsg', { count: decryptedEntries.length })
+        })
+      } finally {
+        mutatingRef.current = false
+      }
+    },
+    [hasExistingVault]
+  )
+
+  const handleChangeMasterPassword = useCallback(
+    async (currentPassword: string, nextPassword: string) => {
+      if (!masterPassword || currentSession !== sessionEpoch.current) throw new Error(t('errLockedReunlock'))
+      if (currentPassword !== masterPassword) {
+        throw new Error(t('errCurrentMasterPwdWrong'))
+      }
+      await persistEntries(nextPassword, entriesRef.current)
+      if (!mountedRef.current || currentSession !== sessionEpoch.current) return
+      setMasterPassword(nextPassword)
+      await showToast({
+        style: Toast.Style.Success,
+        title: t('toastChangeMasterSuccessTitle'),
+        message: t('toastChangeMasterSuccessMsg', { count: entriesRef.current.length })
+      })
+    },
+    [masterPassword, currentSession, persistEntries]
+  )
+
+  useEffect(() => {
+    if (!isUnlocked) return
+    const timer = setTimeout(() => {
+      if (!mountedRef.current || mutatingRef.current) return
+      sessionEpoch.current++
+      entriesRef.current = []
+      setIsUnlocked(false)
+      setMasterPassword('')
+      setEntries([])
+      setRevealedId(null)
+      void showToast({
+        style: Toast.Style.Success,
+        title: t('toastAutoLockedTitle')
+      })
+    }, IDLE_AUTO_LOCK_MS)
+    return () => clearTimeout(timer)
+  }, [isUnlocked, searchText, categoryFilter, revealedId, entries])
+
   const filteredEntries = useMemo(() => {
     const q = searchText.trim().toLowerCase()
     return entries.filter((item: VaultEntry) => {
@@ -533,6 +799,16 @@ export function PasswordVault({
                 onAction={handleExportEncryptedBackup}
               />
             ) : null}
+            <Action.Push
+              title={t('actionImportEncryptedBackup')}
+              icon={Icon.Upload}
+              target={
+                <ImportEncryptedBackupForm
+                  hasExistingVault={hasExistingVault}
+                  onImport={handleImportEncryptedBackup}
+                />
+              }
+            />
           </ActionPanel>
         }
       >
@@ -569,6 +845,7 @@ export function PasswordVault({
   return (
     <List
       isLoading={isLoading}
+      isShowingDetail={filteredEntries.length > 0}
       searchText={searchText}
       onSearchTextChange={setSearchText}
       searchBarPlaceholder={t('searchPlaceholder')}
@@ -607,6 +884,21 @@ export function PasswordVault({
             icon={Icon.Download}
             onAction={handleExportEncryptedBackup}
           />
+          <Action.Push
+            title={t('actionImportEncryptedBackup')}
+            icon={Icon.Upload}
+            target={
+              <ImportEncryptedBackupForm
+                hasExistingVault={hasExistingVault}
+                onImport={handleImportEncryptedBackup}
+              />
+            }
+          />
+          <Action.Push
+            title={t('actionChangeMasterPassword')}
+            icon={Icon.Key}
+            target={<ChangeMasterPasswordForm onChangePassword={handleChangeMasterPassword} />}
+          />
           <Action
             title={t('actionQuickGen20')}
             icon={Icon.Wand}
@@ -616,61 +908,155 @@ export function PasswordVault({
         </ActionPanel>
       }
     >
-      {filteredEntries.map((item: VaultEntry) => (
+      {filteredEntries.length === 0 ? (
         <List.Item
-          key={item.id}
-          id={item.id}
-          title={item.title}
-          subtitle={`${item.username || item.endpoint || t('subtitlePrivateItem')}${item.note ? (revealedId === item.id ? ` · ${item.note}` : t('subtitleHasNote')) : ''}`}
-          icon={getCategoryIcon(item.category)}
-          accessories={[
-            { tag: getVaultCategoryLabel(item.category) },
-            { text: revealedId === item.id ? item.secretPlain : '••••••••••••' },
-            { text: item.updatedAtShort }
-          ]}
+          id={entries.length === 0 ? 'empty-vault' : 'empty-search'}
+          title={entries.length === 0 ? t('emptyVaultTitle') : t('emptySearchTitle')}
+          subtitle={entries.length === 0 ? t('emptyVaultSubtitle') : t('emptySearchSubtitle')}
+          icon={Icon.Lock}
           actions={
             <ActionPanel>
-              <Action
-                title={t('actionCopySecret')}
-                icon={Icon.Key}
-                onAction={() => handleCopySecretWithAutoClear(item)}
-              />
-              {item.username && (
-                <Action.CopyToClipboard title={t('actionCopyUsername')} content={item.username} />
-              )}
-              <Action
-                title={revealedId === item.id ? t('actionHidePlain') : t('actionRevealPlain')}
-                icon={Icon.Eye}
-                shortcut={{ modifiers: ['ctrl'], key: 'e' }}
-                onAction={() => setRevealedId((cur: string | null) => (cur === item.id ? null : item.id))}
+              <Action.Push
+                title={t('btnNewEntry')}
+                icon={Icon.Plus}
+                target={
+                  <VaultEntryForm
+                    initialPassword={
+                      prefillPassword || (featureCode === 'vault-generator' ? generateSecurePassword(20, true) : '')
+                    }
+                    onSave={handleSaveEntry}
+                  />
+                }
               />
               <Action.Push
-                title={t('actionEditEntry')}
-                icon={Icon.Pencil}
-                target={<VaultEntryForm initialEntry={item} onSave={input => handleSaveEntry(input, item.id)} />}
-              />
-              <Action
-                title={t('actionQuickGen20')}
-                icon={Icon.Wand}
-                shortcut={{ modifiers: ['ctrl'], key: 'g' }}
-                onAction={handleQuickGeneratePassword}
-              />
-              <Action
-                title={t('actionExportEncryptedBackup')}
-                icon={Icon.Download}
-                onAction={handleExportEncryptedBackup}
-              />
-              <Action
-                title={t('actionDeleteEntry')}
-                icon={Icon.Trash}
-                style={Action.Style.Destructive}
-                shortcut={{ modifiers: ['ctrl'], key: 'backspace' }}
-                onAction={() => handleDeleteEntry(item.id)}
+                title={t('actionImportEncryptedBackup')}
+                icon={Icon.Upload}
+                target={
+                  <ImportEncryptedBackupForm
+                    hasExistingVault={hasExistingVault}
+                    onImport={handleImportEncryptedBackup}
+                  />
+                }
               />
             </ActionPanel>
           }
         />
-      ))}
+      ) : (
+        filteredEntries.map((item: VaultEntry) => {
+          const isRevealed = revealedId === item.id
+          const openableUrl = resolveOpenableUrl(item.endpoint)
+          const detailMarkdown = [
+            `## ${item.title}`,
+            '',
+            isRevealed
+              ? `**${t('detailMetaSecret')}**: \`${item.secretPlain}\``
+              : `**${t('detailMetaSecret')}**: ${t('detailSecretMasked')}`,
+            ...(item.note
+              ? ['', `**${t('detailMetaNote')}**: ${isRevealed ? item.note : t('detailNoteEncryptedHint')}`]
+              : [])
+          ].join('\n')
+
+          return (
+            <List.Item
+              key={item.id}
+              id={item.id}
+              title={item.title}
+              subtitle={`${item.username || item.endpoint || t('subtitlePrivateItem')}${item.note ? (isRevealed ? ` · ${item.note}` : t('subtitleHasNote')) : ''}`}
+              icon={getCategoryIcon(item.category)}
+              accessories={[
+                { tag: getVaultCategoryLabel(item.category) },
+                { text: isRevealed ? item.secretPlain : '••••••••••••' },
+                { text: item.updatedAtShort }
+              ]}
+              detail={
+                <List.Item.Detail
+                  markdown={detailMarkdown}
+                  metadata={
+                    <List.Item.Detail.Metadata>
+                      <List.Item.Detail.Metadata.Label
+                        title={t('detailMetaCategory')}
+                        text={getVaultCategoryLabel(item.category)}
+                      />
+                      {item.username ? (
+                        <List.Item.Detail.Metadata.Label title={t('detailMetaUsername')} text={item.username} />
+                      ) : null}
+                      {item.endpoint ? (
+                        <List.Item.Detail.Metadata.Label title={t('detailMetaEndpoint')} text={item.endpoint} />
+                      ) : null}
+                      <List.Item.Detail.Metadata.Label
+                        title={t('detailMetaSecret')}
+                        text={isRevealed ? item.secretPlain : '••••••••••••'}
+                      />
+                      <List.Item.Detail.Metadata.Label
+                        title={t('detailMetaNote')}
+                        text={item.note ? (isRevealed ? item.note : t('detailNoteEncryptedHint')) : t('detailNoteEmpty')}
+                      />
+                      <List.Item.Detail.Metadata.Label title={t('detailMetaUpdated')} text={item.updatedAtShort} />
+                      <List.Item.Detail.Metadata.Label
+                        title={t('detailMetaSecurity')}
+                        text={t('detailSecurityValue')}
+                      />
+                    </List.Item.Detail.Metadata>
+                  }
+                />
+              }
+              actions={
+                <ActionPanel>
+                  <Action
+                    title={t('actionCopySecret')}
+                    icon={Icon.Key}
+                    onAction={() => handleCopySecretWithAutoClear(item)}
+                  />
+                  {openableUrl ? (
+                    <Action.OpenInBrowser
+                      title={t('actionOpenEndpoint')}
+                      url={openableUrl}
+                      shortcut={{ modifiers: ['ctrl'], key: 'o' }}
+                    />
+                  ) : null}
+                  {item.username && (
+                    <Action.CopyToClipboard title={t('actionCopyUsername')} content={item.username} />
+                  )}
+                  <Action
+                    title={isRevealed ? t('actionHidePlain') : t('actionRevealPlain')}
+                    icon={Icon.Eye}
+                    shortcut={{ modifiers: ['ctrl'], key: 'e' }}
+                    onAction={() => setRevealedId((cur: string | null) => (cur === item.id ? null : item.id))}
+                  />
+                  <Action.Push
+                    title={t('actionEditEntry')}
+                    icon={Icon.Pencil}
+                    target={<VaultEntryForm initialEntry={item} onSave={input => handleSaveEntry(input, item.id)} />}
+                  />
+                  <Action
+                    title={t('actionQuickGen20')}
+                    icon={Icon.Wand}
+                    shortcut={{ modifiers: ['ctrl'], key: 'g' }}
+                    onAction={handleQuickGeneratePassword}
+                  />
+                  <Action
+                    title={t('actionExportEncryptedBackup')}
+                    icon={Icon.Download}
+                    onAction={handleExportEncryptedBackup}
+                  />
+                  <Action.Push
+                    title={t('actionChangeMasterPassword')}
+                    icon={Icon.Key}
+                    target={<ChangeMasterPasswordForm onChangePassword={handleChangeMasterPassword} />}
+                  />
+                  <Action
+                    title={t('actionDeleteEntry')}
+                    icon={Icon.Trash}
+                    style={Action.Style.Destructive}
+                    shortcut={{ modifiers: ['ctrl'], key: 'backspace' }}
+                    onAction={() => handleDeleteEntry(item.id)}
+                  />
+                </ActionPanel>
+              }
+            />
+          )
+        })
+      )}
     </List>
   )
 }

@@ -1,4 +1,5 @@
-import type { CodeTargetLang, HttpResponseSnapshot, ParsedCurlRequest } from './types'
+import type { CodeTargetLang, HttpResponseSnapshot, ParsedCurlRequest, RequestFormDraft } from './types.js'
+import { HTTP_METHODS } from './types.js'
 import { t } from './i18n.js'
 import { resolveErrorMessage } from './error-i18n.js'
 
@@ -48,12 +49,29 @@ async function requestViaHost(parsed: ParsedCurlRequest, timeoutMs: number): Pro
     throw new Error(t('error.hostResponseIncomplete'))
   }
   const body = data.body
+  const responseHeaders = new Headers()
+  const rawHeaders = isRecord(data.responseHeaders)
+    ? data.responseHeaders
+    : isRecord(data.headers)
+      ? data.headers
+      : null
+  if (rawHeaders) {
+    for (const [key, value] of Object.entries(rawHeaders)) {
+      if (!key.trim()) continue
+      if (typeof value === 'string') {
+        responseHeaders.set(key, value)
+      } else if (Array.isArray(value)) {
+        const joined = value.filter((item): item is string => typeof item === 'string').join(', ')
+        if (joined) responseHeaders.set(key, joined)
+      }
+    }
+  }
   return {
     ok: data.statusCode >= 200 && data.statusCode < 300,
     status: data.statusCode,
     statusText: data.statusText,
-    // 当前宿主只返回状态与正文；不能用 Response 构造器自动补出的头冒充服务器响应头。
-    headers: new Headers(),
+    // 仅在宿主真实返回响应头时填充；宿主未提供时不伪造任何响应头。
+    headers: responseHeaders,
     text: async () => body
   }
 }
@@ -586,7 +604,117 @@ export function parseCurlCommand(rawInput: string): ParsedCurlRequest {
   }
 }
 
+function shellSingleQuote(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`
+}
+
+/** 将结构化请求序列化为规范的单行/多行 bash cURL 命令，支持无损反解析。 */
+export function buildCurlCommand(parsed: ParsedCurlRequest, options?: { multiline?: boolean }): string {
+  const parts: string[] = ['curl']
+  const method = parsed.method.toUpperCase()
+  const hasBody = parsed.body !== undefined
+  if (method === 'HEAD') {
+    parts.push('-I')
+  } else if (!(method === 'GET' && !hasBody) && !(method === 'POST' && hasBody)) {
+    parts.push('-X', method)
+  }
+  parts.push(shellSingleQuote(parsed.url))
+  for (const [key, val] of Object.entries(parsed.headers)) {
+    parts.push('-H', shellSingleQuote(`${key}: ${val}`))
+  }
+  if (hasBody) {
+    parts.push('--data-raw', shellSingleQuote(parsed.body ?? ''))
+  }
+  if (!options?.multiline) {
+    return parts.join(' ')
+  }
+  const lines: string[] = []
+  let idx = 0
+  if (parts[1] === '-I') {
+    lines.push(`curl -I ${parts[2]}`)
+    idx = 3
+  } else if (parts[1] === '-X') {
+    lines.push(`curl -X ${parts[2]} ${parts[3]}`)
+    idx = 4
+  } else {
+    lines.push(`curl ${parts[1]}`)
+    idx = 2
+  }
+  while (idx < parts.length) {
+    lines.push(`  ${parts[idx]} ${parts[idx + 1] ?? ''}`.trimEnd())
+    idx += 2
+  }
+  return lines.join(' \\\n')
+}
+
+export function formatHeadersText(headers: Record<string, string>): string {
+  return Object.entries(headers)
+    .map(([key, value]) => `${key}: ${value}`)
+    .join('\n')
+}
+
+export function parseHeadersText(text: string): Record<string, string> {
+  const headers: Record<string, string> = {}
+  const lines = String(text || '').split(/\r?\n/)
+  for (const rawLine of lines) {
+    const line = rawLine.trim()
+    if (!line) continue
+    const colonIdx = line.indexOf(':')
+    if (colonIdx <= 0) {
+      throw new Error(t('error.invalidHeader', { header: line }))
+    }
+    const key = line.slice(0, colonIdx).trim()
+    const val = line.slice(colonIdx + 1).trim()
+    if (!HEADER_NAME_PATTERN.test(key)) {
+      throw new Error(t('error.invalidHeaderName', { name: key }))
+    }
+    if (/[\r\n\0]/.test(val)) {
+      throw new Error(t('error.invalidHeaderValue', { name: key }))
+    }
+    deleteHeader(headers, key)
+    headers[key] = val
+  }
+  return headers
+}
+
+export function buildParsedRequestFromForm(draft: RequestFormDraft): {
+  parsed: ParsedCurlRequest
+  timeoutMs: number
+} {
+  const methodUpper = String(draft.method || 'GET').trim().toUpperCase()
+  const method = (HTTP_METHODS as readonly string[]).includes(methodUpper) ? methodUpper : 'GET'
+  const rawUrl = String(draft.url || '').trim()
+  if (!rawUrl) {
+    throw new Error(t('form.errorUrlRequired'))
+  }
+  const url = normalizeTargetUrl(rawUrl)
+  const headers = parseHeadersText(draft.headersText)
+  const bodyRaw = String(draft.body ?? '')
+  const body = bodyRaw.length > 0 && method !== 'GET' && method !== 'HEAD' ? bodyRaw : undefined
+
+  const timeoutRaw = String(draft.timeoutMs ?? '').trim()
+  const timeoutMs = timeoutRaw === '' ? 10000 : Number(timeoutRaw)
+  if (!Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 300000) {
+    throw new Error(t('error.invalidTimeout'))
+  }
+
+  const base: ParsedCurlRequest = {
+    method,
+    url,
+    headers,
+    ...(body !== undefined ? { body } : {}),
+    rawCommand: '',
+    ignoredOptions: [],
+  }
+  base.rawCommand = buildCurlCommand(base)
+  return { parsed: base, timeoutMs }
+}
+
 export function generateCodeFromCurl(parsed: ParsedCurlRequest, lang: CodeTargetLang): string {
+  if (lang === 'curl') {
+    return buildCurlCommand(parsed, { multiline: true })
+  }
+
   const hasHeaders = Object.keys(parsed.headers).length > 0
 
   if (lang === 'fetch') {

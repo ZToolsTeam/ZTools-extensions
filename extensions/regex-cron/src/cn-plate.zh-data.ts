@@ -4,3 +4,7 @@ export const CN_LICENSE_PLATE_PATTERN =
 
 export const CN_LICENSE_PLATE_VALID_EXAMPLES: string[] = ['京AD12345', '粤B8899A', '沪AF01234', '浙A12345D']
 export const CN_LICENSE_PLATE_INVALID_EXAMPLES: string[] = ['京IO12345', '美A12345', '粤B123']
+
+/** 纯中文字符正则的合法/非法示例数据 */
+export const CN_CHINESE_CHARS_VALID_EXAMPLES: string[] = ['工具箱', '中华人民共和国']
+export const CN_CHINESE_CHARS_INVALID_EXAMPLES: string[] = ['中文123', 'Hello', '中文 空格']

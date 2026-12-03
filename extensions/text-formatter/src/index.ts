@@ -9,6 +9,8 @@ import {
   Clipboard,
   useLocale,
   useState,
+  useEffect,
+  useRef,
   useMemo,
   useNavigation
 } from "@ztools/declarative-ui";
@@ -318,20 +320,42 @@ export function EditTextForm({ initialText, onApply }: { initialText: string; on
 export default function TextFormatterCommand() {
   const locale = useLocale();
   const [inputText, setInputText] = useState<string>("");
+  const [inputSource, setInputSource] = useState<"empty" | "clipboard" | "manual">("empty");
   const [category, setCategory] = useState<string>("all");
   const [searchText, setSearchText] = useState<string>("");
+  const userEditedRef = useRef<boolean>(false);
   const { push } = useNavigation();
 
-  const effectiveText = inputText || t("sampleText");
-  const stats = useMemo(() => getTextStats(effectiveText), [effectiveText]);
+  // 启动时静默尝试读取剪贴板；空剪贴板或读取失败时保持诚实空态引导，不塞示例文本
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      try {
+        const clipboardText = await Clipboard.readText();
+        if (!cancelled && !userEditedRef.current && typeof clipboardText === "string" && clipboardText.length > 0) {
+          setInputText(clipboardText);
+          setInputSource("clipboard");
+        }
+      } catch {
+        // 启动静默读取失败不打扰用户，保持空态引导
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  const hasInput = inputText.length > 0;
+  const stats = useMemo(() => getTextStats(inputText), [inputText]);
   const formatItems = useMemo(() => getFormatItems(), [locale]);
   const categoryLabels = useMemo(() => getCategoryLabels(), [locale]);
   // 结果只随文本变化重新计算，筛选、切换分类不重复跑 24 种转换
   const results = useMemo(() => {
     const map = new Map<string, string>();
-    for (const item of formatItems) map.set(item.id, item.transform(effectiveText));
+    if (!hasInput) return map;
+    for (const item of formatItems) map.set(item.id, item.transform(inputText));
     return map;
-  }, [effectiveText, formatItems]);
+  }, [hasInput, inputText, formatItems]);
 
   const handleCopy = async (result: string, label: string) => {
     if (!result) {
@@ -363,7 +387,9 @@ export default function TextFormatterCommand() {
     try {
       const clipboardText = await Clipboard.readText();
       if (clipboardText) {
+        userEditedRef.current = true;
         setInputText(clipboardText);
+        setInputSource("clipboard");
         await showToast(Toast.Style.Success, t("toastClipboardRead"));
       } else {
         await showToast(Toast.Style.Failure, t("toastClipboardEmpty"));
@@ -373,13 +399,21 @@ export default function TextFormatterCommand() {
     }
   };
 
+  const handleClear = () => {
+    userEditedRef.current = true;
+    setInputText("");
+    setInputSource("empty");
+  };
+
   const openEditor = () =>
     push(() =>
       EditTextForm({
         initialText: inputText,
         onApply: (text: string) => {
+          userEditedRef.current = true;
           setInputText(text);
-          showToast(Toast.Style.Success, text ? t("toastTextUpdated") : t("toastResetToSample"));
+          setInputSource(text ? "manual" : "empty");
+          showToast(Toast.Style.Success, text ? t("toastTextUpdated") : t("toastCleared"));
         }
       })
     );
@@ -393,25 +427,34 @@ export default function TextFormatterCommand() {
 
   const editAction = Action({ title: t("actionEditText"), icon: Icon.Pencil, onAction: openEditor });
   const pasteAction = Action({ title: t("actionPasteText"), icon: Icon.CopyClipboard, onAction: handlePaste });
+  const sourceSummary = hasInput
+    ? t("sourceStatsSub", {
+        tag: inputSource === "clipboard" ? t("sourceClipboardTag") : t("sourceCurrentTag"),
+        chars: stats.characters,
+        lines: stats.lines
+      })
+    : t("sourceEmptySub");
 
   const sourceItem = List.Item({
     id: "source-text",
-    title: inputText ? firstLine(inputText) || t("sourceBlankLabel") : t("sourceEmptyTitle"),
-    subtitle: t("sourceStatsSub", {
-      tag: inputText ? t("sourceCurrentTag") : t("sourceSampleTag"),
-      chars: stats.characters,
-      lines: stats.lines
-    }),
+    title: hasInput ? firstLine(inputText) || t("sourceBlankLabel") : t("sourceEmptyTitle"),
+    subtitle: sourceSummary,
     icon: Icon.Pencil,
-    detail: List.Item.Detail({ markdown: textPreviewMarkdown(effectiveText, "") }),
+    detail: List.Item.Detail({
+      markdown: hasInput ? textPreviewMarkdown(inputText, "") : t("sourceEmptyDetail")
+    }),
     actions: ActionPanel({ title: t("editFormPanelTitle") }, [
       editAction,
       pasteAction,
-      Action({
-        title: t("actionResetSample"),
-        icon: Icon.Repeat,
-        onAction: () => setInputText("")
-      })
+      ...(hasInput
+        ? [
+            Action({
+              title: t("actionClearText"),
+              icon: Icon.Trash,
+              onAction: handleClear
+            })
+          ]
+        : [])
     ])
   });
 
@@ -423,11 +466,7 @@ export default function TextFormatterCommand() {
       onSearchTextChange: (text: string) => setSearchText(text),
       isShowingDetail: true,
       filterBar: {
-        summaryText: t("sourceStatsSub", {
-          tag: inputText ? t("sourceCurrentTag") : t("sourceSampleTag"),
-          chars: stats.characters,
-          lines: stats.lines
-        }),
+        summaryText: sourceSummary,
         actions: [
           { id: "edit-text", title: t("actionEditText"), style: "primary", onAction: openEditor },
           { id: "paste-text", title: t("actionPasteText"), onAction: handlePaste }
@@ -451,11 +490,15 @@ export default function TextFormatterCommand() {
       actions: ActionPanel({ title: t("globalActionsTitle") }, [
         editAction,
         pasteAction,
-        Action({
-          title: t("actionResetSample"),
-          icon: Icon.Repeat,
-          onAction: () => setInputText("")
-        })
+        ...(hasInput
+          ? [
+              Action({
+                title: t("actionClearText"),
+                icon: Icon.Trash,
+                onAction: handleClear
+              })
+            ]
+          : [])
       ])
     },
     [
@@ -469,9 +512,19 @@ export default function TextFormatterCommand() {
             id: item.id,
             title: item.label,
             icon: item.icon,
-            accessories: [{ text: result ? t("charsCount", { count: result.length }) : t("noOutputTag") }],
+            accessories: [
+              {
+                text: hasInput
+                  ? result
+                    ? t("charsCount", { count: result.length })
+                    : t("noOutputTag")
+                  : t("waitingInputTag")
+              }
+            ],
             detail: List.Item.Detail({
-              markdown: textPreviewMarkdown(result, t("noOutputDetail"))
+              markdown: hasInput
+                ? textPreviewMarkdown(result, t("noOutputDetail"))
+                : t("emptyInputDetail")
             }),
             actions: ActionPanel({ title: item.label }, [
               Action({
@@ -493,7 +546,9 @@ export default function TextFormatterCommand() {
                     await showToast(Toast.Style.Failure, t("toastEmptyResult"));
                     return;
                   }
+                  userEditedRef.current = true;
                   setInputText(result);
+                  setInputSource("manual");
                   await showToast(Toast.Style.Success, t("toastAppliedAsInput"));
                 }
               })

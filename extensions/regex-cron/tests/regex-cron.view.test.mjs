@@ -153,7 +153,27 @@ test('Cron 常用模板均为五位 Linux 写法、可解析且不与默认输�
   assert.doesNotMatch(tree.props.searchBarPlaceholder, /\?/)
   const tpl = view.item('cron-workday-930')
   assert.ok(tpl)
+  assert.match(tpl.props.detail.props.markdown, /未来 5 次执行时间推算/)
   await view.run(tpl, '推算此 Cron 模板')
   assert.equal(view.tree().props.searchText, '30 9 * * 1-5')
   assert.match(view.item('cron-live-result').props.subtitle, /30 9 \* \* 1-5/)
+})
+
+test('正则测试器支持替换模板预览与复制替换结果（含 $1 捕获组与 $$ 转义）', async () => {
+  const view = await mount(() => RegexCronCommand({ initialMode: 'tester', initialSearchText: '/order_id=(\\d+)/g', initialTestSample: 'ok order_id=10086\nretry order_id=10087' }))
+  let form
+  try {
+    await settled(view)
+    await view.run(view.item('tester-summary'), '编辑待测文本…')
+    form = await mountPushed(host)
+    await form.fill('replaceTemplate', 'id:#$1 ($$)')
+    await form.run(null, '开始匹配')
+    form.unmount(); form = null
+    await settled(view)
+    const md = view.item('tester-summary').props.detail.props.markdown
+    assert.match(md, /替换结果预览/)
+    assert.match(md, /ok id:#10086 \(\$\)/)
+    await view.run(view.item('tester-summary'), '复制替换结果')
+    assert.equal(host.clipboard.text, 'ok id:#10086 ($)\nretry id:#10087 ($)')
+  } finally { form?.unmount(); view.unmount() }
 })

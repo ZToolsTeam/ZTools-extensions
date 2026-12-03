@@ -1,7 +1,7 @@
 {
   "id": "browser-bookmarks",
   "name": "网页书签",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "minAppVersion": "1.1.8.0",
   "description": "只读聚合本机浏览器的多个配置，支持中文、拼音、网址与文件夹检索，打开或复制书签；无法读取的来源会明确提示",
   "author": "ZTools Team",

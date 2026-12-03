@@ -11,6 +11,8 @@ import React, {
   useState
 } from '@ztools/declarative-ui'
 import {
+  formatBatchUsersCsv,
+  formatBatchUsersSql,
   generateMockBatchUsers,
   generateMockSingleItems
 } from './mock-service.js'
@@ -66,6 +68,16 @@ export function MockDataCommand(props: MockDataCommandProps = {}) {
     [batchUsers]
   )
 
+  const batchCsvString = useMemo(
+    () => formatBatchUsersCsv(batchUsers),
+    [batchUsers]
+  )
+
+  const batchSqlString = useMemo(
+    () => formatBatchUsersSql(batchUsers),
+    [batchUsers]
+  )
+
   const handleRegenerate = async () => {
     setSeed((prev) => prev + 101)
     await showToast({
@@ -93,6 +105,29 @@ export function MockDataCommand(props: MockDataCommandProps = {}) {
           <List.Dropdown.Item title={t('modeBatch')} value="batch" icon={Icon.Code} />
         </List.Dropdown>
       }
+      filterBar={{
+        summaryText:
+          tab === 'single'
+            ? t('singleSummaryText', { count: singleItems.length })
+            : t('batchSummaryText', { count: batchUsers.length }),
+        actions: [
+          {
+            id: 'regenerate',
+            title: t('btnRegenerate'),
+            icon: Icon.ArrowClockwise,
+            onAction: () => { void handleRegenerate() }
+          },
+          {
+            id: 'switch-mode',
+            title: tab === 'single' ? t('btnSwitchToBatch') : t('btnSwitchToSingle'),
+            icon: tab === 'single' ? Icon.Code : Icon.Document,
+            onAction: () => {
+              setTab(tab === 'single' ? 'batch' : 'single')
+              setSearchText('')
+            }
+          }
+        ]
+      }}
       isShowingDetail={true}
     >
       {tab === 'single' && (
@@ -133,6 +168,7 @@ ${item.hasCheckDigit ? t('detailDisclaimerWithCheck') : t('detailDisclaimerForma
               actions={
                 <ActionPanel>
                   <Action.CopyToClipboard title={t('copyValueAction')} content={item.value} />
+                  <Action.Paste title={t('pasteValueAction')} content={item.value} />
                   <Action
                     title={t('regenerateSingleAction')}
                     icon={Icon.ArrowClockwise}
@@ -183,6 +219,84 @@ ${batchJsonString}
             actions={
               <ActionPanel>
                 <Action.CopyToClipboard title={t('copyBatchJsonAction')} content={batchJsonString} />
+                <Action
+                  title={t('regenerateBatchAction')}
+                  icon={Icon.ArrowClockwise}
+                  shortcut={{ modifiers: ['cmd'], key: 'r' }}
+                  onAction={handleRegenerate}
+                />
+              </ActionPanel>
+            }
+          />
+          <List.Item
+            id="batch-users-csv"
+            icon={Icon.Document}
+            title={t('batchCsvTitle', { count: batchUsers.length })}
+            subtitle={batchInputInvalid ? t('batchInvalidSubtitle') : t('batchCsvSubtitle')}
+            accessories={[batchInputInvalid ? { tag: { value: t('batchInvalidTag'), color: Color.Red } } : { tag: 'CSV' }]}
+            detail={
+              <List.Item.Detail
+                markdown={`${t('batchCsvPreviewTitle', { count: batchUsers.length })}
+\`\`\`csv
+${batchCsvString}
+\`\`\`
+`}
+                metadata={
+                  <List.Item.Detail.Metadata>
+                    <List.Item.Detail.Metadata.Label
+                      title={t('metaBatchCount')}
+                      text={t('metaBatchCountValue', { count: batchUsers.length })}
+                    />
+                    <List.Item.Detail.Metadata.Label
+                      title={t('metaJsonSize')}
+                      text={`${(batchCsvString.length / 1024).toFixed(1)} KB`}
+                    />
+                  </List.Item.Detail.Metadata>
+                }
+              />
+            }
+            actions={
+              <ActionPanel>
+                <Action.CopyToClipboard title={t('copyBatchCsvAction')} content={batchCsvString} />
+                <Action
+                  title={t('regenerateBatchAction')}
+                  icon={Icon.ArrowClockwise}
+                  shortcut={{ modifiers: ['cmd'], key: 'r' }}
+                  onAction={handleRegenerate}
+                />
+              </ActionPanel>
+            }
+          />
+          <List.Item
+            id="batch-users-sql"
+            icon={Icon.Terminal}
+            title={t('batchSqlTitle', { count: batchUsers.length })}
+            subtitle={batchInputInvalid ? t('batchInvalidSubtitle') : t('batchSqlSubtitle')}
+            accessories={[batchInputInvalid ? { tag: { value: t('batchInvalidTag'), color: Color.Red } } : { tag: 'SQL' }]}
+            detail={
+              <List.Item.Detail
+                markdown={`${t('batchSqlPreviewTitle', { count: batchUsers.length })}
+\`\`\`sql
+${batchSqlString}
+\`\`\`
+`}
+                metadata={
+                  <List.Item.Detail.Metadata>
+                    <List.Item.Detail.Metadata.Label
+                      title={t('metaBatchCount')}
+                      text={t('metaBatchCountValue', { count: batchUsers.length })}
+                    />
+                    <List.Item.Detail.Metadata.Label
+                      title={t('metaJsonSize')}
+                      text={`${(batchSqlString.length / 1024).toFixed(1)} KB`}
+                    />
+                  </List.Item.Detail.Metadata>
+                }
+              />
+            }
+            actions={
+              <ActionPanel>
+                <Action.CopyToClipboard title={t('copyBatchSqlAction')} content={batchSqlString} />
                 <Action
                   title={t('regenerateBatchAction')}
                   icon={Icon.ArrowClockwise}

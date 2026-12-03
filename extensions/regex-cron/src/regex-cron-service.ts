@@ -1,7 +1,9 @@
-import type { CronParseResult, RegexPresetItem } from './types.js'
+import type { CronParseResult, RegexMatchResult, RegexPresetItem } from './types.js'
 import { t } from './i18n.js'
 import { resolveErrorMessage } from './error-i18n.js'
 import {
+  CN_CHINESE_CHARS_INVALID_EXAMPLES,
+  CN_CHINESE_CHARS_VALID_EXAMPLES,
   CN_LICENSE_PLATE_PATTERN,
   CN_LICENSE_PLATE_VALID_EXAMPLES,
   CN_LICENSE_PLATE_INVALID_EXAMPLES
@@ -117,6 +119,80 @@ const REGEX_PRESET_DEFS = [
     scopeKey: 'scopeAllPlatforms',
     validExamples: ['dev+ztools@example.com', 'admin@mail.ztools.cn'],
     invalidExamples: ['plainaddress', '@missing-user.com', 'user@.invalid.com']
+  },
+  {
+    id: 'http-url',
+    titleKey: 'presetUrlTitle',
+    category: 'network',
+    categoryLabelKey: 'catNetwork',
+    tagsKey: 'presetUrlTags',
+    pattern: '^https?:\\/\\/(?:[a-zA-Z0-9-]+\\.)+[a-zA-Z]{2,}(?::\\d{1,5})?(?:\\/[^\\s]*)?$',
+    recommendedFlags: 'i',
+    descKey: 'presetUrlDesc',
+    scopeKey: 'scopeAllPlatforms',
+    validExamples: ['https://example.com/docs?q=1#top', 'http://api.service.local:8080/v1/health'],
+    invalidExamples: ['ftp://example.com', 'https://localhost', 'example.com/path']
+  },
+  {
+    id: 'iso-date',
+    titleKey: 'presetIsoDateTitle',
+    category: 'format',
+    categoryLabelKey: 'catFormat',
+    tagsKey: 'presetIsoDateTags',
+    pattern: '^\\d{4}-(?:(?:0[13578]|1[02])-(?:0[1-9]|[12]\\d|3[01])|(?:0[469]|11)-(?:0[1-9]|[12]\\d|30)|02-(?:0[1-9]|1\\d|2[0-9]))$',
+    descKey: 'presetIsoDateDesc',
+    scopeKey: 'scopeAllPlatforms',
+    validExamples: ['2026-12-02', '2028-02-29', '2026-04-30'],
+    invalidExamples: ['2026-02-30', '2026-04-31', '2026-13-01']
+  },
+  {
+    id: 'zh-chinese-chars',
+    titleKey: 'presetChineseTitle',
+    category: 'format',
+    categoryLabelKey: 'catFormat',
+    tagsKey: 'presetChineseTags',
+    pattern: '^[\\u4e00-\\u9fff]+$',
+    descKey: 'presetChineseDesc',
+    scopeKey: 'scopeAllPlatforms',
+    validExamples: CN_CHINESE_CHARS_VALID_EXAMPLES,
+    invalidExamples: CN_CHINESE_CHARS_INVALID_EXAMPLES
+  },
+  {
+    id: 'uuid-v4',
+    titleKey: 'presetUuidTitle',
+    category: 'format',
+    categoryLabelKey: 'catFormat',
+    tagsKey: 'presetUuidTags',
+    pattern: '^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$',
+    recommendedFlags: 'i',
+    descKey: 'presetUuidDesc',
+    scopeKey: 'scopeAllPlatforms',
+    validExamples: ['550e8400-e29b-41d4-a716-446655440000', 'F47AC10B-58CC-4372-A567-0E02B2C3D479'],
+    invalidExamples: ['550e8400-e29b-11d4-a716-446655440000', '550e8400-e29b-41d4-c716-446655440000', 'not-a-uuid']
+  },
+  {
+    id: 'semver-version',
+    titleKey: 'presetSemverTitle',
+    category: 'format',
+    categoryLabelKey: 'catFormat',
+    tagsKey: 'presetSemverTags',
+    pattern: '^(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)\\.(?:0|[1-9]\\d*)(?:-[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?(?:\\+[0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*)?$',
+    descKey: 'presetSemverDesc',
+    scopeKey: 'scopeAllPlatforms',
+    validExamples: ['1.2.3', '2.0.0-alpha.1+build.42'],
+    invalidExamples: ['01.2.3', 'v1.2.3', '1.2']
+  },
+  {
+    id: 'hex-color',
+    titleKey: 'presetHexColorTitle',
+    category: 'format',
+    categoryLabelKey: 'catFormat',
+    tagsKey: 'presetHexColorTags',
+    pattern: '^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$',
+    descKey: 'presetHexColorDesc',
+    scopeKey: 'scopeAllPlatforms',
+    validExamples: ['#fff', '#0A84FF', '#112233CC'],
+    invalidExamples: ['#1234', '#GGGGGG', '0A84FF']
   }
 ] as const
 
@@ -134,6 +210,27 @@ export function getRegexPresets(): RegexPresetItem[] {
     validExamples: [...def.validExamples],
     invalidExamples: [...def.invalidExamples]
   }))
+}
+
+/** 基于 Worker 已返回的匹配区间离线执行替换（零 ReDoS 风险），支持 $$、$&、$1~$9 */
+export function applyRegexReplacement(sample: string, result: RegexMatchResult, template: string): string {
+  if (!result.isValidRegex || result.matches.length === 0) return sample
+  let output = ''
+  let cursor = 0
+  for (const match of result.matches) {
+    if (match.start < cursor) continue
+    output += sample.slice(cursor, match.start)
+    output += template.replace(/\$(?:\$|&|[1-9])/g, (token) => {
+      if (token === '$$') return '$'
+      if (token === '$&') return match.text
+      const idx = Number(token.slice(1))
+      const group = match.groups.find((g) => g.groupIndex === idx)
+      return group && group.start >= 0 ? group.value : ''
+    })
+    cursor = match.end
+  }
+  output += sample.slice(cursor)
+  return output
 }
 
 const WEEKDAY_MAP: Record<string, number> = {

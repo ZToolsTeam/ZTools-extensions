@@ -36,15 +36,39 @@ export async function pickImage(signal: AbortSignal): Promise<ImageMetadata | nu
   if (data.canceled !== false || typeof data.filePath !== 'string' || !data.filePath) throw new Error(t('errInvalidFilePick'))
   return readImagePath(data.filePath, signal)
 }
+export async function pickImages(signal: AbortSignal): Promise<ImageMetadata[] | null> {
+  const data = await request('window_show_open_dialog', { title: t('dialogOpenTitle'), properties: ['openFile', 'multiSelections'], filters: t('dialogOpenFilter') }, signal)
+  if (data.canceled === true) return null
+  if (data.canceled !== false) throw new Error(t('errInvalidFilePick'))
+  const rawPaths: string[] = Array.isArray(data.filePaths)
+    ? data.filePaths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0).map(p => p.trim())
+    : typeof data.filePath === 'string' && data.filePath.trim()
+      ? [data.filePath.trim()]
+      : []
+  if (!rawPaths.length) throw new Error(t('errInvalidFilePick'))
+  const results: ImageMetadata[] = []
+  for (const filePath of rawPaths) {
+    results.push(await readImagePath(filePath, signal))
+  }
+  return results
+}
 export async function readDroppedImage(envelopeOrPayload: unknown, signal: AbortSignal): Promise<ImageMetadata> {
+  const results = await readDroppedImages(envelopeOrPayload, signal)
+  return results[0]!
+}
+export async function readDroppedImages(envelopeOrPayload: unknown, signal: AbortSignal): Promise<ImageMetadata[]> {
   const record = envelopeOrPayload && typeof envelopeOrPayload === 'object' ? (envelopeOrPayload as Record<string, unknown>) : {}
   const payload = record.payload && typeof record.payload === 'object' ? (record.payload as Record<string, unknown>) : record
   const files = Array.isArray(payload.files)
     ? payload.files.filter((f): f is string => typeof f === 'string' && f.trim().length > 0).map(f => f.trim())
     : []
-  const matched = files.find(f => /\.(?:jpe?g|png|webp|bmp)$/i.test(f))
-  if (!matched) throw new Error(t('errDropFormat'))
-  return readImagePath(matched, signal)
+  const matched = files.filter(f => /\.(?:jpe?g|png|webp|bmp)$/i.test(f))
+  if (!matched.length) throw new Error(t('errDropFormat'))
+  const results: ImageMetadata[] = []
+  for (const filePath of matched) {
+    results.push(await readImagePath(filePath, signal))
+  }
+  return results
 }
 export async function readClipboardImage(signal: AbortSignal): Promise<ImageMetadata> {
   const data = await request('clipboard_read_image', {}, signal)
@@ -81,4 +105,58 @@ export async function outputImage(image: ImageMetadata, options: WatermarkOption
   const data = await request(copy ? 'clipboard_copy_image' : 'filesystem_write_file', copy ? { image: encoded } : { path: outputPath, content: encoded, encoding: 'base64', overwrite: true }, signal)
   if (data.success !== true || (!copy && data.size !== bytes.length)) throw new Error(t('errOutputUnconfirmed'))
   return copy ? t('statusCopiedWatermark') : t('statusSavedCopy', { path: outputPath })
+}
+function joinDirPath(dir: string, fileName: string): string {
+  const sep = dir.includes('\\') && !dir.includes('/') ? '\\' : '/'
+  const trimmed = dir.replace(/[\\/]+$/, '')
+  return `${trimmed}${sep}${fileName}`
+}
+export async function batchOutputImages(
+  images: readonly ImageMetadata[],
+  options: WatermarkOptions,
+  signal: AbortSignal
+): Promise<string | null> {
+  if (!images.length) throw new Error(t('errQueueEmpty'))
+  const dirData = await request('window_show_open_dialog', { title: t('dialogBatchDirTitle'), properties: ['openDirectory'] }, signal)
+  if (dirData.canceled === true) return null
+  const dirPath = typeof dirData.filePath === 'string' && dirData.filePath.trim()
+    ? dirData.filePath.trim()
+    : Array.isArray(dirData.filePaths) && typeof dirData.filePaths[0] === 'string' && dirData.filePaths[0].trim()
+      ? dirData.filePaths[0].trim()
+      : ''
+  if (dirData.canceled !== false || !dirPath) throw new Error(t('errInvalidDirPick'))
+
+  const usedPaths = new Set<string>()
+  const originalPaths = images.map(img => img.path).filter((p): p is string => Boolean(p))
+  const suffix = t('saveDefaultSuffix')
+
+  for (let i = 0; i < images.length; i++) {
+    const img = images[i]!
+    const stem = img.fileName.replace(/\.[^.]+$/, '') || `${t('defaultImageName')}_${i + 1}`
+    let candidate = joinDirPath(dirPath, `${stem}${suffix}`)
+    let seq = 2
+    while (
+      usedPaths.has(candidate.normalize('NFC').replace(/\\/g, '/').toLowerCase()) ||
+      originalPaths.some(orig => samePathText(candidate, orig))
+    ) {
+      candidate = joinDirPath(dirPath, `${stem}_${seq}${suffix}`)
+      seq++
+    }
+    usedPaths.add(candidate.normalize('NFC').replace(/\\/g, '/').toLowerCase())
+
+    const rendered = await renderWatermarkOnImage(img, options)
+    signal.throwIfAborted()
+    const bytes = new Uint8Array(await rendered.blob.arrayBuffer())
+    const encoded = encodeBase64(bytes)
+    signal.throwIfAborted()
+    const writeRes = await request(
+      'filesystem_write_file',
+      { path: candidate, content: encoded, encoding: 'base64', overwrite: true },
+      signal
+    )
+    if (writeRes.success !== true || writeRes.size !== bytes.length) {
+      throw new Error(t('errOutputUnconfirmed'))
+    }
+  }
+  return t('statusBatchSaved', { count: images.length, dir: dirPath })
 }

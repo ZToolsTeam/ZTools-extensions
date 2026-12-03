@@ -118,6 +118,40 @@ export function generateTOTP(
 }
 
 /**
+ * 生成下一周期的 TOTP 动态口令，用于在当前口令即将过期时提前预告/复制
+ */
+export function generateNextTOTP(
+  secret: string,
+  options: {
+    nowMs?: number;
+    period?: number;
+    digits?: number;
+    algorithm?: OTPAlgorithm;
+  } = {}
+): string {
+  const period = options.period && options.period > 0 ? options.period : 30;
+  const nowMs = options.nowMs !== undefined ? options.nowMs : Date.now();
+  return generateTOTP(secret, { ...options, period, nowMs: nowMs + period * 1000 });
+}
+
+/**
+ * 脱敏掩码显示口令，防止录屏或旁人窥屏泄露当前验证码
+ */
+export function maskToken(digits = 6): string {
+  const len = Number.isInteger(digits) && digits >= 4 && digits <= 10 ? digits : 6;
+  if (len === 6) return "••• •••";
+  if (len === 8) return "•••• ••••";
+  return "•".repeat(len);
+}
+
+/**
+ * 判断剩余秒数是否已进入临期红标警示窗口（默认 <= 5 秒）
+ */
+export function isExpiringSoon(remainingSeconds: number, threshold = 5): boolean {
+  return Number.isFinite(remainingSeconds) && remainingSeconds <= threshold;
+}
+
+/**
  * 格式化口令显示（加空格便于肉眼识别）
  */
 export function formatToken(code: string): string {

@@ -1,7 +1,23 @@
+import { Clipboard } from '@ztools/declarative-ui'
 import { t } from './i18n.js'
 import { resolveErrorMessage } from './error-i18n.js'
-export interface MacProject { id: string; path: string; name: string; editor: string; editorName: string; family: 'vsc' | 'jetbrains'; kind: 'folder' | 'workspace'; lastOpenedMs: number | null; gitBranch: string | null; pathState: 'available' | 'missing' | 'unreadable'; pathError: string | null }
+export interface MacProject { id: string; path: string; name: string; editor: string; editorName: string; family: 'vsc' | 'jetbrains'; kind: 'folder' | 'workspace'; lastOpenedMs: number | null; gitBranch: string | null; pathState: 'available' | 'missing' | 'unreadable'; pathError: string | null; isCustom?: boolean }
 export interface MacProjectsReport { projects: MacProject[]; warnings: string[]; sourcesRead: number; skippedRemote: number }
+
+export type OtherEditorId = 'vscode' | 'cursor' | 'trae' | 'windsurf'
+export interface OtherEditorOption {
+  id: OtherEditorId
+  name: string
+  cli: string
+  matchEditors: readonly string[]
+}
+export const OTHER_EDITORS: readonly OtherEditorOption[] = [
+  { id: 'vscode', name: 'VS Code', cli: 'code', matchEditors: ['vscode', 'vscode-insiders'] },
+  { id: 'cursor', name: 'Cursor', cli: 'cursor', matchEditors: ['cursor'] },
+  { id: 'trae', name: 'Trae', cli: 'trae', matchEditors: ['trae', 'trae-cn'] },
+  { id: 'windsurf', name: 'Windsurf', cli: 'windsurf', matchEditors: ['windsurf'] }
+]
+
 interface Bridge { transport?: { methods?: Record<string, (request: unknown) => Promise<{ success?: boolean; data?: unknown; error?: { message?: string } }>> } }
 const record = (value: unknown): value is Record<string, unknown> => !!value && typeof value === 'object' && !Array.isArray(value)
 let sequence = 0
@@ -85,4 +101,187 @@ export function filterMacProjects(items: MacProject[], query: string, family: st
   const q = query.trim().toLocaleLowerCase()
   return items.filter(p => (family === 'all' || p.family === family) && (!hideMissing || p.pathState !== 'missing') &&
     [p.name, p.path, p.editorName, p.gitBranch || ''].some(v => v.toLocaleLowerCase().includes(q)))
+}
+
+export function normalizeProjectPath(rawPath: string): string {
+  const trimmed = (rawPath || '').trim()
+  if (!trimmed) return ''
+  // 去除末尾多余斜杠（保留盘符根目录如 C:\ 或 /）
+  const stripped = trimmed.length > 1 && !/^[A-Za-z]:[\\/]$/.test(trimmed)
+    ? trimmed.replace(/[\\/]+$/, '')
+    : trimmed
+  if (/^[A-Za-z]:[\\/]/.test(stripped)) {
+    return stripped.replace(/\//g, '\\').toLowerCase()
+  }
+  return stripped.replace(/\\/g, '/')
+}
+
+export function buildEditorCliCommand(editorId: OtherEditorId, projectPath: string): string {
+  const option = OTHER_EDITORS.find(e => e.id === editorId)
+  const cli = option ? option.cli : editorId
+  const escaped = projectPath.replace(/"/g, '\\"')
+  return `${cli} "${escaped}"`
+}
+
+export function findMatchingEditorProject(
+  allProjects: readonly MacProject[],
+  targetPath: string,
+  targetEditor: OtherEditorId
+): MacProject | undefined {
+  const option = OTHER_EDITORS.find(e => e.id === targetEditor)
+  if (!option) return undefined
+  const targetNorm = normalizeProjectPath(targetPath)
+  if (!targetNorm) return undefined
+  return allProjects.find(
+    p => !p.isCustom && option.matchEditors.includes(p.editor) && normalizeProjectPath(p.path) === targetNorm
+  )
+}
+
+export async function openProjectWithOtherEditor(
+  project: MacProject,
+  targetEditor: OtherEditorId,
+  allProjects: readonly MacProject[]
+): Promise<{ mode: 'launched'; editorName: string } | { mode: 'copied-cli'; editorName: string; command: string }> {
+  const option = OTHER_EDITORS.find(e => e.id === targetEditor)
+  const editorName = option?.name ?? targetEditor
+  const matched = findMatchingEditorProject(allProjects, project.path, targetEditor)
+  if (matched) {
+    await openMacProject(matched, 'open')
+    return { mode: 'launched', editorName }
+  }
+  const command = buildEditorCliCommand(targetEditor, project.path)
+  await Clipboard.copy(command)
+  return { mode: 'copied-cli', editorName, command }
+}
+
+export async function openPathInSystem(targetPath: string): Promise<void> {
+  const invoke = (globalThis as unknown as { __ztoolsElectron?: Bridge }).__ztoolsElectron?.transport?.methods?.shell_open_path
+  if (!invoke) throw new Error(t('errUpgradeClient'))
+  const result = await invoke({ messageId: projectOperationId(), params: { fullPath: targetPath }, timeoutMs: 25000 })
+  if (result?.success !== true || (record(result.data) && result.data.success === false)) {
+    throw new Error(resolveErrorMessage(result?.error ?? result?.data, t('errOperationUnconfirmed')))
+  }
+}
+
+export const CUSTOM_SCAN_DIRS_STORAGE_KEY = 'ztools-vscode-projects-custom-dirs-v1'
+
+export function normalizeCustomScanDirs(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of raw) {
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (!trimmed || !/^(\/|[A-Za-z]:[\\/]|\\\\)/.test(trimmed)) continue
+    const norm = normalizeProjectPath(trimmed)
+    if (!norm || seen.has(norm)) continue
+    seen.add(norm)
+    out.push(trimmed)
+  }
+  return out
+}
+
+export function addCustomScanDir(dirs: readonly string[], dirPath: string): { next: string[]; added: boolean } {
+  const trimmed = (dirPath || '').trim()
+  if (!trimmed || !/^(\/|[A-Za-z]:[\\/]|\\\\)/.test(trimmed)) {
+    return { next: [...dirs], added: false }
+  }
+  const norm = normalizeProjectPath(trimmed)
+  if (dirs.some(d => normalizeProjectPath(d) === norm)) {
+    return { next: [...dirs], added: false }
+  }
+  return { next: [...dirs, trimmed], added: true }
+}
+
+export function removeCustomScanDir(dirs: readonly string[], dirPath: string): string[] {
+  const norm = normalizeProjectPath(dirPath)
+  return dirs.filter(d => normalizeProjectPath(d) !== norm)
+}
+
+export async function selectCustomScanFolder(title: string): Promise<string | null> {
+  const invoke = (globalThis as unknown as { __ztoolsElectron?: Bridge }).__ztoolsElectron?.transport?.methods?.window_show_select_folder_dialog
+  if (!invoke) throw new Error(t('scanDirsPickerUnavailable'))
+  const result = await invoke({ messageId: projectOperationId(), params: { title }, timeoutMs: 120000 })
+  if (result?.success !== true || !record(result.data)) {
+    throw new Error(resolveErrorMessage(result?.error ?? result?.data, t('scanDirsPickerUnavailable')))
+  }
+  if (result.data.canceled === true) return null
+  const folderPath = typeof result.data.folderPath === 'string' ? result.data.folderPath.trim() : ''
+  return folderPath || null
+}
+
+const IGNORED_CUSTOM_DIR_NAMES = new Set([
+  'node_modules', 'dist', 'build', 'out', 'target', '__pycache__', '.git', '.svn', '.hg', '.idea', '.vscode'
+])
+
+function joinChildPath(parent: string, name: string): string {
+  const sep = parent.includes('\\') && !parent.includes('/') ? '\\' : '/'
+  if (parent.endsWith('/') || parent.endsWith('\\')) return `${parent}${name}`
+  return `${parent}${sep}${name}`
+}
+
+export async function scanCustomScanDirs(
+  dirs: readonly string[]
+): Promise<{ projects: MacProject[]; warnings: string[] }> {
+  if (!dirs.length) return { projects: [], warnings: [] }
+  const invoke = (globalThis as unknown as { __ztoolsElectron?: Bridge }).__ztoolsElectron?.transport?.methods?.filesystem_get_directory_contents
+  if (!invoke) return { projects: [], warnings: [] }
+
+  const projects: MacProject[] = []
+  const warnings: string[] = []
+  const seen = new Set<string>()
+
+  for (const dir of dirs) {
+    try {
+      const result = await invoke({ messageId: projectOperationId(), params: { path: dir }, timeoutMs: 15000 })
+      if (result?.success !== true || !record(result.data) || !Array.isArray(result.data.files)) {
+        warnings.push(t('scanDirsReadFailed', { dir, reason: resolveErrorMessage(result?.error ?? result?.data, t('errOperationUnconfirmed')) }))
+        continue
+      }
+      for (const rawEntry of result.data.files) {
+        if (!record(rawEntry)) continue
+        const isDirectory = rawEntry.isDirectory === true || rawEntry.type === 'directory'
+        if (!isDirectory) continue
+        const name = typeof rawEntry.name === 'string' ? rawEntry.name.trim() : ''
+        if (!name || name.startsWith('.') || IGNORED_CUSTOM_DIR_NAMES.has(name.toLowerCase())) continue
+        const fullPath = typeof rawEntry.path === 'string' && rawEntry.path.trim()
+          ? rawEntry.path.trim()
+          : joinChildPath(dir, name)
+        const norm = normalizeProjectPath(fullPath)
+        if (!norm || seen.has(norm)) continue
+        seen.add(norm)
+        const mtimeMs = typeof rawEntry.mtimeMs === 'number' && Number.isFinite(rawEntry.mtimeMs) && rawEntry.mtimeMs > 0
+          ? Math.floor(rawEntry.mtimeMs)
+          : null
+        projects.push({
+          id: `custom:${norm}`,
+          path: fullPath,
+          name,
+          editor: 'vscode',
+          editorName: t('tagCustomDir'),
+          family: 'vsc',
+          kind: 'folder',
+          lastOpenedMs: mtimeMs,
+          gitBranch: null,
+          pathState: 'available',
+          pathError: null,
+          isCustom: true
+        })
+      }
+    } catch (e) {
+      warnings.push(t('scanDirsReadFailed', { dir, reason: e instanceof Error ? e.message : String(e) }))
+    }
+  }
+
+  return { projects, warnings }
+}
+
+export function mergeProjectsWithCustom(
+  ideProjects: readonly MacProject[],
+  customProjects: readonly MacProject[]
+): MacProject[] {
+  if (!customProjects.length) return [...ideProjects]
+  const existing = new Set(ideProjects.map(p => normalizeProjectPath(p.path)))
+  const extras = customProjects.filter(p => !existing.has(normalizeProjectPath(p.path)))
+  return [...ideProjects, ...extras]
 }

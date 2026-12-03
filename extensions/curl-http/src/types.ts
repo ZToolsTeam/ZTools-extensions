@@ -1,4 +1,16 @@
-export type CodeTargetLang = 'fetch' | 'axios' | 'python' | 'go'
+export type CodeTargetLang = 'curl' | 'fetch' | 'axios' | 'python' | 'go'
+
+export type HttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' | 'HEAD' | 'OPTIONS'
+
+export const HTTP_METHODS: readonly HttpMethod[] = [
+  'GET',
+  'POST',
+  'PUT',
+  'PATCH',
+  'DELETE',
+  'HEAD',
+  'OPTIONS',
+]
 
 export interface ParsedCurlRequest {
   method: string
@@ -24,4 +36,27 @@ export interface HttpResponseSnapshot {
   /** 发送前去掉的连接类请求头（由客户端网络层自动处理） */
   ignoredHeaders: string[]
   bodyText: string
+}
+
+export interface RequestFormDraft {
+  method: string
+  url: string
+  headersText: string
+  body: string
+  timeoutMs: string
+}
+
+export interface CurlHistoryEntry {
+  id: string
+  method: string
+  url: string
+  headers: Record<string, string>
+  body?: string
+  rawCommand: string
+  timeoutMs: number
+  lastStatus?: number
+  lastStatusText?: string
+  lastElapsedMs?: number
+  lastSizeBytes?: number
+  updatedAt: number
 }

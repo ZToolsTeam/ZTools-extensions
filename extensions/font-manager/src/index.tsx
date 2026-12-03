@@ -2,8 +2,21 @@ import React, { Action, ActionPanel, Detail, Form, Icon, List, LocalStorage, Toa
 import { t } from './i18n.js'
 import { resolveErrorMessage } from './error-i18n.js'
 import { FontClient } from './font-client.js'
-import { getDefaultPreview, cssFontFamily, filterFonts, licenseUrl, previewMarkdown, textMarkdown, validatePreviewText } from './font-service.js'
-import type { FontFilter, FontPreview, InstalledFont } from './types.js'
+import {
+  createLocalFontEntry,
+  cssFontFamily,
+  filterFonts,
+  getDefaultPreview,
+  groupFontsByFamily,
+  licenseUrl,
+  localFontMarkdown,
+  nextPreviewSize,
+  previewMarkdown,
+  previewSizeLabel,
+  textMarkdown,
+  validatePreviewText
+} from './font-service.js'
+import type { FontFamilyGroup, FontFilter, FontPreview, InstalledFont, PreviewFontSize } from './types.js'
 const client = new FontClient()
 const FAVORITES_STORAGE_KEY = 'font-manager-favorites-v1'
 const errorText = (error: unknown) => resolveErrorMessage(error, t('fontReadFailed'))
@@ -18,15 +31,47 @@ function parseFavorites(raw: unknown): string[] {
   }
 }
 
-export function PreviewTextForm({ initial, save }: { initial: string; save: (text: string) => void }) {
+export function PreviewTextForm({
+  initial,
+  initialSize = 'medium',
+  save
+}: {
+  initial: string
+  initialSize?: PreviewFontSize
+  save: (text: string, size?: PreviewFontSize) => void
+}) {
   useLocale()
-  const [text, setText] = useState(initial), { pop } = useNavigation()
+  const [text, setText] = useState(initial)
+  const [size, setSize] = useState<PreviewFontSize>(initialSize)
+  const [preset, setPreset] = useState('custom')
+  const { pop } = useNavigation()
+  const handlePresetChange = (value: string) => {
+    setPreset(value)
+    if (value === 'default') setText(getDefaultPreview())
+    else if (value === 'headline') setText(t('presetHeadlineText'))
+    else if (value === 'code') setText(t('presetCodeText'))
+  }
   const submit = async () => {
-    try { save(validatePreviewText(text)); pop() }
-    catch (error) { await showToast(Toast.Style.Failure, errorText(error)) }
+    try {
+      save(validatePreviewText(text), size)
+      pop()
+    } catch (error) {
+      await showToast(Toast.Style.Failure, errorText(error))
+    }
   }
   return <Form navigationTitle={t('formNavTitle')} actions={<ActionPanel><Action.SubmitForm title={t('formSubmitTitle')} onSubmit={submit} /></ActionPanel>}>
-    <Form.TextArea id="sample" title={t('formFieldTitle')} value={text} autoFocus onChange={setText} />
+    <Form.TextArea id="sample" title={t('formFieldTitle')} value={text} autoFocus onChange={val => { setText(val); setPreset('custom') }} />
+    <Form.Dropdown id="preset" title={t('formPresetTitle')} value={preset} onChange={handlePresetChange}>
+      <Form.Dropdown.Item title={t('presetCustom')} value="custom" />
+      <Form.Dropdown.Item title={t('presetDefault')} value="default" />
+      <Form.Dropdown.Item title={t('presetHeadline')} value="headline" />
+      <Form.Dropdown.Item title={t('presetCode')} value="code" />
+    </Form.Dropdown>
+    <Form.Dropdown id="size" title={t('formSizeTitle')} value={size} onChange={val => setSize(val as PreviewFontSize)}>
+      <Form.Dropdown.Item title={t('sizeSmall')} value="small" />
+      <Form.Dropdown.Item title={t('sizeMedium')} value="medium" />
+      <Form.Dropdown.Item title={t('sizeLarge')} value="large" />
+    </Form.Dropdown>
     <Form.Description text={t('formDescText')} />
   </Form>
 }
@@ -42,17 +87,23 @@ function LicenseDetail({ preview }: { preview: FontPreview }) {
 }
 export default function FontManager({ initialFilter = 'all' }: { initialFilter?: FontFilter } = {}) {
   useLocale()
-  const [fonts, setFonts] = useState<InstalledFont[]>([]), [filter, setFilter] = useState<FontFilter>(initialFilter)
+  const [fonts, setFonts] = useState<InstalledFont[]>([]), [localFonts, setLocalFonts] = useState<InstalledFont[]>([])
+  const [filter, setFilter] = useState<FontFilter>(initialFilter)
   const [favoriteIds, setFavoriteIds] = useState<string[]>([])
-  const [query, setQuery] = useState(''), [selection, setSelection] = useState(''), [text, setText] = useState(() => getDefaultPreview())
+  const [activeStyles, setActiveStyles] = useState<Record<string, string>>({})
+  const [query, setQuery] = useState(''), [selection, setSelection] = useState('')
+  const [text, setText] = useState(() => getDefaultPreview()), [previewSize, setPreviewSize] = useState<PreviewFontSize>('medium')
   const [loading, setLoading] = useState(true), [error, setError] = useState(''), [revision, setRevision] = useState(0)
   const [preview, setPreview] = useState<FontPreview | null>(null), [previewError, setPreviewError] = useState('')
   const pending = useRef<AbortController | null>(null), mounted = useRef(true), otherJobs = useRef(new Set<AbortController>())
   const { push } = useNavigation()
   const favoriteSet = useMemo(() => new Set(favoriteIds), [favoriteIds])
-  const filtered = useMemo(() => filterFonts(fonts, filter, query, favoriteSet), [fonts, filter, query, favoriteSet])
-  const selected = filtered.find(font => font.id === selection) ?? filtered[0]
-  const selectedId = selected?.id ?? ''
+  const allFonts = useMemo(() => [...localFonts, ...fonts], [localFonts, fonts])
+  const filtered = useMemo(() => filterFonts(allFonts, filter, query, favoriteSet), [allFonts, filter, query, favoriteSet])
+  const groups = useMemo(() => groupFontsByFamily(filtered, favoriteSet, activeStyles), [filtered, favoriteSet, activeStyles])
+  const selectedGroup = groups.find(group => group.id === selection || group.styles.some(s => s.id === selection)) ?? groups[0]
+  const selectedId = selectedGroup?.id ?? ''
+  const selectedIsLocal = Boolean(selectedGroup?.isLocalFile)
   const load = async () => {
     if (pending.current) return
     const controller = new AbortController(); pending.current = controller
@@ -73,7 +124,7 @@ export default function FontManager({ initialFilter = 'all' }: { initialFilter?:
   }, [])
   useEffect(() => {
     setPreview(null); setPreviewError('')
-    if (!selectedId) return
+    if (!selectedId || selectedIsLocal) return
     const controller = new AbortController()
     const timer = setTimeout(() => {
       void client.preview(selectedId, text, controller.signal).then(value => {
@@ -81,17 +132,20 @@ export default function FontManager({ initialFilter = 'all' }: { initialFilter?:
       }).catch(failure => { if (!controller.signal.aborted) setPreviewError(errorText(failure)) })
     }, 150)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [selectedId, text, revision])
-  const toggleFavorite = async (font: InstalledFont) => {
-    const isFavorited = favoriteSet.has(font.id)
-    const next = isFavorited ? favoriteIds.filter(id => id !== font.id) : [font.id, ...favoriteIds]
+  }, [selectedId, selectedIsLocal, text, revision])
+  const toggleFavorite = async (group: FontFamilyGroup) => {
+    const isFavorited = group.styles.some(s => favoriteSet.has(s.id))
+    const groupIds = new Set(group.styles.map(s => s.id))
+    const next = isFavorited
+      ? favoriteIds.filter(id => !groupIds.has(id))
+      : [group.primary.id, ...favoriteIds.filter(id => !groupIds.has(id))]
     try {
       await LocalStorage.setItem(FAVORITES_STORAGE_KEY, JSON.stringify(next))
       if (mounted.current) {
         setFavoriteIds(next)
         await showToast(
           Toast.Style.Success,
-          isFavorited ? t('toastUnfavorited', { family: font.family }) : t('toastFavorited', { family: font.family })
+          isFavorited ? t('toastUnfavorited', { family: group.family }) : t('toastFavorited', { family: group.family })
         )
       }
     } catch (failure) {
@@ -100,6 +154,69 @@ export default function FontManager({ initialFilter = 'all' }: { initialFilter?:
       }
     }
   }
+  const importLocalFontPaths = async (paths: string[]) => {
+    if (paths.length === 0) return
+    const normalizedPaths = paths.map(p => p.trim()).filter(Boolean)
+    const installedByPath = new Map(fonts.map(f => [f.filePath.toLowerCase(), f]))
+    const matchedInstalled = normalizedPaths.map(p => installedByPath.get(p.toLowerCase())).find(Boolean)
+    const added: InstalledFont[] = []
+    for (const filePath of normalizedPaths) {
+      if (installedByPath.has(filePath.toLowerCase())) continue
+      const entry = createLocalFontEntry(filePath)
+      if (entry) added.push(entry)
+    }
+    if (added.length > 0) {
+      setLocalFonts(prev => {
+        const existing = new Set(prev.map(item => item.id))
+        const fresh = added.filter(item => !existing.has(item.id))
+        return [...fresh, ...prev]
+      })
+      setFilter('all')
+      setQuery('')
+      setSelection(added[0].id)
+      await showToast(Toast.Style.Success, t('toastLocalFontLoaded', { count: added.length }))
+      return
+    }
+    if (matchedInstalled) {
+      setFilter('all')
+      setQuery('')
+      setActiveStyles(prev => ({ ...prev, [matchedInstalled.family]: matchedInstalled.id }))
+      setSelection(matchedInstalled.id)
+      await showToast(Toast.Style.Success, t('toastLocalFontMatched', { family: matchedInstalled.family }))
+      return
+    }
+    await showToast(Toast.Style.Failure, t('toastLocalFontUnsupported'))
+  }
+  const openLocalFont = async () => {
+    try {
+      const paths = await client.pickLocalFontFiles()
+      if (mounted.current && paths.length > 0) await importLocalFontPaths(paths)
+    } catch (failure) {
+      if (mounted.current) await showToast(Toast.Style.Failure, errorText(failure))
+    }
+  }
+  const openPreviewSettings = () => {
+    push(
+      <PreviewTextForm
+        initial={text}
+        initialSize={previewSize}
+        save={(nextText, nextSize) => {
+          setText(nextText)
+          if (nextSize) setPreviewSize(nextSize)
+        }}
+      />
+    )
+  }
+  const cycleSize = async () => {
+    const next = nextPreviewSize(previewSize)
+    setPreviewSize(next)
+    await showToast(Toast.Style.Success, t('toastSizeChanged', { size: previewSizeLabel(next) }))
+  }
+  const switchFamilyStyle = async (group: FontFamilyGroup, styleFont: InstalledFont) => {
+    setActiveStyles(prev => ({ ...prev, [group.family]: styleFont.id }))
+    setSelection(styleFont.id)
+    await showToast(Toast.Style.Success, t('toastStyleSwitched', { family: group.family, style: styleFont.style }))
+  }
   const reveal = async (id: string) => {
     const controller = new AbortController(); otherJobs.current.add(controller)
     try { await client.reveal(id, controller.signal) }
@@ -107,9 +224,15 @@ export default function FontManager({ initialFilter = 'all' }: { initialFilter?:
     finally { otherJobs.current.delete(controller) }
   }
   const currentPreview = preview?.id === selectedId ? preview : null
+  const summaryText = error || (loading
+    ? t('summaryLoading')
+    : t('summaryLoadedFamilies', { families: groups.length, total: filtered.length, size: previewSizeLabel(previewSize) }))
+
   return <List navigationTitle={t('navTitle')} isLoading={loading} isShowingDetail={true}
     searchText={query} onSearchTextChange={setQuery} searchBarPlaceholder={t('searchPlaceholder')}
     selectedItemId={selectedId} onSelectionChange={id => setSelection(id ?? '')}
+    fileInput={{ extensions: ['.ttf', '.otf', '.ttc', '.woff', '.woff2'] }}
+    onFileInput={({ files }) => { void importLocalFontPaths(files) }}
     searchBarAccessory={<List.Dropdown value={filter} onChange={value => setFilter(value as FontFilter)} tooltip={t('filterTooltip')}>
       <List.Dropdown.Item title={t('filterAll')} value="all" />
       <List.Dropdown.Item title={t('filterFavorites')} value="favorites" />
@@ -117,31 +240,67 @@ export default function FontManager({ initialFilter = 'all' }: { initialFilter?:
       <List.Dropdown.Item title={t('filterWithoutLicense')} value="without-license" />
       <List.Dropdown.Item title={t('filterSystem')} value="system" />
     </List.Dropdown>}
-    filterBar={{ summaryText: error || (loading ? t('summaryLoading') : t('summaryLoaded', { total: fonts.length, shown: filtered.length })), actions: [
-      { id: 'preview-text', title: t('btnPreviewText'), onAction: () => push(<PreviewTextForm initial={text} save={setText} />) },
-      { id: 'refresh', title: t('btnRescan'), onAction: load }
-    ] }}>
-    {filtered.map(font => {
-      const isFavorited = favoriteSet.has(font.id)
-      const detailMd = font.id === selectedId
-        ? currentPreview
-          ? `${previewMarkdown(currentPreview)}\n\n---\n\n${t('licenseDisclaimer')}`
-          : textMarkdown(previewError || t('renderingPreview'))
+    filterBar={{
+      summaryText,
+      actions: [
+        { id: 'open-local-font', title: t('btnOpenLocalFont'), icon: Icon.Folder, onAction: () => { void openLocalFont() } },
+        { id: 'refresh', title: t('btnRescan'), onAction: load }
+      ]
+    }}
+    actions={<ActionPanel>
+      <Action title={t('actionOpenLocalFont')} icon={Icon.Folder} shortcut={{ modifiers: ['ctrl'], key: 'o' }} onAction={() => { void openLocalFont() }} />
+      <Action title={t('btnPreviewText')} icon={Icon.Text} shortcut={{ modifiers: ['ctrl'], key: 't' }} onAction={openPreviewSettings} />
+      <Action title={t('actionCycleSize', { size: previewSizeLabel(previewSize) })} icon={Icon.Text} shortcut={{ modifiers: ['ctrl', 'shift'], key: 's' }} onAction={() => { void cycleSize() }} />
+      <Action title={t('btnRescan')} icon={Icon.Repeat} onAction={load} />
+    </ActionPanel>}>
+    {groups.map(group => {
+      const font = group.primary
+      const isFavorited = group.styles.some(s => favoriteSet.has(s.id))
+      const subtitle = group.styles.length > 1
+        ? t('stylesCount', { style: font.style, count: group.styles.length })
+        : font.style
+      const detailMd = group.id === selectedId
+        ? group.isLocalFile
+          ? localFontMarkdown(group, previewSize)
+          : currentPreview
+            ? `${previewMarkdown(currentPreview, { group, previewSize })}\n\n---\n\n${t('licenseDisclaimer')}`
+            : textMarkdown(previewError || t('renderingPreview'))
         : ''
-      return <List.Item key={font.id} id={font.id} title={font.family} subtitle={font.style} icon={Icon.Text}
+      return <List.Item key={group.id} id={group.id} title={group.family} subtitle={subtitle} icon={Icon.Text}
         accessories={[
           ...(isFavorited ? [{ icon: Icon.Star, tooltip: t('favoriteBadge') }] : []),
-          { tag: font.hasLicense ? t('filterWithLicense') : t('filterWithoutLicense') }
+          { tag: group.isLocalFile ? t('localFontBadge') : group.hasLicense ? t('filterWithLicense') : t('filterWithoutLicense') }
         ]}
         detail={<List.Item.Detail markdown={detailMd} />}
         actions={<ActionPanel>
-          <Action.CopyToClipboard title={t('actionCopyFamily')} content={font.family} />
-          <Action.CopyToClipboard title={t('actionCopyCss')} content={cssFontFamily(font.family)} />
-          <Action title={isFavorited ? t('actionUnfavorite') : t('actionFavorite')} icon={isFavorited ? Icon.StarDisabled : Icon.Star} onAction={() => toggleFavorite(font)} />
-          {font.filePath && <Action title={t('actionRevealFile')} icon={Icon.Folder} onAction={() => reveal(font.id)} />}
-          {font.id === selectedId && currentPreview && <Action.Push title={t('actionViewLicense')} target={<LicenseDetail preview={currentPreview} />} />}
+          {group.isLocalFile && font.filePath && <Action.Open title={t('actionOpenSystemFont')} target={font.filePath} icon={Icon.ArrowRight} />}
+          <Action.CopyToClipboard title={t('actionCopyFamily')} content={group.family} />
+          <Action.CopyToClipboard title={t('actionCopyCss')} content={cssFontFamily(group.family)} />
+          <Action title={t('btnPreviewText')} icon={Icon.Text} shortcut={{ modifiers: ['ctrl'], key: 't' }} onAction={openPreviewSettings} />
+          <Action title={t('actionCycleSize', { size: previewSizeLabel(previewSize) })} icon={Icon.Text} shortcut={{ modifiers: ['ctrl', 'shift'], key: 's' }} onAction={() => { void cycleSize() }} />
+          {group.styles.length > 1 && (
+            <ActionPanel.Submenu title={t('switchStyleSubmenu')} icon={Icon.List}>
+              {group.styles.map(styleFont => (
+                <Action
+                  key={styleFont.id}
+                  title={styleFont.style}
+                  icon={styleFont.id === font.id ? Icon.Check : Icon.Text}
+                  onAction={() => { void switchFamilyStyle(group, styleFont) }}
+                />
+              ))}
+            </ActionPanel.Submenu>
+          )}
+          <Action title={isFavorited ? t('actionUnfavorite') : t('actionFavorite')} icon={isFavorited ? Icon.StarDisabled : Icon.Star} onAction={() => toggleFavorite(group)} />
+          <Action title={t('actionOpenLocalFont')} icon={Icon.Folder} shortcut={{ modifiers: ['ctrl'], key: 'o' }} onAction={() => { void openLocalFont() }} />
+          {group.isLocalFile && font.filePath
+            ? <Action.ShowInFinder title={t('actionRevealFile')} path={font.filePath} />
+            : font.filePath && <Action title={t('actionRevealFile')} icon={Icon.Folder} onAction={() => reveal(font.id)} />}
+          {!group.isLocalFile && group.id === selectedId && currentPreview && <Action.Push title={t('actionViewLicense')} target={<LicenseDetail preview={currentPreview} />} />}
         </ActionPanel>} />
     })}
+    {!loading && groups.length === 0 && !error && (
+      <List.EmptyView title={t('emptyNoMatchTitle')} description={t('emptyNoMatchDesc')} icon={Icon.Text} />
+    )}
   </List>
 }
 export const commands = {

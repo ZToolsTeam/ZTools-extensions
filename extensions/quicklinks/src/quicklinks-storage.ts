@@ -127,15 +127,23 @@ const STORAGE_KEY = 'ztools:quicklinks:data'
 
 /** {query} / {argument} / {arg}，可带 name="…" default="…" 等属性 */
 const PLACEHOLDER_SOURCE = String.raw`\{(query|argument|arg)(?:\s+[^}]*)?\}`
+/** {clipboard} 占位符 */
+const CLIPBOARD_PLACEHOLDER_SOURCE = String.raw`\{clipboard\}`
+const ANY_PLACEHOLDER_SOURCE = String.raw`\{(?:query|argument|arg|clipboard)(?:\s+[^}]*)?\}`
 
 export function hasQueryPlaceholder(url: string): boolean {
   return new RegExp(PLACEHOLDER_SOURCE, 'i').test(String(url ?? ''))
 }
 
+export function hasClipboardPlaceholder(url: string): boolean {
+  return new RegExp(CLIPBOARD_PLACEHOLDER_SOURCE, 'i').test(String(url ?? ''))
+}
+
 /** 按网址重新推断类型：网址组为 group，带占位符为 search，否则 direct */
 export function inferQuicklinkCategory(item: Pick<Quicklink, 'isGroup' | 'link' | 'urlPattern'>): QuicklinkCategory {
   if (item.isGroup) return 'group'
-  return hasQueryPlaceholder(item.urlPattern || item.link) ? 'search' : 'direct'
+  const target = item.urlPattern || item.link
+  return hasQueryPlaceholder(target) || hasClipboardPlaceholder(target) ? 'search' : 'direct'
 }
 
 export function validateQuicklinkUrlPattern(rawUrl: string): {
@@ -174,7 +182,7 @@ export function validateQuicklinkUrlPattern(rawUrl: string): {
   // 与客户端打开网址的校验一致：必须能解析出主机名，且不能带账号密码，否则保存后也打不开
   let parsed: URL
   try {
-    parsed = new URL(normalizedUrl.replace(new RegExp(PLACEHOLDER_SOURCE, 'gi'), 'q'))
+    parsed = new URL(normalizedUrl.replace(new RegExp(ANY_PLACEHOLDER_SOURCE, 'gi'), 'q'))
   } catch {
     return { valid: false, normalizedUrl: '', error: t('errMalformedUrl') }
   }
@@ -217,24 +225,47 @@ export function parseGroupUrls(text: string): { valid: boolean; urls: string[]; 
 
 /**
  * 构建目标访问 URL：
+ * - 若模板含 {clipboard}，用 clipboardText 进行严格的 encodeURIComponent 替换；
  * - 若传入 queryText，进行严格的 encodeURIComponent 替换；
- * - 若未传入 queryText 且模板带 {query}，智能降级返回站点首页 origin
+ * - 若未传入对应内容且模板带占位符，智能降级返回站点首页 origin
  */
-export function buildTargetUrl(pattern: string, queryText?: string): string {
+export function buildTargetUrl(pattern: string, queryText?: string, clipboardText?: string): string {
   const check = validateQuicklinkUrlPattern(pattern)
   if (!check.valid) {
     throw new Error(check.error)
   }
   const normalized = check.normalizedUrl
-  const hasPlaceholder = hasQueryPlaceholder(normalized)
+  const hasQuery = hasQueryPlaceholder(normalized)
+  const hasClipboard = hasClipboardPlaceholder(normalized)
   const cleanQuery = String(queryText ?? '').trim()
+  const cleanClipboard = String(clipboardText ?? '').trim()
 
-  if (!hasPlaceholder) {
+  if (!hasQuery && !hasClipboard) {
     return normalized
   }
 
+  let current = normalized
+  if (hasClipboard) {
+    if (!cleanClipboard && !hasQuery) {
+      try {
+        const parsed = new URL(current.replace(new RegExp(ANY_PLACEHOLDER_SOURCE, 'gi'), ''))
+        return parsed.origin
+      } catch {
+        return current.split('?')[0] || current
+      }
+    }
+    current = current.replace(
+      new RegExp(CLIPBOARD_PLACEHOLDER_SOURCE, 'gi'),
+      encodeURIComponent(cleanClipboard)
+    )
+  }
+
+  if (!hasQuery) {
+    return current
+  }
+
   if (cleanQuery) {
-    return normalized.replace(
+    return current.replace(
       /\{(query|argument|arg)(?:\s+[^}]*)?\}/gi,
       encodeURIComponent(cleanQuery)
     )
@@ -242,10 +273,10 @@ export function buildTargetUrl(pattern: string, queryText?: string): string {
 
   // 智能降级至站点主页
   try {
-    const parsed = new URL(normalized.replace(/\{(query|argument|arg)(?:\s+[^}]*)?\}/gi, ''))
+    const parsed = new URL(current.replace(/\{(query|argument|arg)(?:\s+[^}]*)?\}/gi, ''))
     return parsed.origin
   } catch {
-    return normalized.split('?')[0] || normalized
+    return current.split('?')[0] || current
   }
 }
 
@@ -273,14 +304,15 @@ async function openExternalUrl(targetUrl: string): Promise<void> {
 export async function launchQuicklink(
   item: QuicklinkItem | Quicklink,
   queryText?: string,
-  opener?: (url: string) => Promise<void> | void
+  opener?: (url: string) => Promise<void> | void,
+  clipboardText?: string
 ): Promise<string[]> {
   const openFn = opener ?? openExternalUrl
 
   if (item.isGroup && Array.isArray(item.urls) && item.urls.length > 0) {
     const launched: string[] = []
     for (const rawUrl of item.urls) {
-      const target = buildTargetUrl(rawUrl, queryText)
+      const target = buildTargetUrl(rawUrl, queryText, clipboardText)
       try {
         await openFn(target)
       } catch (error) {
@@ -293,7 +325,7 @@ export async function launchQuicklink(
   }
 
   const pattern = item.urlPattern || ('link' in item ? item.link : '')
-  const target = buildTargetUrl(pattern, queryText)
+  const target = buildTargetUrl(pattern, queryText, clipboardText)
   await openFn(target)
   return [target]
 }
@@ -315,6 +347,31 @@ export async function getQuicklinks(): Promise<Quicklink[]> {
 
 export async function saveQuicklinks(quicklinks: Quicklink[]): Promise<void> {
   getStorage().setItem(STORAGE_KEY, JSON.stringify(quicklinks))
+}
+
+/** 按使用频次降序排序（频次相同按最近打开时间降序，均未使用保持原顺序） */
+export function sortQuicklinksByUsage(quicklinks: Quicklink[]): Quicklink[] {
+  return [...quicklinks].sort((a, b) => {
+    const countDiff = (b.openCount || 0) - (a.openCount || 0)
+    if (countDiff !== 0) return countDiff
+    return (b.lastOpenedAt || 0) - (a.lastOpenedAt || 0)
+  })
+}
+
+/** 记录一次真实打开并持久化递增 openCount 与 lastOpenedAt */
+export async function recordQuicklinkOpen(id: string, nowMs = Date.now()): Promise<Quicklink[]> {
+  const current = await getQuicklinks()
+  const next = current.map((item) =>
+    item.id === id
+      ? {
+          ...item,
+          openCount: (item.openCount || 0) + 1,
+          lastOpenedAt: nowMs
+        }
+      : item
+  )
+  await saveQuicklinks(next)
+  return next
 }
 
 export function resolveQuicklinkUrl(
@@ -360,7 +417,7 @@ export function filterQuicklinks(
   })
 
   if (!searchQuery || !searchQuery.trim()) {
-    return { matches: byCategory }
+    return { matches: sortQuicklinksByUsage(byCategory) }
   }
 
   const query = searchQuery.trim()
@@ -383,14 +440,14 @@ export function filterQuicklinks(
   }
 
   const qLower = query.toLowerCase()
-  const matches = byCategory.filter(
+  const matches = sortQuicklinksByUsage(byCategory.filter(
     (ql) =>
       ql.title.toLowerCase().includes(qLower) ||
       ql.link.toLowerCase().includes(qLower) ||
       (ql.keyword && ql.keyword.toLowerCase().includes(qLower)) ||
       (ql.alias && ql.alias.toLowerCase().includes(qLower)) ||
       (ql.description && ql.description.toLowerCase().includes(qLower))
-  )
+  ))
 
   return { matches }
 }

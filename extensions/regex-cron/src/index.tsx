@@ -12,10 +12,11 @@ import React, {
   useState
 } from '@ztools/declarative-ui'
 import {
+  applyRegexReplacement,
   getRegexPresets,
   parseAndExplainCron
 } from './regex-cron-service.js'
-import type { RegexCronMode, RegexPresetItem, RegexMatchResult } from './types.js'
+import type { CronParseResult, RegexCronMode, RegexPresetItem, RegexMatchResult } from './types.js'
 import { t } from './i18n.js'
 
 import { runRegexInWorker } from './regex-worker.js'
@@ -35,11 +36,40 @@ const CRON_TEMPLATE_DEFS = [
   { id: 'cron-daily-2am', expr: '0 2 * * *', titleKey: 'tplDaily2am' },
   { id: 'cron-hourly', expr: '0 * * * *', titleKey: 'tplHourly' },
   { id: 'cron-workday-930', expr: '30 9 * * 1-5', titleKey: 'tplWorkday930' },
-  { id: 'cron-month-1st', expr: '0 0 1 * *', titleKey: 'tplMonth1st' }
+  { id: 'cron-month-1st', expr: '0 0 1 * *', titleKey: 'tplMonth1st' },
+  { id: 'cron-every-5min', expr: '*/5 * * * *', titleKey: 'tplEvery5Min' },
+  { id: 'cron-every-30min', expr: '*/30 * * * *', titleKey: 'tplEvery30Min' },
+  { id: 'cron-weekly-mon', expr: '0 9 * * 1', titleKey: 'tplWeeklyMon9am' },
+  { id: 'cron-sunday-3am', expr: '0 3 * * 0', titleKey: 'tplSunday3am' }
 ] as const
 
 export function getCronTemplates() {
   return CRON_TEMPLATE_DEFS.map(tpl => ({ id: tpl.id, expr: tpl.expr, title: t(tpl.titleKey) }))
+}
+
+function renderCronDetailMarkdown(result: CronParseResult): string {
+  if (!result.isValid) {
+    return `### ${t('cronFailedHeading')}
+${t('cronErrorLine', { label: t('cronErrorReasonLabel'), reason: result.errorMessage ?? '' })}
+`
+  }
+  return `### ${t('cronExplainHeading')}
+> ${emphasizeLiteral(result.chineseSummary)}
+
+${t('cronDialectNote', { dialect: result.dialect })}
+
+#### ${t('cronNextRunsHeading', { tz: result.timeZone })}
+| ${t('cronColRun')} | ${t('cronColTime')} | ${t('cronColRelative')} |
+| :--- | :--- | :--- |
+${result.nextRuns
+  .map((r, i) => `| ${t('cronRunIndex', { n: i + 1 })} | \`${r.formattedTime} ${r.utcOffset}\` | ${r.relativeTime} |`)
+  .join('\n')}
+
+#### ${t('cronSlotsHeading')}
+| ${t('cronColSlot')} | ${t('cronColValue')} | ${t('cronColMeaning')} |
+| :--- | :--- | :--- |
+${result.slots.map((s) => `| ${s.name} | \`${s.value}\` | ${s.meaning} |`).join('\n')}
+`
 }
 
 /** 用户输入只能作为代码原文显示：围栏比内容中最长的反引号串更长，内容里的 ``` 不会提前结束代码块 */
@@ -70,14 +100,24 @@ export function inlineCode(text: string): string {
   return `${ticks}${pad}${body}${pad}${ticks}`
 }
 
-export function EditRegexText({ sample, onSave }: { sample: string; onSave: (value: string) => void }) {
+export function EditRegexText({
+  sample,
+  replaceTemplate = '',
+  onSave
+}: {
+  sample: string
+  replaceTemplate?: string
+  onSave: (value: string, nextReplaceTemplate?: string) => void
+}) {
   useLocale()
   const [value, setValue] = useState(sample)
+  const [replaceVal, setReplaceVal] = useState(replaceTemplate)
   const { pop } = useNavigation()
   return <Form navigationTitle={t('editSampleNavTitle')} actions={<ActionPanel>
-    <Action.SubmitForm title={t('startMatchSubmit')} onSubmit={() => { onSave(value); pop() }} />
+    <Action.SubmitForm title={t('startMatchSubmit')} onSubmit={() => { onSave(value, replaceVal); pop() }} />
   </ActionPanel>}>
     <Form.TextArea id="sample" title={t('sampleFieldTitle')} placeholder={t('sampleFieldPlaceholder')} value={value} autoFocus onChange={setValue} />
+    <Form.TextField id="replaceTemplate" title={t('replaceFieldTitle')} placeholder={t('replaceFieldPlaceholder')} value={replaceVal} onChange={setReplaceVal} />
   </Form>
 }
 
@@ -99,10 +139,15 @@ export function RegexCronCommand(props: RegexCronCommandProps = {}) {
   const searchText = queries[currentMode]
   const setSearchText = (value: string) => setQueries(prev => ({ ...prev, [currentMode]: value }))
   const [testSample, setTestSample] = useState(props.initialTestSample ?? '')
+  const [replaceTemplate, setReplaceTemplate] = useState('')
   const { push } = useNavigation()
   const [completed, setCompleted] = useState<{ pattern: string; text: string; result: RegexMatchResult } | null>(null)
   const activeTesterPattern = queries.tester
   const regexMatchResult = completed?.pattern === activeTesterPattern && completed?.text === testSample ? completed.result : null
+  const replacedText = useMemo(() => {
+    if (!replaceTemplate || !regexMatchResult?.isValidRegex) return null
+    return applyRegexReplacement(testSample, regexMatchResult, replaceTemplate)
+  }, [replaceTemplate, regexMatchResult, testSample])
   useEffect(() => {
     if (currentMode !== 'tester') return
     const controller = new AbortController()
@@ -114,7 +159,16 @@ export function RegexCronCommand(props: RegexCronCommandProps = {}) {
     }, 150)
     return () => { clearTimeout(timer); controller.abort() }
   }, [currentMode, activeTesterPattern, testSample])
-  const editSample = () => push(() => <EditRegexText sample={testSample} onSave={setTestSample} />)
+  const editSample = () => push(() => (
+    <EditRegexText
+      sample={testSample}
+      replaceTemplate={replaceTemplate}
+      onSave={(nextSample, nextReplace) => {
+        setTestSample(nextSample)
+        if (nextReplace !== undefined) setReplaceTemplate(nextReplace)
+      }}
+    />
+  ))
 
   const filteredRegexList = useMemo(() => {
     const presets = getRegexPresets()
@@ -131,6 +185,12 @@ export function RegexCronCommand(props: RegexCronCommandProps = {}) {
 
   const [cronRefresh, setCronRefresh] = useState(0)
   const cronResult = useMemo(() => parseAndExplainCron(queries.cron), [queries.cron, currentMode, cronRefresh, locale])
+  const cronTemplateEntries = useMemo(
+    () => (currentMode === 'cron'
+      ? getCronTemplates().map((tpl) => ({ ...tpl, parsed: parseAndExplainCron(tpl.expr) }))
+      : []),
+    [currentMode, cronRefresh, locale]
+  )
   const handleLoadIntoTester = (item: RegexPresetItem) => {
     setQueries(prev => ({ ...prev, tester: `/${item.pattern}/${item.recommendedFlags || ''}` }))
     setTestSample(item.validExamples[0] ?? '')
@@ -280,6 +340,10 @@ ${
             }`
         )
         .join('\n')
+}${
+  replacedText !== null
+    ? `\n\n#### ${t('testerReplaceHeading')}\n${fencedCode(replacedText)}`
+    : ''
 }
 `
                     : `### ${t('testerErrorHeading')}
@@ -295,6 +359,10 @@ ${!activeTesterPattern.trim() ? t('testerEmptyGuide') : regexMatchResult?.errorM
                 {regexMatchResult?.matches.some(m => m.text.length > 0) && <Action.CopyToClipboard
                   title={t('copyAllMatchesAction')}
                   content={regexMatchResult.matches.map((m) => m.text).join('\n')}
+                />}
+                {replacedText !== null && <Action.CopyToClipboard
+                  title={t('copyReplacedAction')}
+                  content={replacedText}
                 />}
               </ActionPanel>
             }
@@ -316,29 +384,7 @@ ${!activeTesterPattern.trim() ? t('testerEmptyGuide') : regexMatchResult?.errorM
             ]}
             detail={
               <List.Item.Detail
-                markdown={
-                  cronResult.isValid
-                    ? `### ${t('cronExplainHeading')}
-> ${emphasizeLiteral(cronResult.chineseSummary)}
-
-${t('cronDialectNote', { dialect: cronResult.dialect })}
-
-#### ${t('cronNextRunsHeading', { tz: cronResult.timeZone })}
-| ${t('cronColRun')} | ${t('cronColTime')} | ${t('cronColRelative')} |
-| :--- | :--- | :--- |
-${cronResult.nextRuns
-  .map((r, i) => `| ${t('cronRunIndex', { n: i + 1 })} | \`${r.formattedTime} ${r.utcOffset}\` | ${r.relativeTime} |`)
-  .join('\n')}
-
-#### ${t('cronSlotsHeading')}
-| ${t('cronColSlot')} | ${t('cronColValue')} | ${t('cronColMeaning')} |
-| :--- | :--- | :--- |
-${cronResult.slots.map((s) => `| ${s.name} | \`${s.value}\` | ${s.meaning} |`).join('\n')}
-`
-                    : `### ${t('cronFailedHeading')}
-${t('cronErrorLine', { label: t('cronErrorReasonLabel'), reason: cronResult.errorMessage ?? '' })}
-`
-                }
+                markdown={renderCronDetailMarkdown(cronResult)}
               />
             }
             actions={
@@ -351,7 +397,7 @@ ${t('cronErrorLine', { label: t('cronErrorReasonLabel'), reason: cronResult.erro
               </ActionPanel>
             }
           />
-          {getCronTemplates().map((tpl) => (
+          {cronTemplateEntries.map((tpl) => (
             <List.Item
               key={tpl.id}
               id={tpl.id}
@@ -359,6 +405,11 @@ ${t('cronErrorLine', { label: t('cronErrorReasonLabel'), reason: cronResult.erro
               title={tpl.title}
               subtitle={tpl.expr}
               accessories={[{ text: t('templateTag') }]}
+              detail={
+                <List.Item.Detail
+                  markdown={renderCronDetailMarkdown(tpl.parsed)}
+                />
+              }
               actions={
                 <ActionPanel>
                   <Action
@@ -367,6 +418,10 @@ ${t('cronErrorLine', { label: t('cronErrorReasonLabel'), reason: cronResult.erro
                     onAction={() => setSearchText(tpl.expr)}
                   />
                   <Action.CopyToClipboard title={t('copyTemplateAction')} content={tpl.expr} />
+                  {tpl.parsed.isValid && <Action.CopyToClipboard
+                    title={t('copyNextRunsAction')}
+                    content={tpl.parsed.nextRuns.map((r) => `${r.formattedTime} ${r.utcOffset}`).join('\n')}
+                  />}
                 </ActionPanel>
               }
             />

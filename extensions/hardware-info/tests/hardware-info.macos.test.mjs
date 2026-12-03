@@ -131,7 +131,10 @@ test('显示器：macOS 缩放写成「缩放比例 200%」，不写 Windows 的
 })
 
 function installMountedMacHost(host, handlers = macHost()) {
-  for (const [method, fn] of Object.entries(handlers)) host.ipc[method] = fn
+  for (const [method, fn] of Object.entries(handlers)) {
+    if (method === 'system_list_volumes') continue
+    host.ipc[method] = fn
+  }
 }
 
 test('先发出的慢请求晚返回时，不能覆盖后一次刷新的结果，也不弹过期提示', async () => {

@@ -1,12 +1,16 @@
+import { LocalStorage } from '@ztools/declarative-ui'
 import { callHostTransport } from './native-ipc.js'
 import { t } from './i18n.js'
 import type {
   CaffeineActionResult,
   CaffeineMode,
   CaffeinePreset,
-  CaffeineStatus
+  CaffeineStatus,
+  ParsedCaffeineInput
 } from './types.js'
 import { resolveErrorMessage } from './error-i18n.js'
+
+export const CAFFEINE_MODE_STORAGE_KEY = 'caffeine.lastMode'
 
 const CAFFEINE_PRESET_DEFS = [
   { id: 'caffeine-0', minutes: 0, titleKey: 'preset0Title', subtitleKey: 'preset0Subtitle' },
@@ -19,6 +23,7 @@ const CAFFEINE_PRESET_DEFS = [
 
 export const CUSTOM_CAFFEINE_MIN_MINUTES = 5
 export const CUSTOM_CAFFEINE_MAX_MINUTES = 720
+export const MAX_UNTIL_MINUTES = 1440
 
 export function parseCustomCaffeineMinutes(query: string): number | null {
   const trimmed = (query || '').trim()
@@ -28,6 +33,112 @@ export function parseCustomCaffeineMinutes(query: string): number | null {
     return null
   }
   return minutes
+}
+
+function pad2(n: number): string {
+  return String(n).padStart(2, '0')
+}
+
+export function formatClockTime(ms: number): string {
+  const d = new Date(ms)
+  return `${pad2(d.getHours())}:${pad2(d.getMinutes())}`
+}
+
+export function formatMinutesHuman(minutes: number): string {
+  if (minutes < 60) return t('durationMin', { min: minutes })
+  const hours = Math.floor(minutes / 60)
+  const mins = minutes % 60
+  return mins > 0 ? t('durationHourMin', { hours, mins }) : t('durationHour', { hours })
+}
+
+/**
+ * 解析搜索框自然时长或截止时刻：
+ * - 纯整数分钟（5~720）：如 `45`
+ * - 带单位分钟（1~720）：如 `45m`、`90min`、`90分钟`
+ * - 小时/小数小时（1~720 分钟）：如 `1.5h`、`2hr`、`1.5小时`
+ * - 复合时分（1~720 分钟）：如 `2h30m`、`1h 15m`、`1小时30分`
+ * - 截止时刻（1~1440 分钟，已过今日时刻自动顺延至明日）：如 `18:30`、`9:00`、`至 18:30`、`until 18:30`
+ */
+export function parseCaffeineInput(query: string, now = Date.now()): ParsedCaffeineInput | null {
+  const trimmed = (query || '').trim()
+  if (!trimmed) return null
+
+  // 1. 纯整数分钟（保持 5~720 边界）
+  const bareMinutes = parseCustomCaffeineMinutes(trimmed)
+  if (bareMinutes !== null) {
+    return { minutes: bareMinutes, kind: 'minutes' }
+  }
+
+  // 2. 截止时刻：18:30 / 18：30 / 至 18:30 / 到 18:30 / until 18:30
+  const untilMatch = trimmed.match(/^(?:(?:至|到|直到|until|to)\s*)?(\d{1,2})[:：](\d{2})$/i)
+  if (untilMatch) {
+    const hour = Number(untilMatch[1])
+    const minute = Number(untilMatch[2])
+    if (hour < 0 || hour > 23 || minute < 0 || minute > 59) return null
+    const target = new Date(now)
+    target.setHours(hour, minute, 0, 0)
+    let isNextDay = false
+    if (target.getTime() <= now) {
+      target.setDate(target.getDate() + 1)
+      isNextDay = true
+    }
+    const diffMinutes = Math.ceil((target.getTime() - now) / 60_000)
+    if (diffMinutes < 1 || diffMinutes > MAX_UNTIL_MINUTES) return null
+    return {
+      minutes: diffMinutes,
+      kind: 'until',
+      targetTimeText: `${pad2(hour)}:${pad2(minute)}`,
+      isNextDay
+    }
+  }
+
+  // 3. 复合时分：2h30m / 1h 15m / 1小时30分 / 2小时15分钟
+  const compoundMatch = trimmed.match(/^(\d+)\s*(?:h|hr|hrs|hour|hours|小时|时)\s*(\d+)\s*(?:m|min|mins|minute|minutes|分钟|分)?$/i)
+  if (compoundMatch) {
+    const hours = Number(compoundMatch[1])
+    const mins = Number(compoundMatch[2])
+    const total = hours * 60 + mins
+    if (!Number.isSafeInteger(total) || total < 1 || total > CUSTOM_CAFFEINE_MAX_MINUTES) return null
+    return { minutes: total, kind: 'duration' }
+  }
+
+  // 4. 小时（支持小数）：1.5h / 2h / 0.5小时
+  const hoursMatch = trimmed.match(/^(\d+(?:\.\d+)?)\s*(?:h|hr|hrs|hour|hours|小时|时)$/i)
+  if (hoursMatch) {
+    const hours = Number(hoursMatch[1])
+    if (!Number.isFinite(hours) || hours <= 0) return null
+    const total = Math.round(hours * 60)
+    if (!Number.isSafeInteger(total) || total < 1 || total > CUSTOM_CAFFEINE_MAX_MINUTES) return null
+    return { minutes: total, kind: 'duration' }
+  }
+
+  // 5. 带单位分钟：45m / 90min / 90分钟 / 3m
+  const minsMatch = trimmed.match(/^(\d+)\s*(?:m|min|mins|minute|minutes|分钟|分)$/i)
+  if (minsMatch) {
+    const total = Number(minsMatch[1])
+    if (!Number.isSafeInteger(total) || total < 1 || total > CUSTOM_CAFFEINE_MAX_MINUTES) return null
+    return { minutes: total, kind: 'duration' }
+  }
+
+  return null
+}
+
+export async function loadSavedCaffeineMode(): Promise<CaffeineMode> {
+  try {
+    const saved = await LocalStorage.getItem<string>(CAFFEINE_MODE_STORAGE_KEY)
+    return saved === 'system' ? 'system' : 'display'
+  } catch {
+    return 'display'
+  }
+}
+
+export async function saveCaffeineMode(mode: CaffeineMode): Promise<void> {
+  if (mode !== 'display' && mode !== 'system') return
+  try {
+    await LocalStorage.setItem(CAFFEINE_MODE_STORAGE_KEY, mode)
+  } catch {
+    // 持久化失败不影响主流程
+  }
 }
 
 export function getCaffeinePresets(): ReadonlyArray<CaffeinePreset> {

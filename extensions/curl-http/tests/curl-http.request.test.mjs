@@ -1,7 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHost } from '../../shared/test-harness.mjs'
-import { executeCurlRequest, parseCurlCommand } from '../dist/curl-service.js'
+import {
+  executeCurlRequest,
+  parseCurlCommand,
+  buildCurlCommand,
+  buildParsedRequestFromForm,
+  generateCodeFromCurl,
+} from '../dist/curl-service.js'
+import { upsertHistoryEntry, MAX_HISTORY_ITEMS } from '../dist/history-service.js'
 
 const host = createHost()
 test.beforeEach(() => host.reset())
@@ -72,4 +79,53 @@ test('宿主通道缺失时不回退到有 CORS 限制的页面 fetch', async ()
   } finally {
     globalThis.window = previousWindow
   }
+})
+
+test('宿主返回 responseHeaders 时如实保留并支持数组头合并', async () => {
+  host.ipc.network_http_request = async () => ({
+    success: true,
+    data: {
+      statusCode: 200,
+      statusText: 'OK',
+      body: '{"ok":true}',
+      responseHeaders: {
+        'content-type': 'application/json',
+        'set-cookie': ['a=1', 'b=2'],
+      },
+    },
+  })
+  const result = await executeCurlRequest(parseCurlCommand('https://example.test/headers'))
+  assert.equal(result.responseHeaders['content-type'], 'application/json')
+  assert.equal(result.responseHeaders['set-cookie'], 'a=1, b=2')
+})
+
+test('buildCurlCommand 与 Form 构造支持单引号/多行 JSON 无损往返，历史最多保留 30 条并去重', () => {
+  const { parsed, timeoutMs } = buildParsedRequestFromForm({
+    method: 'PATCH',
+    url: 'https://api.example.test/v2/users/42?lang=zh',
+    headersText: "Content-Type: application/json\nX-Note: it's ok",
+    body: '{\n  "role": "maintainer"\n}',
+    timeoutMs: '20000',
+  })
+  assert.equal(timeoutMs, 20000)
+  const cmd = buildCurlCommand(parsed)
+  const reparsed = parseCurlCommand(cmd)
+  assert.equal(reparsed.method, 'PATCH')
+  assert.equal(reparsed.url, parsed.url)
+  assert.equal(reparsed.headers['X-Note'], "it's ok")
+  assert.equal(reparsed.body, parsed.body)
+  assert.match(generateCodeFromCurl(parsed, 'curl'), /curl -X PATCH/)
+
+  // 历史上限 30 条且相同请求去重置顶
+  let list = []
+  for (let i = 0; i < 35; i++) {
+    const req = parseCurlCommand(`https://example.test/item/${i}`)
+    list = upsertHistoryEntry(list, req, { now: 1000 + i })
+  }
+  assert.equal(list.length, MAX_HISTORY_ITEMS)
+  assert.equal(list[0].url, 'https://example.test/item/34')
+  const dupReq = parseCurlCommand('https://example.test/item/10')
+  list = upsertHistoryEntry(list, dupReq, { now: 9999 })
+  assert.equal(list.length, MAX_HISTORY_ITEMS)
+  assert.equal(list[0].url, 'https://example.test/item/10')
 })

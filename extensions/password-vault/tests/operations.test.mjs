@@ -2,7 +2,7 @@ import test, { beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { getDeclarativeBridge } from '@ztools/declarative-ui'
 import { createHost, mount, mountPushed, tick } from '../../shared/test-harness.mjs'
-import Vault, { encryptVaultEntries, decryptVaultEntries, createVaultEntry, commands } from '../dist/index.js'
+import Vault, { encryptVaultEntries, decryptVaultEntries, createVaultEntry, commands, resolveOpenableUrl } from '../dist/index.js'
 const key = 'ztools.password-vault.envelope.v1', password = 'audit-only-passphrase'
 let host, views, originalEntry
 beforeEach(async () => {
@@ -178,4 +178,107 @@ test('导出加密备份 JSON：仅导出加密信封密文，绝不含明文，
   assert.equal(host.lastToast().style, 'SUCCESS')
   const lockedParsed = JSON.parse(host.clipboard.text)
   assert.deepEqual(await decryptVaultEntries(password, lockedParsed), [originalEntry])
+})
+
+test('锁定态支持加密备份恢复：校验密码失败不覆写，确认替换后原子恢复并解锁', async () => {
+  const backupEntry = createVaultEntry({
+    title: 'GitHub 恢复账号',
+    category: 'login',
+    username: 'restored-user',
+    endpoint: 'github.com/settings',
+    secretPlain: 'restored-secret-999',
+    note: 'restored-note'
+  })
+  const backupPassword = 'backup-master-passphrase'
+  const backupJson = JSON.stringify(await encryptVaultEntries(backupPassword, [backupEntry]))
+
+  const v = await mount(Vault, host); views.push(v)
+  const importAction = v.actions().find(a => a.props.title === '导入加密备份恢复')
+  assert.equal(importAction.type, 'Action.Push')
+  host.pushed.push(importAction.props.target); await tick()
+  const importForm = await form()
+
+  // 1. 密码错误时拒绝恢复，原库不变
+  const before = host.storage.get(key)
+  await importForm.fill('backupJson', backupJson)
+  await importForm.fill('backupPassword', 'wrong-backup-password')
+  await importForm.run(null, '解密验证并恢复保险箱')
+  assert.equal(host.storage.get(key), before)
+  assert.equal(host.lastToast().style, 'FAILURE')
+
+  // 2. 已有保险箱时取消二次确认，原库不变
+  host.setConfirm(false)
+  await importForm.fill('backupPassword', backupPassword)
+  await importForm.run(null, '解密验证并恢复保险箱')
+  assert.equal(host.storage.get(key), before)
+  assert.equal(host.confirms.length, 1)
+
+  // 3. 确认替换后成功恢复并解锁
+  host.setConfirm(true)
+  await importForm.run(null, '解密验证并恢复保险箱')
+  assert.equal(host.lastToast().style, 'SUCCESS')
+  assert.ok(v.item(backupEntry.id))
+  assert.equal(v.tree().props.isShowingDetail, true)
+  const restored = await decryptVaultEntries(backupPassword, JSON.parse(JSON.parse(host.storage.get(key))))
+  assert.deepEqual(restored, [backupEntry])
+})
+
+test('解锁态支持网址直开安全校验、掩码 Detail、修改主密码与空库零假数据', async () => {
+  assert.equal(resolveOpenableUrl('https://github.com/login'), 'https://github.com/login')
+  assert.equal(resolveOpenableUrl('github.com'), 'https://github.com/')
+  assert.equal(resolveOpenableUrl('javascript:alert(1)'), null)
+  assert.equal(resolveOpenableUrl('file:///etc/passwd'), null)
+
+  const webEntry = createVaultEntry({
+    title: 'Web 控制台',
+    category: 'login',
+    username: 'admin@example.com',
+    endpoint: 'console.example.com/login',
+    secretPlain: 'web-console-secret',
+    note: 'secret-note'
+  })
+  const unsafeEntry = createVaultEntry({
+    title: '危险协议条目',
+    category: 'server',
+    endpoint: 'javascript:alert(1)',
+    secretPlain: 'server-secret'
+  })
+  await store([webEntry, unsafeEntry])
+  const v = await open()
+
+  // 掩码 Detail 未显明文前绝不泄露密码和备注
+  const webItem = v.item(webEntry.id)
+  const detailText = JSON.stringify(webItem.props.detail)
+  assert.ok(!detailText.includes('web-console-secret'))
+  assert.ok(!detailText.includes('secret-note'))
+  assert.match(detailText, /••••••••••••/)
+
+  // 合法网址提供 OpenInBrowser，危险协议不提供
+  const openAction = v.actions(webItem).find(a => a.props.title === '在浏览器中打开网址')
+  assert.equal(openAction.type, 'Action.OpenInBrowser')
+  assert.equal(openAction.props.url, 'https://console.example.com/login')
+  const unsafeOpenAction = v.actions(v.item(unsafeEntry.id)).find(a => a.props.title === '在浏览器中打开网址')
+  assert.equal(unsafeOpenAction, undefined)
+
+  // 修改主密码：原密码解锁失败，新密码解锁成功
+  const changeAction = v.actions(webItem).find(a => a.props.title === '修改主密码')
+  assert.equal(changeAction.type, 'Action.Push')
+  host.pushed.push(changeAction.props.target); await tick()
+  const changeForm = await form()
+  const nextPwd = 'new-strong-master-2026'
+  await changeForm.fill('currentMasterPassword', password)
+  await changeForm.fill('newMasterPassword', nextPwd)
+  await changeForm.fill('confirmNewMasterPassword', nextPwd)
+  await changeForm.run(null, '验证并重新加密保险箱')
+  assert.equal(host.lastToast().style, 'SUCCESS')
+  const envelopeAfter = JSON.parse(JSON.parse(host.storage.get(key)))
+  await assert.rejects(decryptVaultEntries(password, envelopeAfter))
+  assert.equal((await decryptVaultEntries(nextPwd, envelopeAfter)).length, 2)
+
+  // 空库解锁零假数据
+  await store([])
+  const emptyView = await open()
+  assert.equal(emptyView.tree().props.isShowingDetail, false)
+  assert.ok(emptyView.item('empty-vault'))
+  assert.equal(emptyView.items().length, 1)
 })

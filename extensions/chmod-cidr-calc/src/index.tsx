@@ -6,11 +6,20 @@ import React, {
   Color,
   useState,
   useMemo,
+  useRef,
   useLocale,
   getLocale
 } from '@ztools/declarative-ui'
-import type { CalcMode, ChmodRoleBreakdown } from './types.js'
-import { calculateIpv4Cidr, convertChmod } from './chmod-cidr-service.js'
+import type { CalcMode, ChmodRoleBreakdown, SubnetSplitCount } from './types.js'
+import {
+  calculateIpv4Cidr,
+  splitIpv4Cidr,
+  isIpMembershipQuery,
+  checkIpInCidr,
+  convertChmod,
+  isUmaskQuery,
+  calculateUmask
+} from './chmod-cidr-service.js'
 import { t } from './i18n.js'
 
 export * from './types.js'
@@ -25,6 +34,8 @@ const PRESET_CIDRS = [
   '203.0.113.42/32',
 ]
 
+const SPLIT_OPTIONS: readonly SubnetSplitCount[] = [2, 4, 8]
+
 function getPresetChmods() {
   return [
     { code: '755', desc: t('preset755Desc') },
@@ -33,6 +44,25 @@ function getPresetChmods() {
     { code: '700', desc: t('preset700Desc') },
     { code: '777', desc: t('preset777Desc') },
   ]
+}
+
+function getPresetUmasks() {
+  return [
+    { code: '022', desc: t('presetUmask022Desc') },
+    { code: '027', desc: t('presetUmask027Desc') },
+    { code: '077', desc: t('presetUmask077Desc') },
+  ]
+}
+
+function buildRoleMatrixTable(roles: ChmodRoleBreakdown[]): string {
+  return `${t('chmodTableHeader')}\n| :--- | :---: | :---: | :---: | :---: | :---: |\n${roles
+    .map(
+      (r: ChmodRoleBreakdown) =>
+        `| ${r.role} | \`${r.digit}\` | \`${r.symbolic}\` | ${
+          r.read ? t('chmodAllow') : '-'
+        } | ${r.write ? t('chmodAllow') : '-'} | ${r.execute ? t('chmodAllow') : '-'} |`,
+    )
+    .join('\n')}`
 }
 
 /** 常用网段排除与当前计算结果同一网段的项，避免第一行结果和下面的预设重复 */
@@ -65,9 +95,36 @@ export function ChmodCidrCalcCommand() {
   const locale = useLocale()
   const [mode, setMode] = useState<CalcMode>('cidr')
   const [queryText, setQueryText] = useState<string>('192.168.1.0/24')
+  const [splitParts, setSplitParts] = useState<SubnetSplitCount>(4)
+  const lastQueryByMode = useRef<Record<CalcMode, string>>({
+    cidr: '192.168.1.0/24',
+    chmod: '755',
+  })
+
+  const updateQuery = (nextText: string, nextMode?: CalcMode) => {
+    const targetMode = nextMode ?? mode
+    setQueryText(nextText)
+    lastQueryByMode.current[targetMode] = nextText
+  }
+
+  const membershipQuery = mode === 'cidr' && isIpMembershipQuery(queryText)
+  const umaskQuery = mode === 'chmod' && isUmaskQuery(queryText)
+
+  const membershipState = useMemo(() => {
+    if (!membershipQuery) return null
+    try {
+      const result = checkIpInCidr(queryText)
+      return { ok: true as const, result }
+    } catch (err) {
+      return {
+        ok: false as const,
+        error: err instanceof Error ? err.message : String(err),
+      }
+    }
+  }, [membershipQuery, queryText, locale])
 
   const cidrState = useMemo(() => {
-    if (mode !== 'cidr') return null
+    if (mode !== 'cidr' || membershipQuery) return null
     try {
       const result = calculateIpv4Cidr(queryText)
       return { ok: true as const, result }
@@ -77,10 +134,36 @@ export function ChmodCidrCalcCommand() {
         error: err instanceof Error ? err.message : String(err),
       }
     }
-  }, [mode, queryText, locale])
+  }, [mode, membershipQuery, queryText, locale])
+
+  const splitState = useMemo(() => {
+    if (!cidrState || !cidrState.ok) return null
+    try {
+      const result = splitIpv4Cidr(`${cidrState.result.networkAddress}/${cidrState.result.prefixLength}`, splitParts)
+      return { ok: true as const, result }
+    } catch (err) {
+      return {
+        ok: false as const,
+        error: err instanceof Error ? err.message : String(err),
+      }
+    }
+  }, [cidrState, splitParts, locale])
+
+  const umaskState = useMemo(() => {
+    if (!umaskQuery) return null
+    try {
+      const result = calculateUmask(queryText)
+      return { ok: true as const, result }
+    } catch (err) {
+      return {
+        ok: false as const,
+        error: err instanceof Error ? err.message : String(err),
+      }
+    }
+  }, [umaskQuery, queryText, locale])
 
   const chmodState = useMemo(() => {
-    if (mode !== 'chmod') return null
+    if (mode !== 'chmod' || umaskQuery) return null
     try {
       const result = convertChmod(queryText)
       return { ok: true as const, result }
@@ -90,7 +173,23 @@ export function ChmodCidrCalcCommand() {
         error: err instanceof Error ? err.message : String(err),
       }
     }
-  }, [mode, queryText, locale])
+  }, [mode, umaskQuery, queryText, locale])
+
+  const filterBar = useMemo(() => {
+    if (mode === 'cidr' && cidrState?.ok) {
+      return {
+        actions: SPLIT_OPTIONS.map((parts) => ({
+          id: `split-${parts}`,
+          label: t('splitBtnLabel', { parts }),
+          title: t('splitBtnTitle', { parts }),
+          icon: Icon.List,
+          style: splitParts === parts ? ('primary' as const) : ('secondary' as const),
+          onAction: () => setSplitParts(parts),
+        })),
+      }
+    }
+    return undefined
+  }, [mode, cidrState, splitParts, locale])
 
   return (
     <List
@@ -101,17 +200,26 @@ export function ChmodCidrCalcCommand() {
           : t('searchPlaceholderChmod')
       }
       searchText={queryText}
+      filterBar={filterBar}
       onSearchTextChange={(val: string) => {
-        setQueryText(val)
         const trimmed = (val || '').trim()
+        let resolvedMode = mode
         if (trimmed) {
-          if (/^chmod(?:[ \t]|$)/.test(trimmed) || /^[0-7]{3,4}$/.test(trimmed) || /^(?:[dlcbps-][rwxstST-]{9}[@+.]?|[rwxstST-]{9})$/.test(trimmed)) {
-            setMode('chmod')
-          } else if (trimmed.includes('.') || trimmed.includes('/')) {
-            setMode('cidr')
-
+          if (
+            /^umask(?:\s+|$)/i.test(trimmed) ||
+            /^chmod(?:[ \t]|$)/.test(trimmed) ||
+            /^[0-7]{3,4}$/.test(trimmed) ||
+            /^(?:[dlcbps-][rwxstST-]{9}[@+.]?|[rwxstST-]{9})$/.test(trimmed)
+          ) {
+            resolvedMode = 'chmod'
+          } else if (trimmed.includes('.') || trimmed.includes('/') || isIpMembershipQuery(trimmed)) {
+            resolvedMode = 'cidr'
           }
         }
+        if (resolvedMode !== mode) {
+          setMode(resolvedMode)
+        }
+        updateQuery(val, resolvedMode)
       }}
       searchBarAccessory={
         <List.Dropdown
@@ -119,8 +227,9 @@ export function ChmodCidrCalcCommand() {
           value={mode}
           onChange={(val: string) => {
             const nextMode = val as CalcMode
+            lastQueryByMode.current[mode] = queryText
             setMode(nextMode)
-            setQueryText(nextMode === 'cidr' ? '192.168.1.0/24' : '755')
+            setQueryText(lastQueryByMode.current[nextMode] ?? (nextMode === 'cidr' ? '192.168.1.0/24' : '755'))
           }}
         >
           <List.Dropdown.Item title={t('modeCidrTitle')} value="cidr" />
@@ -128,6 +237,105 @@ export function ChmodCidrCalcCommand() {
         </List.Dropdown>
       }
     >
+      {mode === 'cidr' && membershipState && !membershipState.ok && (
+        <List.Section title={t('sectionIpMembership')}>
+          <List.Item
+            id="cidr-error"
+            title={t('cidrErrorTitle')}
+            subtitle={membershipState.error}
+            icon={Icon.ExclamationMark}
+            accessories={[{ tag: t('tagInputError') }]}
+            detail={
+              <List.Item.Detail
+                markdown={t('cidrErrorMd', { error: membershipState.error })}
+              />
+            }
+          />
+        </List.Section>
+      )}
+
+      {mode === 'cidr' && membershipState && membershipState.ok && (
+        <List.Section title={t('sectionIpMembership')}>
+          <List.Item
+            id="ip-membership-main"
+            title={`${membershipState.result.ipAddress} in ${membershipState.result.cidr}`}
+            subtitle={
+              membershipState.result.isMember
+                ? t('ipMembershipInSub', { ip: membershipState.result.ipAddress, cidr: membershipState.result.cidr })
+                : t('ipMembershipOutSub', { ip: membershipState.result.ipAddress, cidr: membershipState.result.cidr })
+            }
+            icon={membershipState.result.isMember ? Icon.Check : Icon.ExclamationMark}
+            accessories={[
+              membershipState.result.isMember
+                ? { tag: t('tagInSubnet') }
+                : { tag: { value: t('tagOutOfSubnet'), color: Color.Red } },
+            ]}
+            detail={
+              <List.Item.Detail
+                markdown={
+                  membershipState.result.isMember
+                    ? t('ipMembershipMdIn', {
+                        ip: membershipState.result.ipAddress,
+                        cidr: membershipState.result.cidr,
+                        scope: membershipState.result.addressScope,
+                      })
+                    : t('ipMembershipMdOut', {
+                        ip: membershipState.result.ipAddress,
+                        cidr: membershipState.result.cidr,
+                        scope: membershipState.result.addressScope,
+                      })
+                }
+                metadata={
+                  <List.Item.Detail.Metadata>
+                    <List.Item.Detail.Metadata.Label title={t('metaTargetIp')} text={membershipState.result.ipAddress} />
+                    <List.Item.Detail.Metadata.Label title={t('metaTargetCidr')} text={membershipState.result.cidr} />
+                    <List.Item.Detail.Metadata.Label
+                      title={t('metaIpRole')}
+                      text={
+                        !membershipState.result.isMember
+                          ? t('ipRoleOutside')
+                          : membershipState.result.isNetworkAddress
+                            ? t('ipRoleNetwork')
+                            : membershipState.result.isBroadcastAddress
+                              ? t('ipRoleBroadcast')
+                              : t('ipRoleHost', { offset: membershipState.result.offsetInSubnet ?? 0 })
+                      }
+                    />
+                    <List.Item.Detail.Metadata.Separator />
+                    <List.Item.Detail.Metadata.Label
+                      title={t('metaUsableRange')}
+                      text={`${membershipState.result.firstUsableIp} ~ ${membershipState.result.lastUsableIp}`}
+                    />
+                    <List.Item.Detail.Metadata.Label title={t('metaNetmask')} text={membershipState.result.netmask} />
+                  </List.Item.Detail.Metadata>
+                }
+              />
+            }
+            actions={
+              <ActionPanel>
+                <Action.CopyToClipboard
+                  title={t('actionCopyMembership')}
+                  content={
+                    membershipState.result.isMember
+                      ? t('ipMembershipInSub', { ip: membershipState.result.ipAddress, cidr: membershipState.result.cidr })
+                      : t('ipMembershipOutSub', { ip: membershipState.result.ipAddress, cidr: membershipState.result.cidr })
+                  }
+                />
+                <Action.CopyToClipboard
+                  title={t('actionCopyCidr')}
+                  content={membershipState.result.cidr}
+                />
+                <Action.Paste
+                  title={t('actionPasteTerminal')}
+                  content={membershipState.result.cidr}
+                  shortcut={{ modifiers: ['ctrl'], key: 'return' }}
+                />
+              </ActionPanel>
+            }
+          />
+        </List.Section>
+      )}
+
       {mode === 'cidr' && cidrState && !cidrState.ok && (
         <List.Section title={t('sectionCidrError')}>
           <List.Item
@@ -189,9 +397,97 @@ export function ChmodCidrCalcCommand() {
                   title={t('actionCopyCidr')}
                   content={`${cidrState.result.networkAddress}/${cidrState.result.prefixLength}`}
                 />
+                <Action.Paste
+                  title={t('actionPasteTerminal')}
+                  content={`${cidrState.result.networkAddress}/${cidrState.result.prefixLength}`}
+                  shortcut={{ modifiers: ['ctrl'], key: 'return' }}
+                />
               </ActionPanel>
             }
           />
+
+          {splitState && (
+            <List.Item
+              id="cidr-subnet-split"
+              title={
+                splitState.ok
+                  ? t('splitPreviewTitle', {
+                      parts: splitState.result.parts,
+                      prefix: splitState.result.childPrefixLength,
+                    })
+                  : t('splitPreviewTitle', {
+                      parts: splitParts,
+                      prefix: cidrState.result.prefixLength + (splitParts === 2 ? 1 : splitParts === 4 ? 2 : 3),
+                    })
+              }
+              subtitle={
+                splitState.ok
+                  ? t('splitPreviewSub', {
+                      usable: splitState.result.usableHostsPerSubnet.toLocaleString(getLocale()),
+                    })
+                  : t('splitPreviewCannotSub', {
+                      prefix: cidrState.result.prefixLength,
+                      parts: splitParts,
+                    })
+              }
+              icon={Icon.List}
+              detail={
+                <List.Item.Detail
+                  markdown={
+                    splitState.ok
+                      ? `${t('splitDetailMdHeader', {
+                          parent: splitState.result.parentCidr,
+                          parts: splitState.result.parts,
+                          prefix: splitState.result.childPrefixLength,
+                          usable: splitState.result.usableHostsPerSubnet.toLocaleString(getLocale()),
+                        })}\n${splitState.result.subnets
+                          .map(
+                            (sub) =>
+                              `| ${sub.index} | \`${sub.cidr}\` | \`${sub.firstUsableIp} ~ ${sub.lastUsableIp}\` | \`${sub.broadcastAddress}\` |`,
+                          )
+                          .join('\n')}`
+                      : t('splitCannotMd', {
+                          parent: `${cidrState.result.networkAddress}/${cidrState.result.prefixLength}`,
+                          prefix: cidrState.result.prefixLength,
+                          parts: splitParts,
+                          needed: cidrState.result.prefixLength + (splitParts === 2 ? 1 : splitParts === 4 ? 2 : 3),
+                        })
+                  }
+                />
+              }
+              actions={
+                splitState.ok ? (
+                  <ActionPanel>
+                    <Action.CopyToClipboard
+                      title={t('actionCopySplitList', { parts: splitState.result.parts })}
+                      content={splitState.result.subnets.map((s) => s.cidr).join('\n')}
+                    />
+                    <Action.Paste
+                      title={t('actionPasteTerminal')}
+                      content={splitState.result.subnets.map((s) => s.cidr).join('\n')}
+                      shortcut={{ modifiers: ['ctrl'], key: 'return' }}
+                    />
+                    {SPLIT_OPTIONS.filter((p) => p !== splitParts).map((p) => (
+                      <Action
+                        key={`switch-split-${p}`}
+                        title={t('splitBtnTitle', { parts: p })}
+                        icon={Icon.List}
+                        onAction={() => setSplitParts(p)}
+                      />
+                    ))}
+                    {splitState.result.subnets.map((sub) => (
+                      <Action
+                        key={`load-sub-${sub.cidr}`}
+                        title={t('actionLoadSubnet', { cidr: sub.cidr })}
+                        icon={Icon.Play}
+                        onAction={() => updateQuery(sub.cidr, 'cidr')}
+                      />
+                    ))}
+                  </ActionPanel>
+                ) : undefined
+              }
+            />
+          )}
 
           {presetCidrsExcluding(cidrState.result.networkAddress, cidrState.result.prefixLength).map((preset: string) => (
             <List.Item
@@ -205,12 +501,116 @@ export function ChmodCidrCalcCommand() {
                   <Action
                     title={t('actionCalcPreset', { preset })}
                     icon={Icon.Play}
-                    onAction={() => setQueryText(preset)}
+                    onAction={() => updateQuery(preset, 'cidr')}
                   />
                 </ActionPanel>
               }
             />
           ))}
+        </List.Section>
+      )}
+
+      {mode === 'chmod' && umaskState && !umaskState.ok && (
+        <List.Section title={t('sectionUmaskResult')}>
+          <List.Item
+            id="chmod-error"
+            title={t('chmodErrorTitle')}
+            subtitle={umaskState.error}
+            icon={Icon.ExclamationMark}
+            accessories={[{ tag: t('tagFormatError') }]}
+            detail={
+              <List.Item.Detail
+                markdown={t('chmodErrorMd', { error: umaskState.error })}
+              />
+            }
+          />
+        </List.Section>
+      )}
+
+      {mode === 'chmod' && umaskState && umaskState.ok && (
+        <List.Section title={t('sectionUmaskResult')}>
+          <List.Item
+            id="umask-main"
+            title={t('umaskMainTitle', {
+              umask: umaskState.result.umask,
+              dir: umaskState.result.dirOctal,
+              file: umaskState.result.fileOctal,
+            })}
+            subtitle={t('umaskMainSub', {
+              dirSym: umaskState.result.dirSymbolic,
+              fileSym: umaskState.result.fileSymbolic,
+            })}
+            icon={Icon.Shield}
+            accessories={[{ tag: umaskState.result.umask }]}
+            detail={
+              <List.Item.Detail
+                markdown={t('umaskDetailMd', {
+                  umask: umaskState.result.umask,
+                  dir: umaskState.result.dirOctal,
+                  dirSym: umaskState.result.dirSymbolic,
+                  file: umaskState.result.fileOctal,
+                  fileSym: umaskState.result.fileSymbolic,
+                  dirTable: buildRoleMatrixTable(umaskState.result.dirRoles),
+                  fileTable: buildRoleMatrixTable(umaskState.result.fileRoles),
+                  cmd: umaskState.result.umaskCommand,
+                })}
+                metadata={
+                  <List.Item.Detail.Metadata>
+                    <List.Item.Detail.Metadata.Label
+                      title={t('metaDirDefault')}
+                      text={`${umaskState.result.dirOctal} (${umaskState.result.dirSymbolic})`}
+                    />
+                    <List.Item.Detail.Metadata.Label
+                      title={t('metaFileDefault')}
+                      text={`${umaskState.result.fileOctal} (${umaskState.result.fileSymbolic})`}
+                    />
+                  </List.Item.Detail.Metadata>
+                }
+              />
+            }
+            actions={
+              <ActionPanel>
+                <Action.CopyToClipboard
+                  title={t('actionCopyUmaskCmd')}
+                  content={umaskState.result.umaskCommand}
+                />
+                <Action.Paste
+                  title={t('actionPasteTerminal')}
+                  content={umaskState.result.umaskCommand}
+                  shortcut={{ modifiers: ['ctrl'], key: 'return' }}
+                />
+                <Action.CopyToClipboard
+                  title={t('actionCopyDirOctal', { octal: umaskState.result.dirOctal })}
+                  content={umaskState.result.dirOctal}
+                />
+                <Action.CopyToClipboard
+                  title={t('actionCopyFileOctal', { octal: umaskState.result.fileOctal })}
+                  content={umaskState.result.fileOctal}
+                />
+              </ActionPanel>
+            }
+          />
+
+          {getPresetUmasks()
+            .filter((item) => `0${item.code}` !== umaskState.result.umask)
+            .map((item) => (
+              <List.Item
+                key={`preset-umask-${item.code}`}
+                id={`preset-umask-${item.code}`}
+                title={`umask ${item.code}`}
+                subtitle={item.desc}
+                icon={Icon.Key}
+                actions={
+                  <ActionPanel>
+                    <Action
+                      title={t('actionViewUmask', { code: item.code })}
+                      icon={Icon.Play}
+                      onAction={() => updateQuery(`umask ${item.code}`, 'chmod')}
+                    />
+                  </ActionPanel>
+                }
+              />
+            ))}
         </List.Section>
       )}
 
@@ -249,19 +649,17 @@ export function ChmodCidrCalcCommand() {
                   chmodState.result.securityWarning
                     ? `> **${chmodState.result.securityWarning}**\n\n`
                     : ''
-                }${t('chmodTableHeader')}\n| :--- | :---: | :---: | :---: | :---: | :---: |\n${chmodState.result.roles
-                  .map(
-                    (r: ChmodRoleBreakdown) =>
-                      `| ${r.role} | \`${r.digit}\` | \`${r.symbolic}\` | ${
-                        r.read ? t('chmodAllow') : '-'
-                      } | ${r.write ? t('chmodAllow') : '-'} | ${r.execute ? t('chmodAllow') : '-'} |`,
-                  )
-                  .join('\n')}\n\n${t('chmodCommandsTitle')}\n\`\`\`bash\n${
+                }${buildRoleMatrixTable(chmodState.result.roles)}\n\n${t('chmodCommandsTitle')}\n\`\`\`bash\n${
                   chmodState.result.chmodCommand
                 }\n${chmodState.result.chmodRecursiveCommand}\n\`\`\``}
                 metadata={
                   <List.Item.Detail.Metadata>
-                    <List.Item.Detail.Metadata.Label title={t('metaSpecialBits')} text={chmodState.result.specialBits.join(" / ") || t('metaNone')} />
+                    <List.Item.Detail.Metadata.Label title={t('metaSpecialBits')} text={chmodState.result.specialBits.join(' / ') || t('metaNone')} />
+                    <List.Item.Detail.Metadata.Label title={t('metaImpliedDirUmask')} text={`0${chmodState.result.impliedDirUmask}`} />
+                    <List.Item.Detail.Metadata.Label
+                      title={t('metaImpliedFileUmask')}
+                      text={chmodState.result.impliedFileUmask ? `0${chmodState.result.impliedFileUmask}` : t('metaFileUmaskNa')}
+                    />
                   </List.Item.Detail.Metadata>
                 }
               />
@@ -272,6 +670,11 @@ export function ChmodCidrCalcCommand() {
                   title={t('actionCopyChmodCmd')}
                   content={chmodState.result.chmodCommand}
                 />
+                <Action.Paste
+                  title={t('actionPasteTerminal')}
+                  content={chmodState.result.chmodCommand}
+                  shortcut={{ modifiers: ['ctrl'], key: 'return' }}
+                />
                 <Action.CopyToClipboard
                   title={t('actionCopyOctal')}
                   content={chmodState.result.octal}
@@ -279,6 +682,11 @@ export function ChmodCidrCalcCommand() {
                 <Action.CopyToClipboard
                   title={t('actionCopySymbolic')}
                   content={chmodState.result.symbolic}
+                />
+                <Action
+                  title={t('actionViewUmask', { code: chmodState.result.impliedDirUmask })}
+                  icon={Icon.Key}
+                  onAction={() => updateQuery(`umask ${chmodState.result.impliedDirUmask}`, 'chmod')}
                 />
               </ActionPanel>
             }
@@ -298,7 +706,7 @@ export function ChmodCidrCalcCommand() {
                   <Action
                     title={t('actionViewChmodDetail', { code: item.code })}
                     icon={Icon.Play}
-                    onAction={() => setQueryText(item.code)}
+                    onAction={() => updateQuery(item.code, 'chmod')}
                   />
                   <Action.CopyToClipboard
                     title={t('actionCopyChmodCode', { code: item.code })}

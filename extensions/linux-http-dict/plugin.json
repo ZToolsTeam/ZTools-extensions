@@ -1,7 +1,7 @@
 {
   "id": "linux-http-dict",
   "name": "命令与状态码",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "minAppVersion": "1.1.8.0",
   "description": "离线速查 Linux 常用命令示例、常见 HTTP 状态码含义与排查步骤、常用服务默认端口",
   "author": "ZTools Team",

@@ -17,18 +17,24 @@ import {
   formatUuid,
   generateUuidBatch,
   isUuidVersion,
+  parseIdentifier,
   type UuidVersion,
-  type UuidFormat
+  type UuidFormat,
+  type ParsedIdentifier
 } from "./uuid-logic.js";
 
 export {
   generateUuidV1,
   generateUuidV4,
   generateUuidV7,
+  generateUlid,
+  generateNanoId,
   formatUuid,
   generateUuidBatch,
+  parseIdentifier,
   type UuidVersion,
-  type UuidFormat
+  type UuidFormat,
+  type ParsedIdentifier
 } from "./uuid-logic.js";
 
 const DEFAULT_BATCH_COUNT = 5;
@@ -45,7 +51,15 @@ const FORMAT_EXAMPLES: Record<UuidFormat, string> = {
 function versionLabel(version: UuidVersion): string {
   if (version === "v7") return t("uuidVersionV7");
   if (version === "v1") return t("uuidVersionV1");
+  if (version === "ulid") return t("uuidVersionUlid");
+  if (version === "nanoid") return t("uuidVersionNanoid");
   return t("uuidVersionV4");
+}
+
+function versionBadge(version: UuidVersion): string {
+  if (version === "ulid") return "ULID";
+  if (version === "nanoid") return "NanoID";
+  return version.toUpperCase();
 }
 
 function formatLabel(format: UuidFormat): string {
@@ -144,7 +158,7 @@ function buildResultItems(params: BuildResultItemsParams) {
     List.Item({
       id: `uuid-item-${index}`,
       title: uuid,
-      subtitle: `#${index + 1} · ${version.toUpperCase()}`,
+      subtitle: `#${index + 1} · ${versionBadge(version)}`,
       icon: Icon.Key,
       accessories: [{ text: currentFormatLabel }, { text: t("uuidEnterCopyHint") }],
       actions: ActionPanel({ title: t("actionsTitle") }, [
@@ -178,6 +192,59 @@ function buildResultItems(params: BuildResultItemsParams) {
   );
 }
 
+function buildParsedSection(parsed: ParsedIdentifier, onCopySingle: (value: string) => Promise<void>) {
+  const details: string[] = [];
+  if (parsed.timestampIso !== undefined && parsed.timestampMs !== undefined) {
+    details.push(t("uuidParsedTimeMeta", { iso: parsed.timestampIso, ms: parsed.timestampMs }));
+  }
+  if (parsed.variant) {
+    details.push(t("uuidParsedVariantMeta", { variant: parsed.variant }));
+  }
+  if (parsed.entropyBits !== undefined) {
+    details.push(t("uuidParsedEntropyMeta", { bits: parsed.entropyBits }));
+  }
+  if (parsed.node) {
+    details.push(t("uuidParsedNodeMeta", { node: parsed.node }));
+  }
+
+  const parsedActions = [
+    Action({
+      title: t("uuidParsedCopyCanonical"),
+      icon: Icon.CopyClipboard,
+      onAction: () => onCopySingle(parsed.canonical)
+    }),
+    ...(parsed.timestampIso
+      ? [
+          Action({
+            title: t("uuidParsedCopyTimestamp"),
+            icon: Icon.Clock,
+            onAction: () => onCopySingle(parsed.timestampIso!)
+          })
+        ]
+      : []),
+    ...(parsed.timestampMs !== undefined
+      ? [
+          Action({
+            title: t("uuidParsedCopyEpochMs"),
+            icon: Icon.Clock,
+            onAction: () => onCopySingle(String(parsed.timestampMs))
+          })
+        ]
+      : [])
+  ];
+
+  return List.Section({ title: t("uuidSectionParsed") }, [
+    List.Item({
+      id: "uuid-parsed-result",
+      title: `${parsed.label} · ${parsed.canonical}`,
+      subtitle: details.join(" | "),
+      icon: Icon.MagnifyingGlass,
+      accessories: [{ tag: parsed.label }],
+      actions: ActionPanel({ title: t("actionsTitle") }, parsedActions)
+    })
+  ]);
+}
+
 export default function GenUuidCommand() {
   useLocale();
   const [version, setVersion] = useState<UuidVersion>("v4");
@@ -188,9 +255,10 @@ export default function GenUuidCommand() {
   const [rawUuids, setRawUuids] = useState<string[]>(initial.uuids);
   const [error, setError] = useState<string>(initial.error);
 
-  const formattedUuids = rawUuids.map((id) => formatUuid(id, format));
+  const formattedUuids = rawUuids.map((id) => formatUuid(id, format, version));
   const trimmed = searchText.trim();
   const isNumericInput = trimmed.length > 0 && NUMERIC_INPUT_RE.test(trimmed);
+  const parsedIdentifier = !isNumericInput && trimmed ? parseIdentifier(trimmed) : null;
 
   const regenerate = async (
     nextCount: number | string = count,
@@ -205,7 +273,7 @@ export default function GenUuidCommand() {
       if (!silent) {
         await showToast(
           Toast.Style.Success,
-          t("uuidRegeneratedToast", { count: fresh.length, version: nextVersion.toUpperCase() })
+          t("uuidRegeneratedToast", { count: fresh.length, version: versionBadge(nextVersion) })
         );
       }
     } catch (err: unknown) {
@@ -266,7 +334,7 @@ export default function GenUuidCommand() {
     await showToast(Toast.Style.Success, t("uuidCopiedAllToast", { count: list.length }));
   };
 
-  const displayUuids = isNumericInput
+  const displayUuids = isNumericInput || parsedIdentifier
     ? formattedUuids
     : formattedUuids.filter((item) =>
         trimmed ? item.toLowerCase().includes(trimmed.toLowerCase()) : true
@@ -314,11 +382,12 @@ export default function GenUuidCommand() {
       )
     },
     [
+      ...(parsedIdentifier ? [buildParsedSection(parsedIdentifier, handleCopySingle)] : []),
       List.Section(
         {
           title: t("uuidSectionResults", {
             count: displayUuids.length,
-            version: version.toUpperCase(),
+            version: versionBadge(version),
             format: currentFormatLabel
           })
         },

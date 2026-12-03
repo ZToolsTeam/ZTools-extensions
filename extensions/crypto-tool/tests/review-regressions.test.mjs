@@ -102,3 +102,58 @@ test('hmac 命令直接打开 HMAC 表单，结果与 Node 标准实现一致', 
     assert.equal(host.clipboard.text, createHmac('sha256', 'k').update('消息😀').digest('hex'))
   } finally { form.unmount() }
 })
+
+test('filterBar 显式 [选择文件] 与 [读剪贴板] 入口及本地文件哈希 + 剪贴板校验值自动比对', async () => {
+  const { createHash } = await import('node:crypto')
+  const { Color } = await import('@ztools/declarative-ui')
+  const fileBytes = Buffer.from('hello-ztools-file-payload')
+  const expectedSha256 = createHash('sha256').update(fileBytes).digest('hex')
+  const expectedMd5 = createHash('md5').update(fileBytes).digest('hex')
+
+  const origElectron = globalThis.window?.__ztoolsElectron
+  globalThis.window = globalThis.window || {}
+  globalThis.window.__ztoolsElectron = {
+    transport: {
+      methods: {
+        window_show_open_dialog: async () => ({ success: true, data: { canceled: false, filePath: 'D:/downloads/demo.bin' } }),
+        filesystem_read_file: async () => ({ success: true, data: { content: fileBytes.toString('base64') } })
+      }
+    }
+  }
+
+  const view = await mount(Command)
+  try {
+    const barActions = view.tree().props.filterBar?.actions || []
+    assert.deepEqual(barActions.map((a) => a.id), ['pick-file', 'read-clipboard'])
+
+    // 剪贴板预置官方 SHA-256（带 sha256: 前缀）-> 选择文件后自动比对命中
+    host.clipboard.text = `sha256:${expectedSha256.toUpperCase()}`
+    await barActions.find((a) => a.id === 'pick-file').onAction()
+    await tick(20)
+
+    const shaItem = view.item('file-sha256')
+    assert.equal(shaItem.props.title, expectedSha256)
+    assert.equal(view.item('file-md5-lower').props.title, expectedMd5)
+    assert.equal(shaItem.props.accessories[0].tag, '与剪贴板一致')
+    assert.match(shaItem.props.detail.props.markdown, /完全匹配/)
+
+    // 剪贴板换为不匹配的 64 位哈希 -> 显式触发比对提示不一致
+    host.clipboard.text = '0'.repeat(64)
+    const verifyBtn = (view.tree().props.filterBar?.actions || []).find((a) => a.id === 'verify-clipboard-hash')
+    assert.ok(verifyBtn)
+    await verifyBtn.onAction()
+    await tick(20)
+    assert.equal(view.item('file-sha256').props.accessories[0].tag.value, '与剪贴板不一致')
+    assert.equal(view.item('file-sha256').props.accessories[0].tag.color, Color.Red)
+
+    // 剪贴板为非哈希文本 -> 比对提示格式不合法
+    host.clipboard.text = 'not-a-hash'
+    await verifyBtn.onAction()
+    await tick(20)
+    assert.match(host.lastToast().title, /十六进制哈希值/)
+  } finally {
+    view.unmount()
+    if (origElectron === undefined) delete globalThis.window.__ztoolsElectron
+    else globalThis.window.__ztoolsElectron = origElectron
+  }
+})

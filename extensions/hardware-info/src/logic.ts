@@ -16,9 +16,15 @@ import { TELEMETRY_MODULES, LEGACY_DISK_FAILURE_MARKERS } from './telemetry-modu
 export { formatBytes } from './native-ipc.js'
 export { TELEMETRY_MODULES }
 
+export interface GpuDeviceInfo {
+  name: string
+  vramBytes: number | null
+  driverVersion: string | null
+}
+
 export interface HardwareSpecEntry {
   id: string
-  category: 'cpu' | 'memory' | 'storage' | 'display' | 'system' | 'benchmark'
+  category: 'cpu' | 'gpu' | 'memory' | 'storage' | 'display' | 'system' | 'benchmark'
   title: string
   subtitle: string
   value: string
@@ -39,6 +45,9 @@ export interface HardwareTelemetrySnapshot {
   cpuModel: string | null
   logicalCpuCount: number | null
   cpuUsagePercent: number | null
+  /** 宿主真实上报的 GPU 列表；未上报时为空数组且 gpuAvailable 为 false */
+  gpus: GpuDeviceInfo[]
+  gpuAvailable: boolean
   totalMemoryBytes: number | null
   usedMemoryBytes: number | null
   availableMemoryBytes: number | null
@@ -108,6 +117,45 @@ function usagePercent(value: unknown): number | null {
 
 function nonEmptyString(value: unknown): string | null {
   return typeof value === 'string' && value.trim() ? value.trim() : null
+}
+
+const IGNORED_GPU_NAMES = new Set(['unknown', 'n/a', 'none', 'unavailable'])
+
+/** 从宿主硬件摘要中解析真实 GPU 列表；宿主未提供时返回空数组，绝不编造 */
+export function parseGpuDevices(hw: Record<string, unknown> | null): GpuDeviceInfo[] {
+  if (!hw) return []
+  const out: GpuDeviceInfo[] = []
+  const pushGpu = (rawName: unknown, vramBytesRaw: unknown, vramMbRaw: unknown, driverRaw: unknown) => {
+    const name = nonEmptyString(rawName)
+    if (!name || IGNORED_GPU_NAMES.has(name.toLowerCase())) return
+    const vramBytes = positiveNumber(vramBytesRaw) ?? (positiveNumber(vramMbRaw) !== null ? Math.round(Number(vramMbRaw) * 1024 * 1024) : null)
+    const driverVersion = nonEmptyString(driverRaw)
+    out.push({ name, vramBytes, driverVersion })
+  }
+  if (Array.isArray(hw.gpus)) {
+    for (const item of hw.gpus) {
+      if (typeof item === 'string') {
+        pushGpu(item, null, null, null)
+      } else if (item && typeof item === 'object') {
+        const rec = item as Record<string, unknown>
+        pushGpu(rec.name ?? rec.model, rec.vramBytes, rec.vramMb, rec.driverVersion)
+      }
+    }
+  }
+  if (out.length === 0 && Array.isArray(hw.gpuModels)) {
+    for (const item of hw.gpuModels) pushGpu(item, null, null, null)
+  }
+  if (out.length === 0 && typeof hw.gpuModel === 'string') {
+    pushGpu(hw.gpuModel, hw.gpuVramBytes, hw.gpuVramMb, hw.gpuDriverVersion)
+  }
+  return out
+}
+
+function formatGpuSummaryLine(gpus: GpuDeviceInfo[]): string {
+  if (gpus.length === 0) return t('gpuReportUnavailable')
+  return gpus
+    .map(g => (g.vramBytes !== null ? `${g.name} (${formatBytes(g.vramBytes)})` : g.name))
+    .join(t('listSeparator'))
 }
 
 /**
@@ -290,7 +338,8 @@ export function buildSummaryText(snap: HardwareTelemetrySnapshot | null): string
 }
 
 /**
- * 仅按已读取的线程数、内存容量计算规格参考分，不代表实测性能或软件兼容性。
+ * 仅按已读取的线程数、内存容量与真实 GPU（若有）计算规格参考，不代表实测性能或软件兼容性。
+ * 宿主未提供 GPU 信息时诚实跳过 3A 游戏与本地 LLM 档位，严禁凭 CPU/内存编造 GPU 场景档位。
  */
 export function evaluateHardwareScenarios(
   logicalCpuCountOrSnap: number | Partial<HardwareTelemetrySnapshot>,
@@ -298,7 +347,8 @@ export function evaluateHardwareScenarios(
   /** null / undefined 表示磁盘容量未读到，不能填入默认容量。 */
   availableDiskBytesArg?: number | null,
   /** 磁盘容量按 1000 进制显示（macOS） */
-  decimalStorageUnits = false
+  decimalStorageUnits = false,
+  gpusArg?: GpuDeviceInfo[]
 ): ScenarioCompatibilityItem[] {
   const isSnap = typeof logicalCpuCountOrSnap === 'object' && logicalCpuCountOrSnap !== null
   const decimalUnits = isSnap
@@ -310,12 +360,15 @@ export function evaluateHardwareScenarios(
   const availableDiskBytes = nonNegativeNumber(isSnap
     ? logicalCpuCountOrSnap.failures?.some(isDiskFailureMarker) ? null : logicalCpuCountOrSnap.availableDiskBytes
     : availableDiskBytesArg)
+  const gpus = isSnap
+    ? (Array.isArray(logicalCpuCountOrSnap.gpus) ? logicalCpuCountOrSnap.gpus : [])
+    : (Array.isArray(gpusArg) ? gpusArg : [])
   const diskKnown = availableDiskBytes !== null
   const ramGb = totalMemoryBytes / (1024 * 1024 * 1024)
   const freeDiskGb = availableDiskBytes === null ? null : availableDiskBytes / (1024 * 1024 * 1024)
   const cores = logicalCpuCount
 
-  return [
+  const items: ScenarioCompatibilityItem[] = [
     {
       id: 'sc-office-dev',
       scenario: t('scDevTitle'),
@@ -335,22 +388,33 @@ export function evaluateHardwareScenarios(
         : freeDiskGb !== null && freeDiskGb < 50
         ? t('scMediaHintLowDisk')
         : t('scMediaHintOk')
-    },
-    {
-      id: 'sc-aaa-gaming',
-      scenario: t('scGameTitle'),
-      tier: ramGb >= 15 && cores >= 12 ? t('tierMedium') : t('tierLow'),
-      summary: t('scGameSummary', { cores, mem: formatBytes(totalMemoryBytes) }),
-      bottleneckHint: t('scGameHint')
-    },
-    {
-      id: 'sc-local-llm',
-      scenario: t('scLlmTitle'),
-      tier: ramGb >= 30 ? t('tierHigh') : ramGb >= 15 ? t('tierMedium') : t('tierLow'),
-      summary: t('scLlmSummary', { mem: formatBytes(totalMemoryBytes) }),
-      bottleneckHint: t('scLlmHint')
     }
   ]
+
+  // 仅当宿主上报了真实 GPU 信息时，才评估 3A 游戏与本地 LLM 档位；无 GPU 数据时严禁编造
+  if (gpus.length > 0) {
+    const primaryGpu = gpus.reduce((best, cur) => ((cur.vramBytes ?? 0) > (best.vramBytes ?? 0) ? cur : best), gpus[0])
+    const vramGb = primaryGpu.vramBytes !== null ? primaryGpu.vramBytes / (1024 * 1024 * 1024) : null
+    const vramText = primaryGpu.vramBytes !== null ? formatBytes(primaryGpu.vramBytes) : t('unknownLabel')
+    items.push(
+      {
+        id: 'sc-aaa-gaming',
+        scenario: t('scGameTitle'),
+        tier: vramGb !== null && vramGb >= 10 && ramGb >= 15 ? t('tierHigh') : vramGb !== null && vramGb >= 6 ? t('tierMedium') : t('tierLow'),
+        summary: t('scGameSummaryGpu', { gpu: primaryGpu.name, vram: vramText, cores, mem: formatBytes(totalMemoryBytes) }),
+        bottleneckHint: t('scGameHint')
+      },
+      {
+        id: 'sc-local-llm',
+        scenario: t('scLlmTitle'),
+        tier: vramGb !== null && vramGb >= 12 ? t('tierHigh') : vramGb !== null && vramGb >= 6 ? t('tierMedium') : t('tierLow'),
+        summary: t('scLlmSummaryGpu', { gpu: primaryGpu.name, vram: vramText, mem: formatBytes(totalMemoryBytes) }),
+        bottleneckHint: t('scLlmHint')
+      }
+    )
+  }
+
+  return items
 }
 
 export function exportHardwareReport(
@@ -366,6 +430,7 @@ export function exportHardwareReport(
   const diskReadFailed = snap.failures.some(isDiskFailureMarker) || snap.driveCount === 0
   const warnings = snap.warnings ?? []
   const disk = (bytes: number) => storageText(snap, bytes)
+  const gpuSummary = formatGpuSummaryLine(snap.gpus ?? [])
 
   if (format === 'json') {
     return JSON.stringify(
@@ -375,6 +440,11 @@ export function exportHardwareReport(
           model: snap.cpuModel,
           logicalCores: snap.logicalCpuCount,
           currentUsagePercent: snap.cpuUsagePercent
+        },
+        gpu: {
+          available: Boolean(snap.gpuAvailable),
+          devices: snap.gpus ?? [],
+          ...(snap.gpuAvailable ? {} : { note: t('gpuReportUnavailable') })
         },
         memory: {
           totalBytes: snap.totalMemoryBytes,
@@ -437,6 +507,7 @@ export function exportHardwareReport(
       ...(failureLine ? [failureLine] : []),
       ...(reasonLine ? [reasonLine] : []),
       t('txtCpu', { model: cpuModel, threads, load: cpuLoad }),
+      t('txtGpu', { gpu: gpuSummary }),
       t('txtMemory', { total: bytesOrFailed(snap.totalMemoryBytes), used: bytesOrFailed(snap.usedMemoryBytes), percent: percentOrFailed(snap.memoryUsagePercent), avail: bytesOrFailed(snap.availableMemoryBytes) }),
       t('txtOs', { os: formatOsLine(snap) }),
       t('txtDisplayPower', { displays: snap.displayCount === null ? displays : t('displayCountOnline', { count: snap.displayCount }), power }),
@@ -467,6 +538,7 @@ ${failureLine ? `- **${failureLine}**\n` : ''}${reasonLine ? `- ${reasonLine}\n`
 
 ${t('mdSec1Header')}
 ${t('mdCpuLine', { model: cpuModel, threads, load: cpuLoad })}
+${t('mdGpuLine', { gpu: gpuSummary })}
 ${t('mdMemLine', { total: bytesOrFailed(snap.totalMemoryBytes), used: bytesOrFailed(snap.usedMemoryBytes), percent: percentOrFailed(snap.memoryUsagePercent), avail: bytesOrFailed(snap.availableMemoryBytes) })}
 ${t('mdOsLine', { os: formatOsLine(snap) })}
 ${t('mdDispPowerLine', { displays, power })}
@@ -479,7 +551,7 @@ ${driveMd}
 ---
 
 ${t('mdSec3Header')}
-${t('scenarioEstimateNote')}
+${snap.gpuAvailable ? t('scenarioEstimateNote') : `${t('scenarioEstimateNote')} ${t('scenarioNoGpuNote')}`}
 
 ${scenarioMd}
 `
@@ -550,7 +622,7 @@ export async function fetchHardwareTelemetrySnapshot(
   const failures: string[] = []
   const warnings: string[] = []
   const noteError = (module: string, res: { ok: boolean; error?: string }) => { if (!res.ok && res.error) warnings.push(`${module}：${res.error}`) }
-  const hw = hwRes.ok && hwRes.data && typeof hwRes.data === 'object' ? hwRes.data : null
+  const hw = hwRes.ok && hwRes.data && typeof hwRes.data === 'object' ? hwRes.data as Record<string, unknown> : null
   const sys = sysRes.ok && sysRes.data && typeof sysRes.data === 'object' ? sysRes.data : null
 
   // CPU 型号：公共 native-ipc 在宿主没给型号时会填占位值 'x86_64 Processor'，同样按未读到处理
@@ -558,6 +630,10 @@ export async function fetchHardwareTelemetrySnapshot(
   const cpuModel = rawCpuModel && rawCpuModel !== PLACEHOLDER_CPU_MODEL ? rawCpuModel : null
   const logicalCpuCount = positiveNumber(hw?.logicalCpuCount)
   if (cpuModel === null || logicalCpuCount === null) { failures.push(t('modCpuInfo')); noteError(t('modCpuInfo'), hwRes) }
+
+  // GPU 显卡信息：宿主上报则原样展示，未上报则诚实标注「未提供」且不编造 3A/LLM 档位
+  const gpus = parseGpuDevices(hw)
+  const gpuAvailable = gpus.length > 0
 
   const cpuUsagePercent = cpuRes.ok ? usagePercent(cpuRes.data?.total) : null
   if (cpuUsagePercent === null) { failures.push(t('modCpuLoad')); noteError(t('modCpuLoad'), cpuRes) }
@@ -599,7 +675,7 @@ export async function fetchHardwareTelemetrySnapshot(
 
   const scenarios =
     logicalCpuCount !== null && totalMemoryBytes !== null
-      ? evaluateHardwareScenarios(logicalCpuCount, totalMemoryBytes, drives.length > 0 ? availableDiskBytes : null, isMacPlatform({ platform, osName }))
+      ? evaluateHardwareScenarios(logicalCpuCount, totalMemoryBytes, drives.length > 0 ? availableDiskBytes : null, isMacPlatform({ platform, osName }), gpus)
       : []
   const loadHeadroomPercent =
     cpuUsagePercent !== null && memoryUsagePercent !== null
@@ -635,6 +711,38 @@ ${t('cpuMdUsage', { usage: percentOrFailed(cpuUsagePercent) })}
 
 ${t('cpuMdFooter')}`
     },
+    ...(gpuAvailable
+      ? gpus.map((gpu, idx): HardwareSpecEntry => {
+          const vramText = gpu.vramBytes !== null ? formatBytes(gpu.vramBytes) : t('unknownLabel')
+          const driverText = gpu.driverVersion ?? t('unknownLabel')
+          return {
+            id: `hw-gpu-${idx}`,
+            category: 'gpu',
+            title: t('gpuTitle', { name: gpu.name }),
+            subtitle: t('gpuSubtitle', { vram: vramText, driver: driverText }),
+            value: gpu.vramBytes !== null ? formatBytes(gpu.vramBytes) : '',
+            tag: gpu.vramBytes !== null ? formatBytes(gpu.vramBytes) : t('gpuTagFallback'),
+            detailMarkdown: `${t('gpuMdHeader')}
+
+${t('gpuMdModel', { name: gpu.name })}
+
+---
+
+${t('gpuMdVram', { vram: vramText })}
+${t('gpuMdDriver', { driver: driverText })}`
+          }
+        })
+      : [
+          {
+            id: 'hw-gpu-unavailable',
+            category: 'gpu' as const,
+            title: t('gpuUnavailableTitle'),
+            subtitle: t('gpuUnavailableSubtitle'),
+            value: '',
+            tag: t('gpuUnavailableTag'),
+            detailMarkdown: t('gpuUnavailableMd')
+          }
+        ]),
     {
       id: 'hw-mem-spec',
       category: 'memory',
@@ -744,6 +852,8 @@ ${t('scMdCheck', { hint: sc.bottleneckHint })}`
     cpuModel,
     logicalCpuCount,
     cpuUsagePercent,
+    gpus,
+    gpuAvailable,
     totalMemoryBytes,
     usedMemoryBytes,
     availableMemoryBytes,

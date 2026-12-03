@@ -9,16 +9,30 @@ export const MAXIMUM_BASE64_BYTES = 16 * 1024 * 1024; // 16 MiB
 
 export type Base64ImageFormat = "png" | "jpg" | "gif" | "webp" | "svg" | "bmp" | "ico" | "avif";
 
+export interface ImageDimensions {
+  width: number;
+  height: number;
+}
+
 export interface ParsedImageResult {
   valid: boolean;
   error?: string;
   format?: Base64ImageFormat;
   mimeType?: string;
+  width?: number;
+  height?: number;
+  dimensionsText?: string;
   byteLength?: number;
   formattedSize?: string;
   base64Length?: number;
+  formattedBase64Size?: string;
+  expansionRatio?: number;
+  expansionPercent?: string;
   encoded?: string;
+  urlSafeBase64?: string;
   dataUri?: string;
+  svgUtf8DataUri?: string;
+  formattedSvgUtf8Size?: string;
   markdown?: string;
   html?: string;
   cssBackground?: string;
@@ -64,6 +78,186 @@ export function bytesToBase64(bytes: Uint8Array): string {
 export function textToBase64(text: string): string {
   const bytes = new TextEncoder().encode(text);
   return bytesToBase64(bytes);
+}
+
+/** 将标准 Base64 转换为 RFC 4648 URL-Safe Base64（无尾部 '=' 填充） */
+export function toUrlSafeBase64(standardBase64: string): string {
+  return standardBase64.replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+/** 将标准或 URL-Safe Base64 归一化为标准 Base64（补齐 '=' 填充）；非法字符返回 null */
+export function normalizeBase64Input(raw: string): string | null {
+  const clean = raw.replace(/[ \t\r\n]/g, "");
+  if (!clean) return null;
+  const hasStd = /[+/]/.test(clean);
+  const hasUrlSafe = /[-_]/.test(clean);
+  if (hasStd && hasUrlSafe) return null;
+  if (!/^[A-Za-z0-9+/_-]*={0,2}$/.test(clean)) return null;
+  const converted = hasUrlSafe ? clean.replace(/-/g, "+").replace(/_/g, "/") : clean;
+  const rem = converted.length % 4;
+  if (rem === 1) return null;
+  if (rem === 0) return converted;
+  if (converted.includes("=")) return null;
+  return converted + "=".repeat(4 - rem);
+}
+
+/** 将 SVG 源码编码为可读且更紧凑的 UTF-8 Data URI */
+export function encodeSvgToUtf8DataUri(svgText: string): string {
+  const compact = svgText.trim().replace(/\r\n/g, "\n");
+  const encoded = encodeURIComponent(compact)
+    .replace(/%20/g, " ")
+    .replace(/%3D/g, "=")
+    .replace(/%3A/g, ":")
+    .replace(/%2F/g, "/");
+  return `data:image/svg+xml;utf8,${encoded}`;
+}
+
+/** 计算 Base64 编码相对原始二进制字节的体积膨胀比 */
+export function calculateExpansionMetrics(rawBytes: number, base64Length: number): {
+  expansionRatio: number;
+  expansionPercent: string;
+} {
+  if (rawBytes <= 0) {
+    return { expansionRatio: 0, expansionPercent: "0.0%" };
+  }
+  const ratio = base64Length / rawBytes;
+  const delta = ((base64Length - rawBytes) / rawBytes) * 100;
+  const sign = delta >= 0 ? "+" : "";
+  return {
+    expansionRatio: Number(ratio.toFixed(2)),
+    expansionPercent: `${sign}${delta.toFixed(1)}%`
+  };
+}
+
+function readUint16BE(bytes: Uint8Array, offset: number): number {
+  return (bytes[offset] << 8) | bytes[offset + 1];
+}
+
+function readUint16LE(bytes: Uint8Array, offset: number): number {
+  return bytes[offset] | (bytes[offset + 1] << 8);
+}
+
+function readUint32BE(bytes: Uint8Array, offset: number): number {
+  return ((bytes[offset] << 24) | (bytes[offset + 1] << 16) | (bytes[offset + 2] << 8) | bytes[offset + 3]) >>> 0;
+}
+
+function readInt32LE(bytes: Uint8Array, offset: number): number {
+  return bytes[offset] | (bytes[offset + 1] << 8) | (bytes[offset + 2] << 16) | (bytes[offset + 3] << 24);
+}
+
+function parseSvgDimensions(svgText: string): ImageDimensions | undefined {
+  const rootMatch = svgText.match(/<svg\b([^>]*)>/i);
+  if (!rootMatch) return undefined;
+  const attrs = rootMatch[1];
+  const widthMatch = attrs.match(/\bwidth\s*=\s*["']\s*([0-9]+(?:\.[0-9]+)?)(?:px)?\s*["']/i);
+  const heightMatch = attrs.match(/\bheight\s*=\s*["']\s*([0-9]+(?:\.[0-9]+)?)(?:px)?\s*["']/i);
+  if (widthMatch && heightMatch) {
+    const width = Math.round(Number(widthMatch[1]));
+    const height = Math.round(Number(heightMatch[1]));
+    if (width > 0 && height > 0) return { width, height };
+  }
+  const viewBoxMatch = attrs.match(/\bviewBox\s*=\s*["']\s*[-0-9.]+\s+[-0-9.]+\s+([0-9]+(?:\.[0-9]+)?)\s+([0-9]+(?:\.[0-9]+)?)\s*["']/i);
+  if (viewBoxMatch) {
+    const width = Math.round(Number(viewBoxMatch[1]));
+    const height = Math.round(Number(viewBoxMatch[2]));
+    if (width > 0 && height > 0) return { width, height };
+  }
+  return undefined;
+}
+
+/** 从图片原始字节头解析真实像素宽高（纯函数，无外部依赖） */
+export function parseImageDimensions(bytes: Uint8Array, format: Base64ImageFormat): ImageDimensions | undefined {
+  if (format === "png" && bytes.length >= 24) {
+    const width = readUint32BE(bytes, 16);
+    const height = readUint32BE(bytes, 20);
+    return width > 0 && height > 0 ? { width, height } : undefined;
+  }
+
+  if (format === "gif" && bytes.length >= 10) {
+    const width = readUint16LE(bytes, 6);
+    const height = readUint16LE(bytes, 8);
+    return width > 0 && height > 0 ? { width, height } : undefined;
+  }
+
+  if (format === "bmp" && bytes.length >= 26) {
+    const width = Math.abs(readInt32LE(bytes, 18));
+    const height = Math.abs(readInt32LE(bytes, 22));
+    return width > 0 && height > 0 ? { width, height } : undefined;
+  }
+
+  if (format === "ico" && bytes.length >= 8) {
+    const width = bytes[6] === 0 ? 256 : bytes[6];
+    const height = bytes[7] === 0 ? 256 : bytes[7];
+    return width > 0 && height > 0 ? { width, height } : undefined;
+  }
+
+  if (format === "jpg" && bytes.length >= 4) {
+    let offset = 2;
+    while (offset + 9 < bytes.length) {
+      if (bytes[offset] !== 0xff) {
+        offset++;
+        continue;
+      }
+      while (offset < bytes.length && bytes[offset] === 0xff) offset++;
+      if (offset >= bytes.length) break;
+      const marker = bytes[offset++];
+      // 跳过无载荷标记 (SOI, EOI, RST0-RST7, TEM)
+      if (marker === 0xd8 || marker === 0xd9 || marker === 0x01 || (marker >= 0xd0 && marker <= 0xd7)) {
+        continue;
+      }
+      if (offset + 1 >= bytes.length) break;
+      const segmentLength = readUint16BE(bytes, offset);
+      if (segmentLength < 2 || offset + segmentLength > bytes.length) break;
+      // SOF0 / SOF1 / SOF2 / SOF3 / SOF5-SOF7 / SOF9-SOF11 / SOF13-SOF15
+      const isSof =
+        (marker >= 0xc0 && marker <= 0xc3) ||
+        (marker >= 0xc5 && marker <= 0xc7) ||
+        (marker >= 0xc9 && marker <= 0xcb) ||
+        (marker >= 0xcd && marker <= 0xcf);
+      if (isSof && offset + 6 < bytes.length) {
+        const height = readUint16BE(bytes, offset + 3);
+        const width = readUint16BE(bytes, offset + 5);
+        return width > 0 && height > 0 ? { width, height } : undefined;
+      }
+      offset += segmentLength;
+    }
+    return undefined;
+  }
+
+  if (format === "webp" && bytes.length >= 30) {
+    const chunk = String.fromCharCode(...bytes.subarray(12, 16));
+    if (chunk === "VP8 " && bytes.length >= 30) {
+      const width = readUint16LE(bytes, 26) & 0x3fff;
+      const height = readUint16LE(bytes, 28) & 0x3fff;
+      return width > 0 && height > 0 ? { width, height } : undefined;
+    }
+    if (chunk === "VP8L" && bytes.length >= 25) {
+      const b0 = bytes[21];
+      const b1 = bytes[22];
+      const b2 = bytes[23];
+      const b3 = bytes[24];
+      const width = 1 + (((b1 & 0x3f) << 8) | b0);
+      const height = 1 + (((b3 & 0x0f) << 10) | (b2 << 2) | ((b1 & 0xc0) >> 6));
+      return width > 0 && height > 0 ? { width, height } : undefined;
+    }
+    if (chunk === "VP8X" && bytes.length >= 30) {
+      const width = 1 + (bytes[24] | (bytes[25] << 8) | (bytes[26] << 16));
+      const height = 1 + (bytes[27] | (bytes[28] << 8) | (bytes[29] << 16));
+      return width > 0 && height > 0 ? { width, height } : undefined;
+    }
+    return undefined;
+  }
+
+  if (format === "svg") {
+    try {
+      const svgText = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      return parseSvgDimensions(svgText);
+    } catch {
+      return undefined;
+    }
+  }
+
+  return undefined;
 }
 
 export function detectImageFormat(bytes: Uint8Array): Base64ImageFormat | undefined {
@@ -179,9 +373,9 @@ export function parseBase64Image(rawInput: string): ParsedImageResult {
   }
 
   const rawBase64 = prefixMatch ? text.slice(prefixMatch[0].length) : text;
-  const cleanBase64 = rawBase64.replace(/[ \t\r\n]/g, "");
+  const cleanBase64 = normalizeBase64Input(rawBase64);
 
-  if (!cleanBase64 || cleanBase64.length % 4 !== 0 || !/^[A-Za-z0-9+/]*={0,2}$/.test(cleanBase64)) {
+  if (!cleanBase64) {
     return { valid: false, error: t("errInvalidBase64Chars") };
   }
 
@@ -202,21 +396,45 @@ export function parseBase64Image(rawInput: string): ParsedImageResult {
   }
 
   const mimeType = MIME_TYPES[format];
+  const dimensions = parseImageDimensions(bytes, format);
+  const dimensionsText = dimensions ? `${dimensions.width} × ${dimensions.height} px` : undefined;
+  const { expansionRatio, expansionPercent } = calculateExpansionMetrics(bytes.length, cleanBase64.length);
+  const urlSafeBase64 = toUrlSafeBase64(cleanBase64);
   const dataUri = `data:${mimeType};base64,${cleanBase64}`;
   const markdown = `![image](${dataUri})`;
   const html = `<img src="${dataUri}" alt="image" />`;
   const cssBackground = `background-image: url('${dataUri}');`;
   const previewSnippet = cleanBase64.slice(0, 80) + (cleanBase64.length > 80 ? "..." : "");
+  let svgUtf8DataUri: string | undefined;
+  let formattedSvgUtf8Size: string | undefined;
+  if (format === "svg") {
+    try {
+      const svgText = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+      svgUtf8DataUri = encodeSvgToUtf8DataUri(svgText);
+      formattedSvgUtf8Size = formatFileSize(new TextEncoder().encode(svgUtf8DataUri).byteLength);
+    } catch {
+      // ignore non-utf8 fallback
+    }
+  }
 
   return {
     valid: true,
     format,
     mimeType,
+    width: dimensions?.width,
+    height: dimensions?.height,
+    dimensionsText,
     byteLength: bytes.length,
     formattedSize: formatFileSize(bytes.length),
     base64Length: cleanBase64.length,
+    formattedBase64Size: formatFileSize(cleanBase64.length),
+    expansionRatio,
+    expansionPercent,
     encoded: cleanBase64,
+    urlSafeBase64,
     dataUri,
+    svgUtf8DataUri,
+    formattedSvgUtf8Size,
     markdown,
     html,
     cssBackground,
@@ -238,16 +456,33 @@ export function encodeSvgOrTextToBase64(sourceText: string): ParsedImageResult {
   const bytes = new TextEncoder().encode(text);
   const mimeType = isSvg ? "image/svg+xml" : "text/plain";
   const dataUri = `data:${mimeType};base64,${base64}`;
+  const urlSafeBase64 = toUrlSafeBase64(base64);
+  const dimensions = isSvg ? parseSvgDimensions(text) : undefined;
+  const dimensionsText = dimensions ? `${dimensions.width} × ${dimensions.height} px` : undefined;
+  const { expansionRatio, expansionPercent } = calculateExpansionMetrics(bytes.length, base64.length);
+  const svgUtf8DataUri = isSvg ? encodeSvgToUtf8DataUri(text) : undefined;
+  const formattedSvgUtf8Size = svgUtf8DataUri
+    ? formatFileSize(new TextEncoder().encode(svgUtf8DataUri).byteLength)
+    : undefined;
 
   return {
     valid: true,
     format: isSvg ? "svg" : undefined,
     mimeType,
+    width: dimensions?.width,
+    height: dimensions?.height,
+    dimensionsText,
     byteLength: bytes.length,
     formattedSize: formatFileSize(bytes.length),
     base64Length: base64.length,
+    formattedBase64Size: formatFileSize(base64.length),
+    expansionRatio,
+    expansionPercent,
     encoded: base64,
+    urlSafeBase64,
     dataUri,
+    svgUtf8DataUri,
+    formattedSvgUtf8Size,
     markdown: isSvg ? `![svg](${dataUri})` : `[data](${dataUri})`,
     html: isSvg ? `<img src="${dataUri}" alt="svg" />` : `<a href="${dataUri}">Download</a>`,
     cssBackground: isSvg ? `background-image: url('${dataUri}');` : undefined,

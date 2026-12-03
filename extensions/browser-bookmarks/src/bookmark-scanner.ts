@@ -1,5 +1,5 @@
-import { getLocale } from '@ztools/declarative-ui'
-import { BROWSERS, type BookmarkItem, type BrowserFilterValue, type BrowserType, type ScanBookmarksResponse } from './types.js'
+import { getLocale, LocalStorage } from '@ztools/declarative-ui'
+import { BROWSERS, type BookmarkItem, type BookmarkUsageEntry, type BookmarkUsageMap, type BrowserFilterValue, type BrowserType, type ScanBookmarksResponse } from './types.js'
 import { t } from './i18n.js'
 import { resolveErrorMessage } from './error-i18n.js'
 import { HOST_UNREADABLE_PREFIX_ZH, HOST_WARNING_NAMES_ZH } from './host-warnings.zh-data.js'
@@ -127,4 +127,131 @@ export function emptyState({ items, warnings, sources, error, query, filter, pla
   }
   if (warnings.length && !sources) return { title: t('emptyUnreadableAllTitle'), subtitle: t('emptyOpenDetailsSub'), failed: true }
   return { title: t('emptyNoBookmarksTitle'), subtitle: t('emptyNoBookmarksSub') }
+}
+
+export const BOOKMARK_USAGE_STORAGE_KEY = 'browser_bookmarks_usage_v1'
+export const MAX_USAGE_ENTRIES = 200
+const MAX_FREQUENT_UNPINNED = 5
+const DAY_MS = 24 * 60 * 60 * 1000
+
+export function sanitizeUsageMap(raw: unknown): BookmarkUsageMap {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const out: BookmarkUsageMap = {}
+  for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+    if (!key || !value || typeof value !== 'object' || Array.isArray(value)) continue
+    const record = value as Record<string, unknown>
+    const count = typeof record.count === 'number' && Number.isFinite(record.count) && record.count >= 0 ? Math.floor(record.count) : 0
+    const lastUsedAt = typeof record.lastUsedAt === 'number' && Number.isFinite(record.lastUsedAt) && record.lastUsedAt >= 0 ? record.lastUsedAt : 0
+    const pinned = record.pinned === true
+    if (count > 0 || pinned) {
+      out[key] = pinned ? { count, lastUsedAt, pinned: true } : { count, lastUsedAt }
+    }
+  }
+  return out
+}
+
+export function computeFrecencyScore(entry: BookmarkUsageEntry | undefined, now = Date.now()): number {
+  if (!entry) return 0
+  if (!entry.pinned && entry.count <= 0) return 0
+  const pinBonus = entry.pinned ? 1_000_000_000 : 0
+  const countScore = entry.count * 1000
+  const age = Math.max(0, now - entry.lastUsedAt)
+  const recencyBonus = entry.lastUsedAt <= 0 ? 0 : age <= DAY_MS ? 500 : age <= 7 * DAY_MS ? 250 : age <= 30 * DAY_MS ? 100 : 20
+  return pinBonus + countScore + recencyBonus
+}
+
+function pruneUsageMap(map: BookmarkUsageMap, now = Date.now()): BookmarkUsageMap {
+  const entries = Object.entries(map)
+  if (entries.length <= MAX_USAGE_ENTRIES) return map
+  entries.sort(([, a], [, b]) => computeFrecencyScore(b, now) - computeFrecencyScore(a, now))
+  return Object.fromEntries(entries.slice(0, MAX_USAGE_ENTRIES))
+}
+
+export async function loadBookmarkUsage(): Promise<BookmarkUsageMap> {
+  try {
+    const raw = await LocalStorage.getItem<unknown>(BOOKMARK_USAGE_STORAGE_KEY)
+    return sanitizeUsageMap(raw)
+  } catch {
+    return {}
+  }
+}
+
+export async function recordBookmarkUsage(url: string, now = Date.now()): Promise<BookmarkUsageMap> {
+  if (!url) return loadBookmarkUsage()
+  const updated = await LocalStorage.updateItem<BookmarkUsageMap>(BOOKMARK_USAGE_STORAGE_KEY, (current) => {
+    const map = sanitizeUsageMap(current)
+    const prev = map[url]
+    const nextEntry: BookmarkUsageEntry = {
+      count: (prev?.count ?? 0) + 1,
+      lastUsedAt: now,
+      ...(prev?.pinned ? { pinned: true } : {})
+    }
+    return pruneUsageMap({ ...map, [url]: nextEntry }, now)
+  })
+  return sanitizeUsageMap(updated)
+}
+
+export async function toggleBookmarkPin(url: string, now = Date.now()): Promise<{ map: BookmarkUsageMap; pinned: boolean }> {
+  let nextPinned = false
+  const updated = await LocalStorage.updateItem<BookmarkUsageMap>(BOOKMARK_USAGE_STORAGE_KEY, (current) => {
+    const map = sanitizeUsageMap(current)
+    const prev = map[url]
+    nextPinned = !prev?.pinned
+    const nextMap: BookmarkUsageMap = { ...map }
+    if (nextPinned) {
+      nextMap[url] = {
+        count: prev?.count ?? 0,
+        lastUsedAt: prev?.lastUsedAt || now,
+        pinned: true
+      }
+    } else if (prev && prev.count > 0) {
+      nextMap[url] = { count: prev.count, lastUsedAt: prev.lastUsedAt }
+    } else {
+      delete nextMap[url]
+    }
+    return pruneUsageMap(nextMap, now)
+  })
+  return { map: sanitizeUsageMap(updated), pinned: nextPinned }
+}
+
+/** 按置顶与访问频次（Frecency）分区或排序；无记录时保持原始顺序与平铺结构 */
+export function partitionBookmarksByUsage(
+  items: readonly BookmarkItem[],
+  usage: BookmarkUsageMap,
+  hasQuery: boolean,
+  now = Date.now()
+): { frequent: BookmarkItem[]; regular: BookmarkItem[] } {
+  const scored = items.map((item, index) => {
+    const entry = usage[item.url]
+    return {
+      item,
+      index,
+      pinned: Boolean(entry?.pinned),
+      score: computeFrecencyScore(entry, now)
+    }
+  })
+
+  if (!scored.some(entry => entry.score > 0)) {
+    return { frequent: [], regular: [...items] }
+  }
+
+  if (hasQuery) {
+    scored.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.index - b.index))
+    return { frequent: [], regular: scored.map(entry => entry.item) }
+  }
+
+  const pinnedItems = scored.filter(entry => entry.pinned)
+  const unpinnedUsed = scored
+    .filter(entry => !entry.pinned && entry.score > 0)
+    .sort((a, b) => (b.score !== a.score ? b.score - a.score : a.index - b.index))
+    .slice(0, MAX_FREQUENT_UNPINNED)
+
+  pinnedItems.sort((a, b) => (b.score !== a.score ? b.score - a.score : a.index - b.index))
+  const frequentEntries = [...pinnedItems, ...unpinnedUsed]
+  const frequentIds = new Set(frequentEntries.map(entry => entry.item.id))
+  const regular = items.filter(item => !frequentIds.has(item.id))
+  return {
+    frequent: frequentEntries.map(entry => entry.item),
+    regular
+  }
 }

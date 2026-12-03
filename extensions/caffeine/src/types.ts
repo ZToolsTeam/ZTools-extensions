@@ -1,10 +1,18 @@
 export type CaffeineMode = 'display' | 'system'
 
+export interface ParsedCaffeineInput {
+  minutes: number
+  kind: 'minutes' | 'duration' | 'until'
+  targetTimeText?: string
+  isNextDay?: boolean
+}
+
 export interface CaffeinePreset {
   id: string
   minutes: number
   title: string
   subtitle: string
+  isCustom?: boolean
 }
 
 export interface CaffeineStatus {

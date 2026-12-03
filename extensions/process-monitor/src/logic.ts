@@ -770,6 +770,7 @@ export function filterProcesses(
         p.name.toLowerCase().includes(q) ||
         String(p.pid).includes(q) ||
         (p.path && p.path.toLowerCase().includes(q)) ||
+        (p.commandLine && p.commandLine.toLowerCase().includes(q)) ||
         (p.description && p.description.toLowerCase().includes(q)) ||
         (p.companyName && p.companyName.toLowerCase().includes(q))
     )
@@ -927,14 +928,82 @@ export async function fetchProcessPorts(host?: unknown): Promise<ProcessPort[]> 
   return (await fetchProcessPortSnapshot(host)).rows
 }
 
-/** 查询具体端口时匹配该本地端口的全部套接字；未输入端口时只列出监听 / 绑定端口的进程（不含连接外部用的临时端口） */
+/** 判断搜索词是否为端口直搜语法（如 :3000、：8080、port:3000） */
+export function isPortQuery(query: string): boolean {
+  const trimmed = String(query || '').trim()
+  return /^(?:port:|[:：])\s*\d*$/i.test(trimmed)
+}
+
+/** 剥离 port: / : / ： 前缀，提取纯端口检索词 */
+function stripPortQueryPrefix(query: string): string {
+  return String(query || '').trim().replace(/^(?:port:|[:：])\s*/i, '').trim()
+}
+
+/** 获取指定进程正在监听/绑定的真实端口记录（按端口号升序去重） */
+export function getProcessListeningPorts(ports: ProcessPort[], pid: number): ProcessPort[] {
+  if (!Array.isArray(ports) || !Number.isInteger(pid) || pid <= 0) return []
+  const seen = new Set<string>()
+  const result: ProcessPort[] = []
+  for (const row of ports) {
+    if (!row || row.pid !== pid || !isOccupyingPort(row)) continue
+    const key = `${row.protocol.toUpperCase()}:${row.localAddress}:${row.localPort}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    result.push(row)
+  }
+  return result.sort((a, b) => a.localPort - b.localPort)
+}
+
+/** 获取进程可用于浏览器直开的本地 TCP 监听端口（无则返回 null） */
+export function getLocalBrowsablePort(ports: ProcessPort[], pid: number): number | null {
+  const listening = getProcessListeningPorts(ports, pid)
+  const tcpRow = listening.find((r) => !r.protocol || r.protocol.toUpperCase().startsWith('TCP'))
+  return tcpRow ? tcpRow.localPort : null
+}
+
+/** 从完整启动命令行提取简洁脚本/参数摘要，便于在列表中区分多个 Node/Python 等同进程名服务 */
+export function extractCommandSummary(commandLine: string, processName: string): string {
+  const raw = String(commandLine || '').trim()
+  if (!raw) return ''
+  // 去掉开头的带引号或无引号可执行文件路径，只保留参数部分
+  let args = ''
+  if (raw.startsWith('"')) {
+    const closeIdx = raw.indexOf('"', 1)
+    if (closeIdx > 0) args = raw.slice(closeIdx + 1).trim()
+  } else {
+    const spaceIdx = raw.search(/\s/)
+    if (spaceIdx > 0) args = raw.slice(spaceIdx + 1).trim()
+  }
+  const summary = args || raw
+  if (summary.toLowerCase() === String(processName || '').trim().toLowerCase()) return ''
+  return summary.length > 72 ? `${summary.slice(0, 71)}…` : summary
+}
+
+/** 查询具体端口时匹配该本地端口的全部套接字（支持 :3000 与 port:3000）；未输入端口时只列出监听 / 绑定端口的进程 */
 export function matchPortRows(ports: ProcessPort[], query: string): ProcessPort[] {
-  const value = query.trim().replace(/^port:/i, '').trim()
-  if (value && !/^\d{1,5}$/.test(value)) return []
-  return ports.filter((p) => (value ? p.localPort === Number(value) : isOccupyingPort(p)))
+  const value = stripPortQueryPrefix(query)
+  if (!value) return ports.filter((p) => isOccupyingPort(p))
+  if (/^\d{1,5}$/.test(value)) {
+    const exact = ports.filter((p) => p.localPort === Number(value))
+    if (exact.length > 0) return exact
+    return ports.filter((p) => isOccupyingPort(p) && String(p.localPort).startsWith(value))
+  }
+  // 在端口视图下输入非数字关键词（如 node）时，保留全部占用端口以便按进程名/PID/命令行过滤
+  return ports.filter((p) => isOccupyingPort(p))
 }
 
 export function filterProcessesByPort(processes: ProcessItem[], ports: ProcessPort[], query: string): ProcessItem[] {
-  const pids = new Set(matchPortRows(ports, query).map((p) => p.pid))
-  return processes.filter((p) => pids.has(p.pid))
+  const matchedRows = matchPortRows(ports, query)
+  const pids = new Set(matchedRows.map((p) => p.pid))
+  const candidates = processes.filter((p) => pids.has(p.pid))
+  const value = stripPortQueryPrefix(query)
+  if (!value || /^\d{1,5}$/.test(value)) return candidates
+  const q = value.toLowerCase()
+  return candidates.filter(
+    (p) =>
+      p.name.toLowerCase().includes(q) ||
+      String(p.pid).includes(q) ||
+      (p.path && p.path.toLowerCase().includes(q)) ||
+      (p.commandLine && p.commandLine.toLowerCase().includes(q))
+  )
 }

@@ -10,17 +10,24 @@ import {
   addFilesToShare,
   addFilesToShareBatched,
   buildDownloadUrl,
+  buildDownloadUrlForIp,
+  buildPortalUrlForIp,
   clearAllSharedFiles,
   countDuplicateFileNames,
   fetchLanShareStatus,
   filterSharedFiles,
+  formatInterfaceLabel,
   generateQrCodeSvgDataUri,
+  generateRandomPin,
   parseLanShareStatus,
   pickFilesToShare,
   removeSharedFile,
+  resolveActiveInterface,
+  resolveActiveLanIp,
   setFileShared,
   startLanShare,
-  stopLanShare
+  stopLanShare,
+  updateLanSharePin
 } from '../dist/logic.js'
 
 const IFACES = [
@@ -263,4 +270,72 @@ test('清空共享列表：逐条移除，如实汇报全部成功或部分失�
 
   const empty = await clearAllSharedFiles([], host)
   assert.equal(empty.ok, false)
+})
+
+test('解析 PIN、requirePin 与累计访问数，并支持多网卡切换与 URL 拼接', () => {
+  const multiIfaces = [
+    { name: 'WLAN', address: '192.168.1.20', family: 'IPv4', internal: false },
+    { name: 'vEthernet', address: '172.20.0.1', family: 'IPv4', internal: false },
+    { name: 'Loopback', address: '127.0.0.1', family: 'IPv4', internal: true }
+  ]
+  const parsed = parseLanShareStatus(
+    status({ interfaces: multiIfaces, pin: '4829', requirePin: true, totalClientRequests: 7 })
+  )
+  assert.equal(parsed.pin, '4829')
+  assert.equal(parsed.requirePin, true)
+  assert.equal(parsed.totalClientRequests, 7)
+  assert.equal(parsed.interfaces.length, 2)
+
+  assert.equal(resolveActiveLanIp(parsed, '172.20.0.1'), '172.20.0.1')
+  assert.equal(resolveActiveLanIp(parsed, '10.0.0.99'), '192.168.1.20', '掉线网卡应回退到宿主主网卡')
+  assert.equal(formatInterfaceLabel(resolveActiveInterface(parsed, '172.20.0.1')), 'vEthernet · 172.20.0.1')
+
+  assert.equal(
+    buildPortalUrlForIp('172.20.0.1', 8765, { pin: '4829', requirePin: true }),
+    'http://172.20.0.1:8765/?pin=4829'
+  )
+  assert.equal(
+    buildPortalUrlForIp('172.20.0.1', 8765, { pin: '4829', requirePin: false }),
+    'http://172.20.0.1:8765'
+  )
+  assert.equal(
+    buildDownloadUrlForIp('172.20.0.1', 8765, 'a1b2c3', '报告 v2.pdf', { pin: '4829', requirePin: true }),
+    'http://172.20.0.1:8765/download/a1b2c3/%E6%8A%A5%E5%91%8A%20v2.pdf?pin=4829'
+  )
+  assert.equal(buildPortalUrlForIp('', 8765), '')
+  assert.equal(buildPortalUrlForIp('192.168.1.20', 0), '')
+  assert.match(generateRandomPin(), /^\d{4}$/)
+})
+
+test('PIN 保护开关与刷新：透传 requirePin / pin 参数并校验宿主回执确认', async () => {
+  const host = lanHost({
+    startShareServer: (params) =>
+      status({
+        requirePin: Boolean(params.requirePin),
+        pin: params.pin || '4829'
+      })
+  })
+  const startedWithPin = await startLanShare(host, { requirePin: true, pin: '2468' })
+  assert.equal(startedWithPin.ok, true)
+  assert.deepEqual(host.calls[0], ['startShareServer', { requirePin: true, pin: '2468' }])
+  assert.equal(startedWithPin.status.requirePin, true)
+  assert.equal(startedWithPin.status.pin, '2468')
+
+  const refreshed = await updateLanSharePin(true, '9012', host)
+  assert.equal(refreshed.ok, true)
+  assert.equal(refreshed.status.pin, '9012')
+
+  const disabled = await updateLanSharePin(false, undefined, host)
+  assert.equal(disabled.ok, true)
+  assert.equal(disabled.status.requirePin, false)
+
+  const unconfirmed = await updateLanSharePin(
+    true,
+    '1357',
+    lanHost({ startShareServer: () => status({ requirePin: false, pin: '9999' }) })
+  )
+  assert.equal(unconfirmed.ok, false)
+
+  const noHost = await updateLanSharePin(true, '1357')
+  assert.equal(noHost.ok, false)
 })
