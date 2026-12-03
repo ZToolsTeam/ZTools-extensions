@@ -1,7 +1,20 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { setRuntimeLocale } from '@ztools/declarative-ui'
-import { detectAndParse, parseDelimitedRows, gridToJson, gridToCsv, gridToHtml, gridToMarkdown, gridToSql } from '../dist/table-service.js'
+import { Toast, renderDeclarativeRoot, setDeclarativeBridge, setRuntimeLocale } from '@ztools/declarative-ui'
+import {
+  buildAllConversionTargets,
+  detectAndParse,
+  parseDelimitedRows,
+  gridToJson,
+  gridToCsv,
+  gridToTsv,
+  gridToHtml,
+  gridToMarkdown,
+  gridToSql,
+  gridToSqlDdl,
+  transposeGrid
+} from '../dist/table-service.js'
+import TableConverterCommand from '../dist/index.js'
 
 setRuntimeLocale('zh-CN')
 const grid = (text, header = true) => detectAndParse(text, header).grid
@@ -173,4 +186,208 @@ test('Markdown 输出中普通小数和时间保持可读，网址与邮箱仍�
   assert.doesNotMatch(markdown, /https:\/\/|a@b/)
   // 文字表格不携带类型：读回时 3.14 按可安全往返的数字推断为数值，其余文本原样
   assert.deepEqual(json(markdown), [{ ...source[0], price: 3.14 }])
+})
+
+test('TSV 输出兼容 Excel/飞书直贴，含制表符、换行与双引号可无损往返', () => {
+  const source = [
+    { order_id: '900719925474099312', user: '张三', note: '含\t制表符\n与"引号"', empty: '' },
+    { order_id: '900719925474099313', user: 'Alice', note: '正常文本', empty: '' }
+  ]
+  const tsv = gridToTsv(grid(JSON.stringify(source)))
+  assert.match(tsv, /^order_id\tuser\tnote\tempty\r\n/)
+  const reparsed = detectAndParse(tsv)
+  assert.equal(reparsed.format, 'tsv')
+  assert.deepEqual(JSON.parse(gridToJson(reparsed.grid)), source)
+})
+
+test('CSV UTF-8 BOM 导出与无 BOM 兼容，previewText 不含不可见 BOM', () => {
+  const g = grid('姓名,金额\n张三,199.5')
+  const plain = gridToCsv(g)
+  const withBom = gridToCsv(g, { bom: true })
+  assert.equal(plain.startsWith('\uFEFF'), false)
+  assert.equal(withBom.startsWith('\uFEFF'), true)
+  assert.equal(withBom.slice(1), plain)
+  assert.deepEqual(json(withBom), [{ 姓名: '张三', 金额: 199.5 }])
+
+  const targets = buildAllConversionTargets(g, { csvBom: true })
+  const csvTarget = targets.find(item => item.id === 'csv')
+  assert.ok(csvTarget)
+  assert.equal(csvTarget.fullText.startsWith('\uFEFF'), true)
+  assert.equal(csvTarget.previewText.startsWith('\uFEFF'), false)
+})
+
+test('SQL 多方言（MySQL / PostgreSQL / SQLite）与 CREATE TABLE DDL 推断生成', () => {
+  const source = [
+    {
+      id: 3000000000,
+      small_n: 42,
+      price: 19.95,
+      active: true,
+      meta: { tag: 'vip' },
+      note: "a\\b'c"
+    }
+  ]
+  const g = grid(JSON.stringify(source))
+
+  const mysql = gridToSql(g, 'orders`v1', { dialect: 'mysql', includeDdl: true })
+  assert.match(mysql, /CREATE TABLE `orders``v1` \(/)
+  assert.match(mysql, /`id` BIGINT/)
+  assert.match(mysql, /`small_n` INTEGER/)
+  assert.match(mysql, /`price` DOUBLE/)
+  assert.match(mysql, /`active` TINYINT\(1\)/)
+  assert.match(mysql, /`meta` JSON/)
+  assert.match(mysql, /`note` VARCHAR\(255\)/)
+  assert.match(mysql, /INSERT INTO `orders``v1`/)
+  assert.match(mysql, /'a\\\\b''c'/)
+
+  const pg = gridToSql(g, 'orders', { dialect: 'postgresql', includeDdl: true })
+  assert.match(pg, /CREATE TABLE "orders" \(/)
+  assert.match(pg, /"id" BIGINT/)
+  assert.match(pg, /"price" DOUBLE PRECISION/)
+  assert.match(pg, /"active" BOOLEAN/)
+  assert.match(pg, /"meta" JSONB/)
+  assert.match(pg, /'a\\b''c'/)
+
+  const sqliteDdl = gridToSqlDdl(g, 'orders', 'sqlite')
+  assert.match(sqliteDdl, /"id" INTEGER/)
+  assert.match(sqliteDdl, /"price" REAL/)
+  assert.match(sqliteDdl, /"note" TEXT/)
+
+  // 仅表头无数据行：开启 DDL 时可输出建表语句，未开启时报错
+  const headerOnly = grid('id,name')
+  const withDdl = buildAllConversionTargets(headerOnly, { sqlDialect: 'mysql', sqlIncludeDdl: true })
+  assert.match(withDdl.find(item => item.id === 'sql').fullText, /CREATE TABLE `my_table`/)
+  const withoutDdl = buildAllConversionTargets(headerOnly, { sqlDialect: 'mysql', sqlIncludeDdl: false })
+  assert.match(withoutDdl.find(item => item.id === 'sql').error, /没有数据行/)
+})
+
+test('自定义分隔符（分号自动识别 / 竖线手动指定）与非法分隔符拒绝', () => {
+  const semi = detectAndParse('a;b;c\n1;2;3')
+  assert.equal(semi.format, 'csv')
+  assert.equal(semi.delimiter, ';')
+  assert.deepEqual(semi.grid.rows, [['1', '2', '3']])
+
+  const pipe = detectAndParse('a|b|c\n1|2|3', true, 'auto', '|')
+  assert.equal(pipe.format, 'csv')
+  assert.equal(pipe.delimiter, '|')
+  assert.deepEqual(pipe.grid.rows, [['1', '2', '3']])
+
+  assert.throws(() => parseDelimitedRows('a:b', ':'), /分隔/)
+})
+
+test('行列转置与 JSON 压缩模式正确工作', () => {
+  const g = grid('name,score\nAlice,95\nBob,88')
+  const transposed = transposeGrid(g)
+  assert.deepEqual(transposed.headers, ['name', 'Alice', 'Bob'])
+  assert.deepEqual(transposed.rows, [['score', '95', '88']])
+
+  const compact = gridToJson(g, false)
+  assert.equal(compact.includes('\n'), false)
+  assert.deepEqual(JSON.parse(compact), [{ name: 'Alice', score: 95 }, { name: 'Bob', score: 88 }])
+})
+
+test('UI 集成：空剪贴板零假数据、显式选文件与另存为落盘及失败 Fail-Fast', async () => {
+  const toasts = []
+  const savedWrites = []
+  let openDialogResult = { canceled: false, filePath: 'orders.csv' }
+  let saveDialogResult = { canceled: false, filePath: 'out.csv' }
+  let writeShouldFail = false
+
+  setDeclarativeBridge({
+    readClipboardText: async () => '',
+    showToast: (opts) => {
+      toasts.push(opts)
+      return { id: String(toasts.length), update: () => {}, hide: () => {} }
+    }
+  })
+
+  const prevHost = globalThis.__ztoolsElectron
+  globalThis.__ztoolsElectron = {
+    transport: {
+      methods: {
+        window_show_open_dialog: async () => ({ success: true, data: openDialogResult }),
+        filesystem_read_file: async () => ({
+          success: true,
+          data: { content: 'order_id,user,amount\n900719925474099312,张三,199.5' }
+        }),
+        window_show_save_dialog: async () => ({ success: true, data: saveDialogResult }),
+        filesystem_write_file: async (req) => {
+          if (writeShouldFail) return { success: false, error: { message: '磁盘已满' } }
+          savedWrites.push(req.params)
+          return { success: true, data: { written: true } }
+        }
+      }
+    }
+  }
+
+  const flush = () => new Promise(resolve => setTimeout(resolve, 20))
+  const root = renderDeclarativeRoot(() => TableConverterCommand({}))
+
+  try {
+    await flush()
+    const emptyTree = root.getLatest()
+    assert.equal(emptyTree.type, 'List')
+    assert.equal(emptyTree.props.isShowingDetail, true)
+    assert.deepEqual(
+      emptyTree.props.filterBar.actions.map(a => a.id),
+      ['pick-file', 'read-clipboard', 'edit-input']
+    )
+    const emptyViews = (emptyTree.children || []).filter(c => c && c.type === 'List.EmptyView')
+    assert.equal(emptyViews.length, 1)
+    assert.equal((emptyTree.children || []).filter(c => c && c.type === 'List.Item').length, 0)
+
+    // 触发「选择文件」
+    const pickAction = emptyTree.props.filterBar.actions.find(a => a.id === 'pick-file')
+    await pickAction.onAction()
+    await flush()
+
+    const loadedTree = root.getLatest()
+    assert.match(loadedTree.props.filterBar.summaryText, /orders\.csv/)
+    const items = (loadedTree.children || []).filter(c => c && c.type === 'List.Item')
+    assert.deepEqual(items.map(i => i.props.id), ['markdown', 'tsv', 'json', 'sql', 'csv', 'html'])
+
+    // 触发 CSV 项的「另存为文件」
+    const csvItem = items.find(i => i.props.id === 'csv')
+    const findActions = (node, acc = []) => {
+      if (!node || typeof node !== 'object') return acc
+      if (node.type === 'Action') acc.push(node)
+      if (Array.isArray(node.children)) node.children.forEach(c => findActions(c, acc))
+      return acc
+    }
+    const csvActions = findActions(csvItem.props.actions)
+    const saveAction = csvActions.find(a => a.props.title === '另存为文件')
+    assert.ok(saveAction)
+    await saveAction.props.onAction()
+    await flush()
+
+    assert.equal(savedWrites.length, 1)
+    assert.equal(savedWrites[0].path, 'out.csv')
+    assert.equal(savedWrites[0].content.startsWith('\uFEFF'), true)
+
+    // 用户取消保存不写盘
+    saveDialogResult = { canceled: true }
+    await saveAction.props.onAction()
+    await flush()
+    assert.equal(savedWrites.length, 1)
+
+    // 写入失败时 Fail-Fast 弹失败 Toast
+    saveDialogResult = { canceled: false, filePath: 'fail.csv' }
+    writeShouldFail = true
+    await saveAction.props.onAction()
+    await flush()
+    assert.ok(toasts.some(toast => toast.style === Toast.Style.Failure && /磁盘已满/.test(toast.message || '')))
+
+    // 英文 locale 切换验证
+    setRuntimeLocale('en-US')
+    root.forceRender()
+    await flush()
+    const enTree = root.getLatest()
+    assert.equal(enTree.props.navigationTitle, 'Table Converter')
+  } finally {
+    root.unmount()
+    setRuntimeLocale('zh-CN')
+    setDeclarativeBridge(null)
+    if (prevHost === undefined) delete globalThis.__ztoolsElectron
+    else globalThis.__ztoolsElectron = prevHost
+  }
 })

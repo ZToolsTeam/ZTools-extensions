@@ -322,12 +322,12 @@ export function ShredderCommand() {
     }
   };
 
-  const handleBatchShred = async () => {
+  const handleBatchShred = async (explicitTargets?: ShredCandidateItem[]) => {
     if (shredBusyRef.current) {
       showToast({ style: Toast.Style.Failure, title: t("shredBusy") });
       return;
     }
-    const targets = selectedItems;
+    const targets = explicitTargets && explicitTargets.length > 0 ? explicitTargets : selectedItems;
     if (targets.length === 0) {
       showToast({ style: Toast.Style.Failure, title: t("selectFilesFirst") });
       return;
@@ -338,6 +338,31 @@ export function ShredderCommand() {
       primaryAction: { title: t("shredActionLabel"), style: "destructive" }
     });
     if (!confirmed || !aliveRef.current) return;
+
+    // 通过「选择文件 / 拖入」导入的条目仅持只读授权，执行前按父目录补一次目录写授权，避免真实宿主 100% 拒绝写入
+    const manualParents = Array.from(
+      new Set(
+        targets
+          .filter((item) => item.source === "manual")
+          .map((item) => {
+            const idx = Math.max(item.path.lastIndexOf("\\"), item.path.lastIndexOf("/"));
+            return idx > 0 ? item.path.slice(0, idx) : "";
+          })
+          .filter(Boolean)
+      )
+    );
+    for (const parentDir of manualParents) {
+      const grant = await pickFolder(transport, {
+        title: t("authorizeFolderTitle"),
+        defaultPath: parentDir
+      });
+      if (grant.canceled || grant.error || !grant.folderPath) {
+        if (!grant.canceled) {
+          showToast({ style: Toast.Style.Failure, title: t("shredFailed"), message: resolveErrorMessage(grant, t("noFolderSelected")) });
+        }
+        return;
+      }
+    }
 
     shredBusyRef.current = true;
     setIsShredding(true);
@@ -403,13 +428,15 @@ export function ShredderCommand() {
         ? t("emptyPrompt")
         : t("noMatchingEmpty");
 
-  const shredAction = (title: string) =>
+  const shredAction = (title: string, explicitTargets?: ShredCandidateItem[]) =>
     Action({
       title,
       icon: Icon.Trash,
       style: Action.Style.Destructive,
       shortcut: SHORTCUT_SHRED,
-      onAction: handleBatchShred
+      onAction: () => {
+        void handleBatchShred(explicitTargets);
+      }
     });
 
   const pickFilesAction = () =>
@@ -437,64 +464,10 @@ export function ShredderCommand() {
       onAction: handleClear
     });
 
-  const leftNavNodes = [
-    List.Item({
-      id: "nav-shred-all",
-      title: t("allShredFiles"),
-      subtitle: t("totalCountSub", { count: items.length }),
-      icon: Icon.Trash,
-      onSelect: () => setSelectedSource("all"),
-      accessories: [
-        { tag: { value: t("countTag", { count: items.length }) } },
-        { text: formatBytes(totalKnownBytes) }
-      ],
-      actions: ActionPanel({
-        children: [
-          pickFilesAction(),
-          pickFolderAction(),
-          shredAction(t("shredCheckedCount", { count: selectedItems.length })),
-          clearListAction()
-        ]
-      })
-    }),
-    ...sources.map((src) => {
-      const srcItems = items.filter((i) => i.source === src.id);
-      const srcBytes = sumKnownBytes(srcItems);
-      const ratio = items.length === 0 ? 0 : Math.min(1, srcBytes / Math.max(1, totalKnownBytes));
-
-      return List.Item({
-        id: `nav-shred-${src.id}`,
-        title: src.name,
-        subtitle: src.subtitle,
-        icon: src.id === "folder" ? Icon.Folder : Icon.Document,
-        onSelect: () => setSelectedSource(src.id),
-        accessories: [
-          { progress: ratio },
-          { tag: { value: t("countTag", { count: srcItems.length }) } },
-          { text: formatBytes(srcBytes) }
-        ],
-        actions: ActionPanel({
-          children: [
-            Action({
-              title: t("viewSourceAction", { name: src.name }),
-              icon: Icon.Filter,
-              onAction: () => setSelectedSource(src.id)
-            }),
-            shredAction(t("shredCheckedCount", { count: selectedItems.length })),
-            pickFilesAction(),
-            pickFolderAction(),
-            clearListAction()
-          ]
-        })
-      });
-    })
-  ];
-
   const allChecked =
     visibleItems.length > 0 && visibleItems.every((i) => checkedSet.has(i.id));
-  const someChecked = visibleItems.some((i) => checkedSet.has(i.id));
 
-  const subListItems = visibleItems.map((item) => {
+  const queueItems = visibleItems.map((item) => {
     const isChecked = checkedSet.has(item.id);
     const isProcessing = runningIds.includes(item.id);
     const ratio = Math.min(1, (item.sizeBytes ?? 0) / maxItemBytes);
@@ -516,17 +489,14 @@ export function ShredderCommand() {
       ],
       actions: ActionPanel({
         children: [
+          selectedItems.length > 0
+            ? shredAction(t("shredCheckedCountBytes", { count: selectedItems.length, bytes: formatBytes(selectedBytes) }))
+            : shredAction(t("shredCheckedCountBytes", { count: 1, bytes: formatSize(item.sizeBytes) }), [item]),
           Action({
             title: t("locateFileAction"),
             icon: Icon.Folder,
             onAction: () => locateItem(item)
           }),
-          Action({
-            title: isChecked ? t("uncheckFileAction") : t("checkFileAction"),
-            icon: Icon.CheckCircle,
-            onAction: () => toggleItemCheck(item)
-          }),
-          shredAction(t("shredCheckedCountBytes", { count: selectedItems.length, bytes: formatBytes(selectedBytes) })),
           ActionPanel.Section({
             title: t("listSectionTitle"),
             children: [
@@ -556,6 +526,7 @@ export function ShredderCommand() {
     });
   });
 
+  // 布局一（单栏全宽队列）：彻底去除反直觉的 32% 左栏来源筛选与 0 项空占位
   return List({
     ...fileInputProps,
     isLoading: isImporting || isShredding,
@@ -578,56 +549,39 @@ export function ShredderCommand() {
     }),
     filterBar: {
       summaryText,
-      actions:
-        selectedItems.length > 0
-          ? [
-              {
-                id: "pick-files",
-                title: t("pickFilesBtn"),
-                style: "secondary",
-                onAction: handlePickFiles
-              },
-              {
-                id: "shred-selected",
-                title: isShredding ? t("shreddingBtn") : t("shredSelectedBtn", { count: selectedItems.length }),
-                style: "destructive",
-                disabled: isShredding,
-                onAction: () => {
-                  void handleBatchShred();
-                }
-              }
-            ]
-          : [
-              {
-                id: "pick-files",
-                title: t("pickFilesBtn"),
-                style: "secondary",
-                onAction: handlePickFiles
-              },
-              {
-                id: "pick-folder",
-                title: t("pickFolderBtn"),
-                style: "secondary",
-                onAction: handlePickFolder
-              }
-            ]
+      actions: [
+        {
+          id: "pick-files",
+          title: t("pickFilesBtn"),
+          style: "secondary",
+          disabled: isShredding,
+          onAction: handlePickFiles
+        },
+        {
+          id: "pick-folder",
+          title: t("pickFolderBtn"),
+          style: "secondary",
+          disabled: isShredding,
+          onAction: handlePickFolder
+        }
+      ]
     },
-    subList: {
-      title: t("subListTitle", { count: visibleItems.length, bytes: formatBytes(selectedBytes) }),
-      subtitle: currentStandard.description,
-      emptyText,
-      checkable: visibleItems.length > 0,
-      checked: allChecked ? true : someChecked ? "indeterminate" : false,
-      onCheckChange: () => toggleAllVisible(),
-      items: subListItems
-    },
-    children: [
-      List.Section({
-        title: t("leftSectionTitle"),
-        subtitle: t("leftSectionSubtitle"),
-        children: leftNavNodes
-      })
-    ]
+    children:
+      queueItems.length > 0
+        ? [
+            List.Section({
+              title: t("subListTitle", { count: visibleItems.length, bytes: formatBytes(selectedBytes) }),
+              subtitle: currentStandard.description,
+              children: queueItems
+            })
+          ]
+        : [
+            List.EmptyView({
+              title: t("leftSectionTitle"),
+              description: emptyText,
+              icon: Icon.Trash
+            })
+          ]
   });
 }
 

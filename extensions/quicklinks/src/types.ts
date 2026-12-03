@@ -26,6 +26,7 @@ export interface Quicklink {
   icon?: string
   defaultArgument?: string
   openCount?: number
+  lastOpenedAt?: number
   createdAt: number
   updatedAt: number
 }

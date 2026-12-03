@@ -1,7 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHost, mount, tick } from '../../shared/test-harness.mjs'
-import ColorPickerCommand from '../dist/index.js'
+import ColorPickerCommand, {
+  commands,
+  generateColorScale,
+  generateCssScaleVariables,
+  pickScreenColor,
+  saveColorHistory,
+  suggestAccessibleColor
+} from '../dist/index.js'
 import { parseColor, rgbToOklch, calculateContrast } from '../dist/converter.js'
 
 const host = createHost()
@@ -20,13 +27,120 @@ test('多种输入写法得到同一颜色；非法输入标记为无效', () =>
   assert.equal(Math.round(calculateContrast({ r: 0, g: 0, b: 0 }, { r: 255, g: 255, b: 255 })), 21)
 })
 
-test('界面：没有示例调色板与屏幕吸色按钮；输入颜色后可复制各种写法', async () => {
+test('界面：零示例假色板、提供屏幕取色与读剪贴板顶栏入口；输入颜色后可复制各种写法与 50-950 CSS 变量', async () => {
   const view = await mount(ColorPickerCommand)
-  assert.ok(!view.text().includes('ZTools Accent Blue'))
-  assert.ok(!view.text().includes('吸色') && !view.text().includes('Eyedropper'))
-  await view.search('#FF0000')
-  await view.run(view.item('fmt-oklch'), '复制')
-  assert.equal(host.clipboard.text, 'oklch(62.8% 0.2577 29.23)')
+  try {
+    assert.ok(!view.text().includes('ZTools Accent Blue'))
+    const filterActions = view.tree().props.filterBar?.actions || []
+    assert.ok(filterActions.some((a) => a.id === 'pick-screen-color'), '顶栏应提供屏幕取色入口')
+    assert.ok(filterActions.some((a) => a.id === 'read-clipboard'), '顶栏应提供读剪贴板入口')
+
+    await view.search('#FF0000')
+    await view.run(view.item('fmt-oklch'), '复制')
+    assert.equal(host.clipboard.text, 'oklch(62.8% 0.2577 29.23)')
+
+    const detailMd = view.item('fmt-hex').props.detail.props.markdown
+    assert.match(detailMd, /50–950 色阶/)
+    assert.match(detailMd, /--color-primary-500: #FF0000;/)
+
+    await view.run(view.item('fmt-css-scale'), '复制')
+    assert.match(host.clipboard.text, /--color-primary-50:/)
+    assert.match(host.clipboard.text, /--color-primary-950:/)
+  } finally {
+    view.unmount()
+  }
+})
+
+test('自动识别剪贴板色值并在挂载时回填', async () => {
+  host.clipboard.text = '#3B82F6'
+  const view = await mount(ColorPickerCommand)
+  try {
+    await tick(5)
+    assert.equal(view.item('fmt-hex').props.title, '#3B82F6')
+  } finally {
+    view.unmount()
+  }
+})
+
+test('50-950 色阶生成、CSS 变量导出与 WCAG AA 合规色推荐', () => {
+  const parsed = parseColor('#3B82F6')
+  const scale = generateColorScale(parsed.rgb)
+  assert.equal(scale.length, 11)
+  assert.equal(scale.find((s) => s.step === 500)?.hex, '#3B82F6')
+  const cssVars = generateCssScaleVariables(parsed, scale)
+  assert.match(cssVars, /^:root \{[\s\S]*--color-primary-50:[\s\S]*--color-primary-950:[\s\S]*\}$/)
+
+  const suggested = suggestAccessibleColor(parsed.rgb, { r: 255, g: 255, b: 255 }, 4.5)
+  assert.ok(suggested && suggested.ratio >= 4.5)
+  assert.equal(suggestAccessibleColor({ r: 0, g: 0, b: 0 }, { r: 255, g: 255, b: 255 }, 4.5), null)
+})
+
+test('屏幕取色：真实宿主链路返回 native 色值；无宿主能力时诚实抛错绝不造假色值', async () => {
+  assert.equal(typeof commands['pick-screen-color'], 'function')
+
+  // 1. 通过 hostOverride 走真实 transport 协议
+  const picked = await pickScreenColor({
+    screen_get_cursor_pos: async () => ({ x: 320, y: 240 }),
+    dllplugin_call: async (params) => {
+      assert.equal(params.plugin, 'ColorPickerPlugin')
+      assert.equal(params.func, 'pickScreenPixel')
+      return { r: 48, g: 209, b: 88, x: 320, y: 240 }
+    }
+  })
+  assert.equal(picked.source, 'native')
+  assert.equal(picked.hex, '#30D158')
+  assert.equal(picked.x, 320)
+  assert.equal(picked.y, 240)
+
+  // 2. 宿主报 TCC 录屏权限错误时透传标准权限错误码
+  await assert.rejects(
+    () =>
+      pickScreenColor({
+        screen_get_cursor_pos: async () => ({ x: 10, y: 20 }),
+        dllplugin_call: async () => ({ ok: false, permissionDenied: true, error: 'SCREEN_RECORDING_PERMISSION_DENIED' })
+      }),
+    (err) => err?.code === 'SCREEN_RECORDING_PERMISSION_DENIED'
+  )
+
+  // 3. 无屏幕取色接口时诚实抛出 SCREEN_PICKER_UNAVAILABLE，严禁模拟假色值
+  await assert.rejects(
+    () => pickScreenColor({}),
+    (err) => err?.code === 'SCREEN_PICKER_UNAVAILABLE'
+  )
+})
+
+test('取色历史持久化并在界面展示，支持清空历史二次确认', async () => {
+  await saveColorHistory({
+    hex: '#30D158',
+    rgb: { r: 48, g: 209, b: 88 },
+    hsl: { h: 135, s: 64, l: 50 },
+    hsv: { h: 135, s: 77, v: 82 },
+    x: 120,
+    y: 240,
+    source: 'native',
+    pickedAt: Date.now()
+  })
+  const view = await mount(ColorPickerCommand)
+  try {
+    await tick(5)
+    const histItem = view.items().find((i) => String(i.props.id).startsWith('hist-'))
+    assert.ok(histItem, '左栏应展示取色历史')
+    assert.equal(histItem.props.title, '#30D158')
+    assert.ok(
+      (view.tree().props.filterBar?.actions || []).some((a) => a.id === 'clear-history'),
+      '有取色历史时顶栏显示清空历史按钮'
+    )
+
+    host.setConfirm(false)
+    await view.run(histItem, '清空历史')
+    assert.equal(JSON.parse(host.storage.get('color_picker_history')).length, 1)
+
+    host.setConfirm(true)
+    await view.run(histItem, '清空历史')
+    assert.equal(JSON.parse(host.storage.get('color_picker_history')).length, 0)
+  } finally {
+    view.unmount()
+  }
 })
 
 test('收藏到调色板会持久化；清空需要确认', async () => {

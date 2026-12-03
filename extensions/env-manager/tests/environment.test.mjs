@@ -185,3 +185,77 @@ test('名字像密钥的变量默认遮住值，操作面板可显示 / 隐藏�
   assert.equal(v.item('user:GITHUB_TOKEN').props.subtitle, '已隐藏 · 17 个字符')
   assert.equal(v.actions(v.item('user:VALUE')).some(a => /变量值$/.test(a.props.title) && a.props.title !== '复制变量值'), false)
 })
+
+test('PATH 逐条视图支持识别失效与重复条目、单条删除、调序、一键去重与清理，且修改前必须二次确认', async () => {
+  snapshot = {
+    success: true,
+    sessionId,
+    platform: 'win32',
+    notice: '重新登录后生效',
+    sources: [{ id: 'user', label: '当前用户注册表环境' }],
+    variables: [{ key: 'Path', value: 'C:\\SDK\\node\\;C:\\Missing\\bin;c:\\sdk\\node;C:\\SDK\\go\\bin', scope: 'user' }],
+    paths: [
+      { scope: 'user', index: 0, value: 'C:\\SDK\\node\\', reason: '目录存在', status: 'directory' },
+      { scope: 'user', index: 1, value: 'C:\\Missing\\bin', reason: '确认目录不存在', status: 'missing' },
+      { scope: 'user', index: 2, value: 'c:\\sdk\\node', reason: '目录存在', status: 'directory' },
+      { scope: 'user', index: 3, value: 'C:\\SDK\\go\\bin', reason: '目录存在', status: 'directory' },
+      { scope: 'process', index: 0, value: 'C:\\Windows\\System32', reason: '目录存在', status: 'directory' }
+    ],
+    backups: []
+  }
+  const v = await open()
+  await v.dropdown('path')
+
+  // 1. 失效与重复标记正确
+  const missingItem = v.item('user:path:1')
+  const dupItem = v.item('user:path:2')
+  assert.equal(missingItem.props.accessories[0].tag.value, '失效目录')
+  assert.equal(dupItem.props.accessories[0].tag, '重复条目')
+
+  // 只读进程 PATH 不提供删除/调序动作
+  assert.equal(v.actions(v.item('process:path:0')).some(a => a.props.title === '删除此 PATH 条目'), false)
+
+  // 2. 取消二次确认时不写入
+  host.setConfirm(false)
+  await v.run(missingItem, '删除此 PATH 条目')
+  assert.equal(host.confirms.length, 1)
+  assert.match(host.confirms[0].message, /C:\\Missing\\bin/)
+  assert.equal(calls('apply').length, 0)
+
+  // 3. 确认一键清理失效并去重
+  host.setConfirm(true)
+  await globalAction(v, 'clean-dedup-path')
+  assert.equal(calls('apply').length, 1)
+  assert.equal(calls('prepare').at(-1)[1].change.value, 'C:\\SDK\\node\\;C:\\SDK\\go\\bin')
+  assert.match(host.confirms.at(-1).message, /C:\\Missing\\bin/)
+  assert.match(host.confirms.at(-1).message, /c:\\sdk\\node/)
+})
+
+test('PATH 逐条视图支持显式选目录追加与防重复校验，修改前二次确认', async () => {
+  snapshot = {
+    success: true,
+    sessionId,
+    platform: 'win32',
+    notice: '重新登录后生效',
+    sources: [{ id: 'user', label: '当前用户注册表环境' }],
+    variables: [{ key: 'Path', value: 'C:\\SDK\\node', scope: 'user' }],
+    paths: [{ scope: 'user', index: 0, value: 'C:\\SDK\\node', reason: '目录存在', status: 'directory' }],
+    backups: []
+  }
+  let pickedFolder = 'C:\\SDK\\rust\\bin'
+  const v = await open(() => EnvManagerCommand({ pickDirectoryFn: async () => pickedFolder }))
+  await v.dropdown('path')
+  assert.equal(v.tree().props.filterBar.actions[0].id, 'add-path-dir')
+
+  await globalAction(v, 'add-path-dir')
+  assert.equal(calls('apply').length, 1)
+  assert.equal(calls('prepare').at(-1)[1].change.value, 'C:\\SDK\\node;C:\\SDK\\rust\\bin')
+  assert.match(host.confirms.at(-1).message, /C:\\SDK\\rust\\bin/)
+
+  // 重复选择同一目录应被拒绝，不发 prepare
+  pickedFolder = 'c:/sdk/node/'
+  const beforePrepare = calls('prepare').length
+  await globalAction(v, 'add-path-dir')
+  assert.equal(calls('prepare').length, beforePrepare)
+  assert.equal(host.lastToast().style, Toast.Style.Failure)
+})

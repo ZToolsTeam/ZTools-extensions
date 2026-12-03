@@ -351,3 +351,75 @@ test('回归：分类筛选下拉框包含默认分类 general，可单独筛出
     view.unmount()
   }
 })
+
+test('使用频次排序：默认按 useCount 降序，使用后自动排前并支持切换按最近更新排序', async () => {
+  const host = createHost()
+  seed(host, [
+    { ...fixture('低频条', 'general'), useCount: 1, updatedAt: 200 },
+    { ...fixture('高频条', 'invoice'), useCount: 5, updatedAt: 100 }
+  ])
+  const view = await mount(Snippets)
+  try {
+    assert.deepEqual(view.items().map((i) => i.props.id), ['高频条', '低频条'])
+    await view.run(null, '切换为按最近更新排序')
+    assert.deepEqual(view.items().map((i) => i.props.id), ['低频条', '高频条'])
+    await view.run(null, '切换为按使用频次排序')
+    assert.deepEqual(view.items().map((i) => i.props.id), ['高频条', '低频条'])
+  } finally { view.unmount() }
+})
+
+test('JSON 导出备份与导入恢复闭环（拒绝非法 JSON，保留已有同 ID 短语）', async () => {
+  const host = createHost()
+  seed(host, [fixture('原始短语', 'invoice')])
+  const view = await mount(Snippets)
+  try {
+    await view.run(null, '导出全部为 JSON')
+    const exported = JSON.parse(host.clipboard.text)
+    assert.equal(exported.length, 1)
+    assert.equal(exported[0].id, '原始短语')
+    assert.equal(host.lastToast().style, 'SUCCESS')
+
+    await view.run(null, '导入 JSON 备份')
+    const form = await mountPushed(host)
+    try {
+      await form.fill('json', '{broken')
+      await form.run(null, '确认导入')
+      assert.equal(host.lastToast().style, 'FAILURE')
+      assert.equal(host.pushed.length, 1)
+
+      const backup = [
+        { id: '原始短语', title: '不应覆盖', content: '覆盖内容', category: 'general' },
+        { id: 'imp-addr', title: '导入地址', content: '北京市朝阳区', category: 'address', keyword: 'bj' }
+      ]
+      await form.fill('json', JSON.stringify(backup))
+      await form.run(null, '确认导入')
+      assert.equal(host.pushed.length, 0)
+      assert.equal(host.lastToast().style, 'SUCCESS')
+    } finally { form.unmount() }
+
+    const all = saved(host)
+    assert.equal(all.length, 2)
+    assert.equal(all.find((i) => i.id === '原始短语')?.title, '原始短语')
+    assert.equal(all.find((i) => i.id === 'imp-addr')?.title, '导入地址')
+  } finally { view.unmount() }
+})
+
+test('宏展开预览：带动态宏的短语在右侧 Detail 同时呈现模板原文与实时宏展开预览', async () => {
+  const host = createHost()
+  host.clipboard.text = '发票抬头ABC'
+  seed(host, [
+    { ...fixture('带宏短语', 'invoice'), content: '抬头：{clipboard}，日期：{date}' },
+    { ...fixture('纯文本短语', 'general'), content: '固定收件地址' }
+  ])
+  const view = await mount(Snippets)
+  try {
+    await tick()
+    const macroMd = view.item('带宏短语').props.detail.props.markdown
+    assert.match(macroMd, /模板原文/)
+    assert.match(macroMd, /宏展开预览/)
+    assert.match(macroMd, /抬头：发票抬头ABC，日期：\d{4}-\d{2}-\d{2}/)
+
+    const plainMd = view.item('纯文本短语').props.detail.props.markdown
+    assert.doesNotMatch(plainMd, /宏展开预览/)
+  } finally { view.unmount() }
+})

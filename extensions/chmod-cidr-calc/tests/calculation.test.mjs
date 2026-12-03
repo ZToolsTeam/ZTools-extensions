@@ -1,7 +1,15 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { setRuntimeLocale } from '@ztools/declarative-ui'
-import { calculateIpv4Cidr, convertChmod } from '../dist/chmod-cidr-service.js'
+import {
+  calculateIpv4Cidr,
+  splitIpv4Cidr,
+  isIpMembershipQuery,
+  checkIpInCidr,
+  convertChmod,
+  isUmaskQuery,
+  calculateUmask
+} from '../dist/chmod-cidr-service.js'
 
 setRuntimeLocale('zh-CN')
 
@@ -65,4 +73,79 @@ test('macOS ls -l 的 @ / + 与 Linux 的 . 标记不影响权限解析', () => 
     assert.equal(r.lsSymbolic, ls, input)
   }
   for (const bad of ['rwxr-xr-x@', 'drwxr-xr-x@@', 'drwxr-xr-x#']) assert.throws(() => convertChmod(bad), bad)
+})
+
+test('CIDR 子网拆分：均分 2/4/8 段精确计算，超出 /32 或非法拆分数 Fail-Fast 抛错', () => {
+  const s4 = splitIpv4Cidr('10.244.0.0/16', 4)
+  assert.equal(s4.childPrefixLength, 18)
+  assert.equal(s4.usableHostsPerSubnet, 16382)
+  assert.deepEqual(
+    s4.subnets.map((s) => s.cidr),
+    ['10.244.0.0/18', '10.244.64.0/18', '10.244.128.0/18', '10.244.192.0/18']
+  )
+
+  const s2 = splitIpv4Cidr('192.168.1.50/24', 2)
+  assert.deepEqual(s2.subnets.map((s) => s.cidr), ['192.168.1.0/25', '192.168.1.128/25'])
+
+  const s31 = splitIpv4Cidr('10.0.0.0/31', 2)
+  assert.deepEqual(s31.subnets.map((s) => s.cidr), ['10.0.0.0/32', '10.0.0.1/32'])
+
+  assert.throws(() => splitIpv4Cidr('10.0.0.1/32', 2), /\/32/)
+  assert.throws(() => splitIpv4Cidr('10.0.0.0/31', 4), /\/32/)
+  assert.throws(() => splitIpv4Cidr('10.0.0.0/24', 3), /2、4 或 8/)
+})
+
+test('IP 归属检测：准确判定属于/不属于、网络地址/广播地址与偏移量，非法格式抛错', () => {
+  assert.equal(isIpMembershipQuery('192.168.1.50 in 192.168.1.0/26'), true)
+  assert.equal(isIpMembershipQuery('192.168.1.0/24'), false)
+
+  const hit = checkIpInCidr('192.168.1.50 in 192.168.1.0/26')
+  assert.equal(hit.isMember, true)
+  assert.equal(hit.isNetworkAddress, false)
+  assert.equal(hit.isBroadcastAddress, false)
+  assert.equal(hit.offsetInSubnet, 50)
+
+  const net = checkIpInCidr('192.168.1.0 in 192.168.1.0/26')
+  assert.equal(net.isMember, true)
+  assert.equal(net.isNetworkAddress, true)
+
+  const bcast = checkIpInCidr('192.168.1.63 in 192.168.1.0/26')
+  assert.equal(bcast.isMember, true)
+  assert.equal(bcast.isBroadcastAddress, true)
+
+  const miss = checkIpInCidr('192.168.1.100 in 192.168.1.0/26')
+  assert.equal(miss.isMember, false)
+  assert.equal(miss.offsetInSubnet, undefined)
+
+  for (const bad of ['192.168.1.1', '999.1.1.1 in 192.168.1.0/24', '192.168.1.1 in 192.168.1.0/33']) {
+    assert.throws(() => checkIpInCidr(bad), bad)
+  }
+})
+
+test('umask 换算与 chmod 反向 umask 推演准确，非法 umask 抛错', () => {
+  assert.equal(isUmaskQuery('umask 022'), true)
+  assert.equal(isUmaskQuery('755'), false)
+
+  const u022 = calculateUmask('umask 022')
+  assert.equal(u022.umask, '0022')
+  assert.equal(u022.dirOctal, '755')
+  assert.equal(u022.dirSymbolic, 'rwxr-xr-x')
+  assert.equal(u022.fileOctal, '644')
+  assert.equal(u022.fileSymbolic, 'rw-r--r--')
+
+  const u027 = calculateUmask('umask 0027')
+  assert.equal(u027.dirOctal, '750')
+  assert.equal(u027.fileOctal, '640')
+
+  const u077 = calculateUmask('umask 077')
+  assert.equal(u077.dirOctal, '700')
+  assert.equal(u077.fileOctal, '600')
+
+  assert.equal(convertChmod('755').impliedDirUmask, '022')
+  assert.equal(convertChmod('755').impliedFileUmask, undefined)
+  assert.equal(convertChmod('644').impliedFileUmask, '022')
+
+  for (const bad of ['umask', 'umask ', 'umask 888', 'umask 1022', 'umask abc']) {
+    assert.throws(() => calculateUmask(bad), bad)
+  }
 })

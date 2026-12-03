@@ -227,11 +227,39 @@ export default function Base64ImageCommand() {
           name: loaded ? loaded.name : t("inputContentLabel"),
           format: parsed.format.toUpperCase(),
           mime: parsed.mimeType ?? "",
+          dimLine: parsed.dimensionsText ? t("previewDimLine", { dim: parsed.dimensionsText }) : "",
           size: parsed.formattedSize ?? "",
-          len: parsed.base64Length ?? 0
+          b64Size: parsed.formattedBase64Size ?? "",
+          len: parsed.base64Length ?? 0,
+          ratio: parsed.expansionRatio !== undefined ? parsed.expansionRatio.toFixed(2) : "0.00",
+          expansion: parsed.expansionPercent ?? "0.0%",
+          svgLine: parsed.formattedSvgUtf8Size ? t("previewSvgUtf8Line", { size: parsed.formattedSvgUtf8Size }) : ""
         })
       })
     : undefined;
+
+  const filterBarSummary = busy
+    ? t("loadingTitle")
+    : parsed.valid && parsed.format
+      ? t("filterSummaryLoaded", {
+          name: loaded ? loaded.name : t("inputContentLabel"),
+          format: parsed.format.toUpperCase(),
+          dim: parsed.dimensionsText ? ` · ${parsed.dimensionsText}` : "",
+          rawSize: parsed.formattedSize ?? "",
+          b64Size: parsed.formattedBase64Size ?? "",
+          expansion: parsed.expansionPercent ?? "0.0%"
+        })
+      : source
+        ? t("filterSummaryInvalid")
+        : t("filterSummaryIdle");
+
+  const filterBar = {
+    summaryText: filterBarSummary,
+    actions: [
+      { id: "pick-image", title: t("filterBarPickImage"), icon: Icon.Image, onAction: handlePickFile },
+      { id: "read-clipboard", title: t("filterBarReadClipboard"), icon: Icon.CopyClipboard, onAction: handlePaste }
+    ]
+  };
 
   const saveImageAction = parsed.valid && parsed.encoded && parsed.format
     ? Action({
@@ -277,10 +305,12 @@ export default function Base64ImageCommand() {
     sections = [
       List.Section({ title: loaded ? t("sectionLoaded", { name: loaded.name }) : t("sectionResults") }, [
         exportItem("export-datauri", "Data URL", parsed.dataUri, " Data URL", Icon.Globe),
+        exportItem("export-svg-utf8", t("svgUtf8DataUriTitle"), parsed.svgUtf8DataUri, t("svgUtf8DataUriLabel"), Icon.Code),
         exportItem("export-raw-base64", t("rawBase64Title"), parsed.encoded, t("rawBase64Label"), Icon.Terminal),
-        exportItem("export-markdown", "Markdown", parsed.markdown, " Markdown", Icon.Document),
+        exportItem("export-urlsafe-base64", t("urlSafeBase64Title"), parsed.urlSafeBase64, t("urlSafeBase64Label"), Icon.Link),
+        exportItem("export-css", t("cssBgTitle"), parsed.cssBackground, t("cssBgLabel"), Icon.Brush),
         exportItem("export-html", "HTML <img>", parsed.html, " HTML", Icon.Code),
-        exportItem("export-css", t("cssBgTitle"), parsed.cssBackground, " CSS", Icon.Brush),
+        exportItem("export-markdown", "Markdown", parsed.markdown, " Markdown", Icon.Document),
         saveImageItem
       ].filter((item): item is ReturnType<typeof List.Item> => item !== null))
     ];
@@ -332,6 +362,7 @@ export default function Base64ImageCommand() {
       navigationTitle: t("navTitle"),
       isLoading: busy,
       isShowingDetail: Boolean(previewDetail),
+      filterBar,
       searchBarPlaceholder: t("searchPlaceholder"),
       searchText: inputText,
       onSearchTextChange: (text: string) => {

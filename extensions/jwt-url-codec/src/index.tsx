@@ -16,6 +16,7 @@ import React, {
 } from '@ztools/declarative-ui'
 import type { CodecMode, JwtVerificationResult, UrlQueryParamItem } from './types.js'
 import { isRealElectronHost } from './native-ipc.js'
+import { CodecInputForm } from './input-form.js'
 import { JwtSignForm } from './sign-form.js'
 import { JwtVerifyForm } from './verify-form.js'
 import { UrlParamForm } from './url-param-form.js'
@@ -36,20 +37,114 @@ export * from './jwt-url-service.js'
 const DEFAULT_JWT_SAMPLE =
   'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyXzEwMjQiLCJuYW1lIjoiWlRvb2xzIERldmVsb3BlciIsInJvbGUiOiJhZG1pbiIsImlhdCI6MTczNTY4OTYwMCwiZXhwIjoxOTg4MTUwNDAwfQ.4f-8h_l7mN3vR2kX9pQ1wZ5yB6cT0dG8jL4sA2eF6uI'
 
+function isLikelyJwtInput(text: string): boolean {
+  const cleaned = text.trim().replace(/^Bearer\s+/i, '').trim()
+  if (!cleaned || /\s/.test(cleaned)) return false
+  const parts = cleaned.split('.')
+  return parts.length === 3 && parts[0]!.length >= 4 && parts[1]!.length >= 2 && /^eyJ/.test(cleaned)
+}
+
+function isLikelyUrlInput(text: string): boolean {
+  const trimmed = text.trim()
+  if (!trimmed || /\s/.test(trimmed)) return false
+  return /^(?:https?:\/\/|\/\/)/i.test(trimmed) || (trimmed.includes('?') && trimmed.includes('='))
+}
+
+function formatClaimTimestamp(val: unknown): string | null {
+  if (typeof val !== 'number' || !Number.isFinite(val) || Math.abs(val) > 1e11) return null
+  const date = new Date(val * 1000)
+  if (Number.isNaN(date.getTime())) return null
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}:${pad(date.getSeconds())}`
+}
+
+function getClaimSemanticLabel(key: string): string | null {
+  switch (key) {
+    case 'iss': return t('claimSemanticIss')
+    case 'sub': return t('claimSemanticSub')
+    case 'aud': return t('claimSemanticAud')
+    case 'exp': return t('claimSemanticExp')
+    case 'nbf': return t('claimSemanticNbf')
+    case 'iat': return t('claimSemanticIat')
+    case 'jti': return t('claimSemanticJti')
+    case 'role': return t('claimSemanticRole')
+    case 'scope': return t('claimSemanticScope')
+    default: return null
+  }
+}
+
+function escapeMarkdownCell(text: string, maxLen = 64): string {
+  const flat = text.replace(/\r?\n/g, ' ').replace(/\|/g, '\\|')
+  return flat.length > maxLen ? `${flat.slice(0, maxLen)}…` : flat
+}
+
+function buildUrlParamsTable(params: UrlQueryParamItem[]): string {
+  const rows = params.map((p) => {
+    const kind = p.isNestedUrl ? t('tagNestedUrl') : p.isJsonLike ? t('tagJsonPayload') : 'Query'
+    return `| \`${escapeMarkdownCell(p.key, 32)}\` | ${escapeMarkdownCell(p.decodedValue, 64)} | ${kind} |`
+  })
+  return `${t('urlParamTableHeader')}\n${rows.join('\n')}`
+}
+
+function tryFormatJson(raw: string): string | null {
+  try {
+    return JSON.stringify(JSON.parse(raw), null, 2)
+  } catch {
+    return null
+  }
+}
+
 export function JwtUrlCodecCommand() {
   const locale = useLocale()
   const [mode, setMode] = useState<CodecMode>('jwt')
   const [rawInput, setRawInput] = useState<string>(isRealElectronHost() ? '' : DEFAULT_JWT_SAMPLE)
+  const [filterQuery, setFilterQuery] = useState<string>('')
+  const [parentUrlStack, setParentUrlStack] = useState<string[]>([])
   const [verifyMsgOverride, setVerifyMsgOverride] = useState<string | null>(null)
   const [nowMs, setNowMs] = useState(Date.now())
   const requestVersion = useRef(0)
   const { push } = useNavigation()
   const verifyMsg = verifyMsgOverride ?? t('verifyInitial')
 
-  function updateInput(text: string) {
+  function updateInput(text: string, autoDetectMode = false) {
     requestVersion.current++
-    setRawInput(text)
+    const trimmed = text.trim()
+    setRawInput(trimmed)
+    setFilterQuery('')
     setVerifyMsgOverride(null)
+    if (autoDetectMode && trimmed) {
+      if (isLikelyJwtInput(trimmed)) {
+        setMode('jwt')
+        setParentUrlStack([])
+      } else if (isLikelyUrlInput(trimmed)) {
+        setMode('url')
+      }
+    }
+  }
+
+  function handleSearchTextChange(nextText: string) {
+    const trimmed = nextText.trim()
+    if (!trimmed) {
+      if (filterQuery) {
+        setFilterQuery('')
+      } else {
+        updateInput('')
+      }
+      return
+    }
+    if (isLikelyJwtInput(trimmed)) {
+      updateInput(trimmed, true)
+      return
+    }
+    if (isLikelyUrlInput(trimmed)) {
+      updateInput(trimmed, true)
+      return
+    }
+    if (!rawInput.trim()) {
+      updateInput(trimmed)
+      return
+    }
+    setFilterQuery(nextText)
   }
 
   useEffect(() => {
@@ -92,6 +187,19 @@ export function JwtUrlCodecCommand() {
     }
   }, [mode, rawInput, locale])
 
+  const openEditInputForm = () => {
+    push(
+      <CodecInputForm
+        initialValue={rawInput}
+        mode={mode}
+        onApply={(text) => {
+          setParentUrlStack([])
+          updateInput(text, true)
+        }}
+      />,
+    )
+  }
+
   const handleLoadFromClipboard = async (): Promise<void> => {
     const request = ++requestVersion.current
     try {
@@ -106,12 +214,8 @@ export function JwtUrlCodecCommand() {
         return
       }
       const trimmed = text.trim()
-      updateInput(trimmed)
-      if (trimmed.split('.').length === 3 && /^eyJ/.test(trimmed.replace(/^Bearer\s+/i, ''))) {
-        setMode('jwt')
-      } else if (/^https?:\/\//i.test(trimmed) || trimmed.includes('?')) {
-        setMode('url')
-      }
+      setParentUrlStack([])
+      updateInput(trimmed, true)
       await showToast({
         style: ToastStyle.Success,
         title: t('toastLoadedFromClipboard'),
@@ -179,6 +283,15 @@ export function JwtUrlCodecCommand() {
     )
   }
 
+  const openSignForm = () => {
+    push(
+      <JwtSignForm
+        initialPayload={jwtState?.ok ? JSON.stringify(jwtState.result.payload, null, 2) : '{}'}
+        onCreated={(signed) => updateInput(signed)}
+      />,
+    )
+  }
+
   const applyRebuiltQueryParams = async (
     nextParams: Array<{ key: string; value: string }>,
     toastTitle: string,
@@ -229,6 +342,42 @@ export function JwtUrlCodecCommand() {
     await applyRebuiltQueryParams(next, t('toastQueryDeleted', { key }))
   }
 
+  const handleInspectNestedUrl = async (nestedUrl: string) => {
+    setParentUrlStack((prev) => [...prev, rawInput])
+    updateInput(nestedUrl)
+    await showToast({ style: ToastStyle.Success, title: t('toastNestedUrlOpened') })
+  }
+
+  const handleReturnParentUrl = async () => {
+    if (!parentUrlStack.length) return
+    const parent = parentUrlStack[parentUrlStack.length - 1]!
+    setParentUrlStack((prev) => prev.slice(0, -1))
+    updateInput(parent)
+    await showToast({ style: ToastStyle.Success, title: t('toastReturnedParentUrl') })
+  }
+
+  const normalizedFilter = filterQuery.trim().toLowerCase()
+
+  const filteredJwtClaims = useMemo(() => {
+    if (!jwtState?.ok) return []
+    const entries = Object.entries(jwtState.result.payload)
+    if (!normalizedFilter) return entries
+    return entries.filter(([k, v]) => {
+      const semantic = getClaimSemanticLabel(k) ?? ''
+      const valText = typeof v === 'object' ? JSON.stringify(v) : String(v)
+      return `${k} ${semantic} ${valText}`.toLowerCase().includes(normalizedFilter)
+    })
+  }, [jwtState, normalizedFilter, locale])
+
+  const filteredUrlParams = useMemo(() => {
+    if (!urlState?.ok) return []
+    const indexed = urlState.result.queryParams.map((param, idx) => ({ param, idx }))
+    if (!normalizedFilter) return indexed
+    return indexed.filter(({ param }) =>
+      `${param.key} ${param.decodedValue} ${param.rawValue}`.toLowerCase().includes(normalizedFilter),
+    )
+  }, [urlState, normalizedFilter])
+
   const emptySection = (
     <List.Section title={t('emptySectionTitle')}>
       <List.Item
@@ -238,7 +387,11 @@ export function JwtUrlCodecCommand() {
         icon={mode === 'jwt' ? Icon.Key : Icon.Globe}
         actions={
           <ActionPanel>
+            <Action title={t('btnEditInput')} icon={Icon.Pencil} onAction={openEditInputForm} />
             <Action title={t('actionReadClipboard')} icon={Icon.Clipboard} onAction={handleLoadFromClipboard} />
+            {mode === 'jwt' && (
+              <Action title={t('btnSignJwt')} icon={Icon.Key} onAction={openSignForm} />
+            )}
           </ActionPanel>
         }
       />
@@ -247,30 +400,50 @@ export function JwtUrlCodecCommand() {
   const activeState = mode === 'jwt' ? jwtState : urlState
   const isEmpty = Boolean(activeState && !activeState.ok && activeState.empty)
 
+  const summaryText = useMemo(() => {
+    if (mode === 'jwt') {
+      if (!jwtState?.ok) return t('summaryJwtEmpty')
+      const total = Object.keys(jwtState.result.payload).length
+      const filterHint = normalizedFilter ? t('summaryFilterHint', { matched: filteredJwtClaims.length }) : ''
+      return t('summaryJwtTool', { count: total, filterHint })
+    }
+    if (!urlState?.ok) return t('summaryUrlEmpty')
+    const total = urlState.result.queryParams.length
+    const filterHint = normalizedFilter ? t('summaryFilterHint', { matched: filteredUrlParams.length }) : ''
+    return t('summaryUrlTool', { count: total, filterHint })
+  }, [mode, jwtState, urlState, normalizedFilter, filteredJwtClaims.length, filteredUrlParams.length, locale])
+
+  const filterBarActions = mode === 'jwt'
+    ? [
+        { id: 'edit-input', title: t('btnEditInput'), onAction: openEditInputForm },
+        { id: 'read-clipboard', title: t('btnReadClipboard'), onAction: handleLoadFromClipboard },
+        { id: 'sign-jwt', title: t('btnSignJwt'), onAction: openSignForm },
+      ]
+    : [
+        { id: 'edit-input', title: t('btnEditInput'), onAction: openEditInputForm },
+        { id: 'read-clipboard', title: t('btnReadClipboard'), onAction: handleLoadFromClipboard },
+      ]
+
   return (
     <List
       isShowingDetail={!isEmpty}
       searchBarPlaceholder={t('searchPlaceholder')}
-      searchText={rawInput}
-      onSearchTextChange={updateInput}
-      filterBar={mode === 'jwt' ? {
-        summaryText: t('summaryJwtTool'),
-        actions: [
-          ...(jwtState?.ok ? [{ id: 'verify-jwt', title: t('btnVerifyJwt'), onAction: openVerifyForm }] : []),
-          { id: 'sign-jwt', title: t('btnSignJwt'), onAction: () => push(<JwtSignForm
-            initialPayload={jwtState?.ok ? JSON.stringify(jwtState.result.payload, null, 2) : '{}'} onCreated={updateInput} />) }
-        ]
-      } : urlState?.ok ? {
-        summaryText: t('summaryUrlTool'),
-        actions: [
-          { id: 'add-query-param', title: t('btnAddQueryParam'), onAction: openAddQueryParamForm },
-        ]
-      } : undefined}
+      searchText={filterQuery}
+      onSearchTextChange={handleSearchTextChange}
+      filterBar={{
+        summaryText,
+        actions: filterBarActions,
+      }}
       searchBarAccessory={
         <List.Dropdown
           tooltip={t('dropdownTooltip')}
           value={mode}
-          onChange={(val: string) => { requestVersion.current++; setMode(val as CodecMode); setVerifyMsgOverride(t('verifySimple')) }}
+          onChange={(val: string) => {
+            requestVersion.current++
+            setMode(val as CodecMode)
+            setFilterQuery('')
+            setVerifyMsgOverride(t('verifySimple'))
+          }}
         >
           <List.Dropdown.Item title={t('modeJwtTitle')} value="jwt" />
           <List.Dropdown.Item title={t('modeUrlTitle')} value="url" />
@@ -294,6 +467,7 @@ export function JwtUrlCodecCommand() {
             }
             actions={
               <ActionPanel>
+                <Action title={t('btnEditInput')} icon={Icon.Pencil} onAction={openEditInputForm} />
                 <Action
                   title={t('actionLoadTokenFromClipboard')}
                   icon={Icon.Clipboard}
@@ -307,103 +481,146 @@ export function JwtUrlCodecCommand() {
 
       {mode === 'jwt' && jwtState && jwtState.ok && (
         <List.Section title={t('jwtSecTitle')}>
-          <List.Item
-            id="jwt-overview"
-            title={t('jwtOverviewTitle', { alg: jwtState.result.algorithm, count: Object.keys(jwtState.result.payload).length })}
-            subtitle={jwtState.result.expiryCountdownText}
-            icon={Icon.Key}
-            accessories={[
-              jwtState.result.timeStatusWarning
-                ? { tag: { value: jwtState.result.timeStatus, color: Color.Red } }
-                : { tag: jwtState.result.timeStatus },
-            ]}
-            detail={
-              <List.Item.Detail
-                markdown={`### Payload JSON\n${fencedBlock(JSON.stringify(jwtState.result.payload, null, 2), 'json')}\n\n### Header JSON\n${fencedBlock(JSON.stringify(jwtState.result.header, null, 2), 'json')}`}
-                metadata={
-                  <List.Item.Detail.Metadata>
-                    <List.Item.Detail.Metadata.Label
-                      title={t('metaAlgTitle')}
-                      text={jwtState.result.algorithm}
-                    />
-                    <List.Item.Detail.Metadata.Label
-                      title={t('metaIatTitle')}
-                      text={jwtState.result.issuedAtText || t('metaUndeclared')}
-                    />
-                    <List.Item.Detail.Metadata.Label
-                      title={t('metaNbfTitle')}
-                      text={jwtState.result.notBeforeText || t('metaUndeclared')}
-                    />
-                    <List.Item.Detail.Metadata.Label
-                      title={t('metaExpTitle')}
-                      text={jwtState.result.expiresAtText || t('metaUndeclared')}
-                    />
-                    <List.Item.Detail.Metadata.Separator />
-                    <List.Item.Detail.Metadata.Label
-                      title={t('metaLifecycleTitle')}
-                      text={jwtState.result.expiryCountdownText}
-                    />
-                    <List.Item.Detail.Metadata.Label title={t('metaVerifyTitle')} text={verifyMsg} />
-                  </List.Item.Detail.Metadata>
-                }
-              />
-            }
-            actions={
-              <ActionPanel>
-                <Action.CopyToClipboard
-                  title={t('actionCopyPayload')}
-                  content={JSON.stringify(jwtState.result.payload, null, 2)}
-                />
-                <Action.CopyToClipboard
-                  title={t('actionCopyHeader')}
-                  content={JSON.stringify(jwtState.result.header, null, 2)}
-                />
-                <Action
-                  title={t('actionVerifyWithForm')}
-                  icon={Icon.Key}
-                  onAction={openVerifyForm}
-                />
-                <Action
-                  title={t('actionVerifyClipboard')}
-                  icon={Icon.Shield}
-                  onAction={handleVerifyFromClipboardSecret}
-                />
-                <Action
-                  title={t('actionReloadToken')}
-                  icon={Icon.Clipboard}
-                  onAction={handleLoadFromClipboard}
-                />
-              </ActionPanel>
-            }
-          />
-          {Object.entries(jwtState.result.payload).map(([claimKey, claimVal]) => (
+          {!normalizedFilter && (
             <List.Item
-              key={claimKey}
-              id={`claim-${claimKey}`}
-              title={claimKey}
-              subtitle={typeof claimVal === 'object' ? JSON.stringify(claimVal) : String(claimVal)}
-              icon={Icon.Code}
-              accessories={[{ tag: typeof claimVal }]}
+              id="jwt-overview"
+              title={t('jwtOverviewTitle', { alg: jwtState.result.algorithm, count: Object.keys(jwtState.result.payload).length })}
+              subtitle={jwtState.result.expiryCountdownText}
+              icon={Icon.Key}
+              accessories={[
+                jwtState.result.timeStatusWarning
+                  ? { tag: { value: jwtState.result.timeStatus, color: Color.Red } }
+                  : { tag: jwtState.result.timeStatus },
+              ]}
               detail={
                 <List.Item.Detail
-                  markdown={t('claimDetailMd', {
-                    keyBlock: fencedBlock(claimKey),
-                    valBlock: fencedBlock(JSON.stringify(claimVal, null, 2), 'json')
-                  })}
+                  markdown={`### Payload JSON\n${fencedBlock(JSON.stringify(jwtState.result.payload, null, 2), 'json')}\n\n### Header JSON\n${fencedBlock(JSON.stringify(jwtState.result.header, null, 2), 'json')}`}
+                  metadata={
+                    <List.Item.Detail.Metadata>
+                      <List.Item.Detail.Metadata.Label
+                        title={t('metaAlgTitle')}
+                        text={jwtState.result.algorithm}
+                      />
+                      <List.Item.Detail.Metadata.Label
+                        title={t('metaIatTitle')}
+                        text={jwtState.result.issuedAtText || t('metaUndeclared')}
+                      />
+                      <List.Item.Detail.Metadata.Label
+                        title={t('metaNbfTitle')}
+                        text={jwtState.result.notBeforeText || t('metaUndeclared')}
+                      />
+                      <List.Item.Detail.Metadata.Label
+                        title={t('metaExpTitle')}
+                        text={jwtState.result.expiresAtText || t('metaUndeclared')}
+                      />
+                      <List.Item.Detail.Metadata.Separator />
+                      <List.Item.Detail.Metadata.Label
+                        title={t('metaLifecycleTitle')}
+                        text={jwtState.result.expiryCountdownText}
+                      />
+                      <List.Item.Detail.Metadata.Label title={t('metaVerifyTitle')} text={verifyMsg} />
+                    </List.Item.Detail.Metadata>
+                  }
                 />
               }
               actions={
                 <ActionPanel>
                   <Action.CopyToClipboard
-                    title={t('actionCopyClaim', { key: claimKey })}
-                    content={
-                      typeof claimVal === 'object' ? JSON.stringify(claimVal) : String(claimVal)
-                    }
+                    title={t('actionCopyPayload')}
+                    content={JSON.stringify(jwtState.result.payload, null, 2)}
+                  />
+                  <Action.CopyToClipboard
+                    title={t('actionCopyHeader')}
+                    content={JSON.stringify(jwtState.result.header, null, 2)}
+                  />
+                  <Action
+                    title={t('actionVerifyWithForm')}
+                    icon={Icon.Key}
+                    onAction={openVerifyForm}
+                  />
+                  <Action
+                    title={t('actionVerifyClipboard')}
+                    icon={Icon.Shield}
+                    onAction={handleVerifyFromClipboardSecret}
+                  />
+                  <Action
+                    title={t('btnEditInput')}
+                    icon={Icon.Pencil}
+                    onAction={openEditInputForm}
+                  />
+                  <Action
+                    title={t('actionReloadToken')}
+                    icon={Icon.Clipboard}
+                    onAction={handleLoadFromClipboard}
                   />
                 </ActionPanel>
               }
             />
-          ))}
+          )}
+          {filteredJwtClaims.map(([claimKey, claimVal]) => {
+            const isTimeClaim = claimKey === 'exp' || claimKey === 'iat' || claimKey === 'nbf' || claimKey === 'auth_time'
+            const formattedTime = isTimeClaim ? formatClaimTimestamp(claimVal) : null
+            const semantic = getClaimSemanticLabel(claimKey)
+            const rawStr = typeof claimVal === 'object' ? JSON.stringify(claimVal) : String(claimVal)
+            const subtitle = formattedTime
+              ? claimKey === 'exp'
+                ? `${formattedTime} · ${jwtState.result.expiryCountdownText}`
+                : formattedTime
+              : rawStr
+            const extraLines: string[] = []
+            if (semantic) extraLines.push(`- **${semantic}**`)
+            if (formattedTime) extraLines.push(`- ${t('claimTimeExplain', { time: formattedTime, raw: rawStr })}`)
+            if (claimKey === 'exp') extraLines.push(`- **${t('metaLifecycleTitle')}**：${jwtState.result.expiryCountdownText}`)
+            const detailMd = extraLines.length > 0
+              ? t('claimDetailWithMetaMd', {
+                  keyBlock: fencedBlock(claimKey),
+                  extra: extraLines.join('\n'),
+                  valBlock: fencedBlock(JSON.stringify(claimVal, null, 2), 'json'),
+                })
+              : t('claimDetailMd', {
+                  keyBlock: fencedBlock(claimKey),
+                  valBlock: fencedBlock(JSON.stringify(claimVal, null, 2), 'json'),
+                })
+            return (
+              <List.Item
+                key={claimKey}
+                id={`claim-${claimKey}`}
+                title={claimKey}
+                subtitle={subtitle}
+                icon={Icon.Code}
+                accessories={[
+                  claimKey === 'exp' && jwtState.result.timeStatusWarning
+                    ? { tag: { value: jwtState.result.timeStatus, color: Color.Red } }
+                    : formattedTime
+                      ? { tag: 'Time' }
+                      : { tag: typeof claimVal },
+                ]}
+                detail={<List.Item.Detail markdown={detailMd} />}
+                actions={
+                  <ActionPanel>
+                    <Action.CopyToClipboard
+                      title={t('actionCopyClaim', { key: claimKey })}
+                      content={rawStr}
+                    />
+                    <Action title={t('btnEditInput')} icon={Icon.Pencil} onAction={openEditInputForm} />
+                  </ActionPanel>
+                }
+              />
+            )
+          })}
+          {normalizedFilter && filteredJwtClaims.length === 0 && (
+            <List.Item
+              id="jwt-filter-empty"
+              title={t('filterNoMatchTitle')}
+              subtitle={t('filterNoMatchSub', { query: filterQuery })}
+              icon={Icon.MagnifyingGlass}
+              actions={
+                <ActionPanel>
+                  <Action title={t('actionClearFilter')} onAction={() => setFilterQuery('')} />
+                </ActionPanel>
+              }
+            />
+          )}
         </List.Section>
       )}
 
@@ -416,104 +633,158 @@ export function JwtUrlCodecCommand() {
             icon={Icon.ExclamationMark}
             accessories={[{ tag: { value: t('urlErrTag'), color: Color.Red } }]}
             detail={<List.Item.Detail markdown={t('urlErrDetailMd', { block: fencedBlock(urlState.error) })} />}
+            actions={
+              <ActionPanel>
+                <Action title={t('btnEditInput')} icon={Icon.Pencil} onAction={openEditInputForm} />
+                <Action title={t('actionReadClipboard')} icon={Icon.Clipboard} onAction={handleLoadFromClipboard} />
+              </ActionPanel>
+            }
           />
         </List.Section>
       )}
 
       {mode === 'url' && urlState && urlState.ok && (
         <List.Section title={t('urlSecTitle', { count: urlState.result.queryParams.length })}>
-          <List.Item
-            id="url-overview"
-            title={urlState.result.host !== '-' ? `${urlState.result.host}${urlState.result.pathname}` : t('urlQueryCollectionTitle')}
-            subtitle={urlState.result.decodedFullUrl}
-            icon={Icon.Globe}
-            accessories={[{ tag: urlState.result.protocol.toUpperCase() }]}
-            detail={
-              <List.Item.Detail
-                markdown={t('urlOverviewDetailMd', {
-                  decodedBlock: fencedBlock(urlState.result.decodedFullUrl),
-                  jsonBlock: fencedBlock(queryParamsToJson(urlState.result.queryParams), 'json')
-                })}
-                metadata={
-                  <List.Item.Detail.Metadata>
-                    <List.Item.Detail.Metadata.Label title={t('metaProtocol')} text={urlState.result.protocol} />
-                    <List.Item.Detail.Metadata.Label title={t('metaHost')} text={urlState.result.host} />
-                    <List.Item.Detail.Metadata.Label title={t('metaPort')} text={urlState.result.port} />
-                    <List.Item.Detail.Metadata.Label title={t('metaPathname')} text={urlState.result.pathname} />
-                    <List.Item.Detail.Metadata.Label title={t('metaHash')} text={urlState.result.hash || t('metaNone')} />
-                  </List.Item.Detail.Metadata>
-                }
-              />
-            }
-            actions={
-              <ActionPanel>
-                <Action.CopyToClipboard
-                  title={t('actionCopyEncodedUrl')}
-                  content={urlState.result.encodedFullUrl}
-                />
-                <Action.CopyToClipboard
-                  title={t('actionCopyQueryJson')}
-                  content={queryParamsToJson(urlState.result.queryParams)}
-                />
-                <Action
-                  title={t('actionAddQueryParam')}
-                  icon={Icon.Plus}
-                  onAction={openAddQueryParamForm}
-                />
-                <Action.CopyToClipboard title={t('actionCopyDecodedUrl')} content={urlState.result.decodedFullUrl} />
-              </ActionPanel>
-            }
-          />
-          {urlState.result.queryParams.map((param: UrlQueryParamItem, idx: number) => (
+          {!normalizedFilter && (
             <List.Item
-              key={`${param.key}-${idx}`}
-              id={`param-${param.key}-${idx}`}
-              title={param.key}
-              subtitle={param.decodedValue}
-              icon={Icon.Document}
-              accessories={[
-                param.isNestedUrl
-                  ? { tag: t('tagNestedUrl') }
-                  : param.isJsonLike
-                    ? { tag: t('tagJsonPayload') }
-                    : { tag: 'Query' },
-              ]}
+              id="url-overview"
+              title={urlState.result.host !== '-' ? `${urlState.result.host}${urlState.result.pathname}` : t('urlQueryCollectionTitle')}
+              subtitle={urlState.result.decodedFullUrl}
+              icon={Icon.Globe}
+              accessories={[{ tag: urlState.result.protocol.toUpperCase() }]}
               detail={
                 <List.Item.Detail
-                  markdown={t('paramDetailMd', {
-                    keyBlock: fencedBlock(param.key),
-                    valBlock: fencedBlock(param.decodedValue),
-                    rawBlock: fencedBlock(param.rawValue)
-                  })}
+                  markdown={
+                    urlState.result.queryParams.length > 0
+                      ? t('urlOverviewWithTableMd', {
+                          decodedBlock: fencedBlock(urlState.result.decodedFullUrl),
+                          count: urlState.result.queryParams.length,
+                          table: buildUrlParamsTable(urlState.result.queryParams),
+                          jsonBlock: fencedBlock(queryParamsToJson(urlState.result.queryParams), 'json'),
+                        })
+                      : t('urlOverviewNoParamsMd', {
+                          decodedBlock: fencedBlock(urlState.result.decodedFullUrl),
+                        })
+                  }
+                  metadata={
+                    <List.Item.Detail.Metadata>
+                      <List.Item.Detail.Metadata.Label title={t('metaProtocol')} text={urlState.result.protocol} />
+                      <List.Item.Detail.Metadata.Label title={t('metaHost')} text={urlState.result.host} />
+                      <List.Item.Detail.Metadata.Label title={t('metaPort')} text={urlState.result.port} />
+                      <List.Item.Detail.Metadata.Label title={t('metaPathname')} text={urlState.result.pathname} />
+                      <List.Item.Detail.Metadata.Label title={t('metaHash')} text={urlState.result.hash || t('metaNone')} />
+                    </List.Item.Detail.Metadata>
+                  }
                 />
               }
               actions={
                 <ActionPanel>
-                  <Action.CopyToClipboard title={t('actionCopyDecodedVal')} content={param.decodedValue} />
-                  <Action
-                    title={t('actionEditQueryParam')}
-                    icon={Icon.Pencil}
-                    onAction={() => openEditQueryParamForm(idx, param)}
+                  <Action.CopyToClipboard
+                    title={t('actionCopyEncodedUrl')}
+                    content={urlState.result.encodedFullUrl}
                   />
-                  <Action
-                    title={t('actionDeleteQueryParam')}
-                    icon={Icon.Trash}
-                    style={Action.Style.Destructive}
-                    onAction={() => handleDeleteQueryParam(idx, param.key)}
+                  <Action.CopyToClipboard
+                    title={t('actionCopyQueryJson')}
+                    content={queryParamsToJson(urlState.result.queryParams)}
                   />
                   <Action
                     title={t('actionAddQueryParam')}
                     icon={Icon.Plus}
                     onAction={openAddQueryParamForm}
                   />
-                  <Action.CopyToClipboard
-                    title={t('actionCopyRawPair')}
-                    content={`${param.rawKey}=${param.rawValue}`}
-                  />
+                  <Action.CopyToClipboard title={t('actionCopyDecodedUrl')} content={urlState.result.decodedFullUrl} />
+                  {parentUrlStack.length > 0 && (
+                    <Action
+                      title={t('actionReturnParentUrl')}
+                      icon={Icon.ArrowLeft}
+                      onAction={handleReturnParentUrl}
+                    />
+                  )}
+                  <Action title={t('btnEditInput')} icon={Icon.Pencil} onAction={openEditInputForm} />
                 </ActionPanel>
               }
             />
-          ))}
+          )}
+          {filteredUrlParams.map(({ param, idx }) => {
+            const prettyJson = param.isJsonLike ? tryFormatJson(param.decodedValue) : null
+            const baseDetail = t('paramDetailMd', {
+              keyBlock: fencedBlock(param.key),
+              valBlock: fencedBlock(param.decodedValue),
+              rawBlock: fencedBlock(param.rawValue),
+            })
+            const fullDetail = prettyJson
+              ? `${baseDetail}${t('paramJsonPrettySection', { jsonBlock: fencedBlock(prettyJson, 'json') })}`
+              : baseDetail
+            return (
+              <List.Item
+                key={`${param.key}-${idx}`}
+                id={`param-${param.key}-${idx}`}
+                title={param.key}
+                subtitle={param.decodedValue}
+                icon={Icon.Document}
+                accessories={[
+                  param.isNestedUrl
+                    ? { tag: t('tagNestedUrl') }
+                    : param.isJsonLike
+                      ? { tag: t('tagJsonPayload') }
+                      : { tag: 'Query' },
+                ]}
+                detail={<List.Item.Detail markdown={fullDetail} />}
+                actions={
+                  <ActionPanel>
+                    <Action.CopyToClipboard title={t('actionCopyDecodedVal')} content={param.decodedValue} />
+                    {param.isNestedUrl && (
+                      <Action
+                        title={t('actionInspectNestedUrl')}
+                        icon={Icon.Globe}
+                        onAction={() => handleInspectNestedUrl(param.decodedValue)}
+                      />
+                    )}
+                    <Action
+                      title={t('actionEditQueryParam')}
+                      icon={Icon.Pencil}
+                      onAction={() => openEditQueryParamForm(idx, param)}
+                    />
+                    <Action
+                      title={t('actionDeleteQueryParam')}
+                      icon={Icon.Trash}
+                      style={Action.Style.Destructive}
+                      onAction={() => handleDeleteQueryParam(idx, param.key)}
+                    />
+                    <Action
+                      title={t('actionAddQueryParam')}
+                      icon={Icon.Plus}
+                      onAction={openAddQueryParamForm}
+                    />
+                    {parentUrlStack.length > 0 && (
+                      <Action
+                        title={t('actionReturnParentUrl')}
+                        icon={Icon.ArrowLeft}
+                        onAction={handleReturnParentUrl}
+                      />
+                    )}
+                    <Action.CopyToClipboard
+                      title={t('actionCopyRawPair')}
+                      content={`${param.rawKey}=${param.rawValue}`}
+                    />
+                  </ActionPanel>
+                }
+              />
+            )
+          })}
+          {normalizedFilter && filteredUrlParams.length === 0 && (
+            <List.Item
+              id="url-filter-empty"
+              title={t('filterNoMatchTitle')}
+              subtitle={t('filterNoMatchSub', { query: filterQuery })}
+              icon={Icon.MagnifyingGlass}
+              actions={
+                <ActionPanel>
+                  <Action title={t('actionClearFilter')} onAction={() => setFilterQuery('')} />
+                </ActionPanel>
+              }
+            />
+          )}
         </List.Section>
       )}
     </List>

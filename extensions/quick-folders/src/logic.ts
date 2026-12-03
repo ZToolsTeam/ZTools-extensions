@@ -102,6 +102,32 @@ export function togglePinCustomFolder(list: CustomFolderEntry[], id: string): { 
   return { list: sortCustomFolders(updated), pinned: nextPinned }
 }
 
+export function updateCustomFolder(
+  list: CustomFolderEntry[],
+  id: string,
+  input: { path: string; name?: string }
+): { ok: true; list: CustomFolderEntry[]; updated: CustomFolderEntry } | { ok: false; errorKey: 'errPathEmpty' | 'errDuplicatePath' | 'errNotFound' } {
+  const target = list.find(item => item.id === id)
+  if (!target) return { ok: false, errorKey: 'errNotFound' }
+  const cleanPath = String(input.path || '').trim()
+  if (!cleanPath) return { ok: false, errorKey: 'errPathEmpty' }
+  const key = normalizeComparablePath(cleanPath)
+  if (list.some(item => item.id !== id && normalizeComparablePath(item.path) === key)) {
+    return { ok: false, errorKey: 'errDuplicatePath' }
+  }
+  const cleanName = String(input.name || '').trim() || deriveFolderName(cleanPath)
+  const updated: CustomFolderEntry = {
+    ...target,
+    name: cleanName,
+    path: cleanPath
+  }
+  return {
+    ok: true,
+    list: sortCustomFolders(list.map(item => (item.id === id ? updated : item))),
+    updated
+  }
+}
+
 export function removeCustomFolder(list: CustomFolderEntry[], id: string): CustomFolderEntry[] {
   return list.filter(item => item.id !== id)
 }

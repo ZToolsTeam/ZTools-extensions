@@ -32,7 +32,14 @@ export async function scanDisplays(): Promise<DisplaySnapshot> {
   }
   return data as unknown as DisplaySnapshot
 }
-export async function setDisplays(snapshot: DisplaySnapshot, ids: string[], control: 'brightness' | 'contrast', value: number) {
+export interface VerifiedDisplayChange {
+  id: string
+  control: 'brightness' | 'contrast'
+  value: number
+  maximum: number
+}
+
+export async function setDisplays(snapshot: DisplaySnapshot, ids: string[], control: 'brightness' | 'contrast', value: number): Promise<VerifiedDisplayChange[]> {
   if (!percent(value) || ids.length === 0 || ids.length > 16 || new Set(ids).size !== ids.length) throw new Error(t('errSelectDisplayAndRange'))
   const changes = ids.map(id => {
     const d = snapshot.displays.find(d => d.id === id), expected = d?.[control]
@@ -42,11 +49,14 @@ export async function setDisplays(snapshot: DisplaySnapshot, ids: string[], cont
   const response = await monitorInvoke('monitor_control', { action: 'set', topology: snapshot.topology, changes }, monitorSetTimeoutMs(changes.length))
   if (!Array.isArray(response.changed) || response.changed.length !== changes.length) throw new Error(t('errReceiptIncomplete'))
   const seen = new Set<string>()
+  const verified: VerifiedDisplayChange[] = []
   for (const c of response.changed) {
     if (!record(c) || typeof c.id !== 'string' || !ids.includes(c.id) || seen.has(c.id) || c.control !== control || !percent(c.value) || !Number.isSafeInteger(c.maximum) || Number(c.maximum) < 0 || Number(c.maximum) > 65535) throw new Error(t('errReadbackMismatch'))
     const maximum = Number(c.maximum)
     const target = maximum ? Math.round(value * maximum / 100) * 100 / maximum : Math.fround(value / 100) * 100
     if (Math.abs(c.value - target) > (maximum ? Math.min(2, 10 / maximum) : 0.0001)) throw new Error(t('errHardwareMismatch'))
     seen.add(c.id)
+    verified.push({ id: c.id, control, value: c.value, maximum })
   }
+  return verified
 }

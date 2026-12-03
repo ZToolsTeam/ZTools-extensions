@@ -27,6 +27,31 @@ import { useState, useEffect, useMemo, useRef } from "@ztools/declarative-ui";
 import { callHostTransport, isRealElectronHost } from "./native-ipc.js";
 import { t } from "./i18n.js";
 import { resolveErrorMessage } from './error-i18n.js'
+import {
+  detectMeetingPlatform,
+  embedRecurrenceInNotes,
+  extractKnownMeetingUrl,
+  extractRecurrenceFromNotes,
+  formatRecurrenceLabel,
+  getNextHalfHourSlot,
+  parseQuickEventInput,
+  recurrencePresetToRrule,
+  rruleToRecurrencePreset,
+  type QuickEventDraft,
+  type RecurrencePreset
+} from "./quick-parse.js";
+import { parseIcsContent, type ParsedIcsEvent } from "./ics-parser.js";
+
+export {
+  detectMeetingPlatform,
+  formatRecurrenceLabel,
+  getNextHalfHourSlot,
+  parseQuickEventInput,
+  parseIcsContent,
+  type QuickEventDraft,
+  type RecurrencePreset,
+  type ParsedIcsEvent
+};
 
 export type CalendarFilterScope = "all" | "upcoming" | "meetings" | "today" | "past";
 
@@ -61,6 +86,8 @@ export interface CalendarEventItem {
   readonly notes: string;
   readonly attendees: readonly string[];
   readonly isAllDay?: boolean;
+  /** RFC 5545 重复规则（如 FREQ=WEEKLY） */
+  readonly rrule?: string;
 }
 
 export function getNotInClientMessage(): string {
@@ -368,6 +395,7 @@ export function buildCalendarIcsContent(events: readonly CalendarEventItem[], no
     if (ev.location) lines.push(`LOCATION:${escapeIcsText(ev.location)}`);
     if (ev.notes) lines.push(`DESCRIPTION:${escapeIcsText(ev.notes)}`);
     if (ev.conferenceUrl) lines.push(`URL:${ev.conferenceUrl}`);
+    if (ev.rrule) lines.push(`RRULE:${ev.rrule}`);
     lines.push("END:VEVENT");
   }
   lines.push("END:VCALENDAR");
@@ -412,8 +440,16 @@ function mapHostEvent(input: unknown, idx: number): CalendarEventItem {
   const endAt = toTimestamp(e.endTime ?? e.end);
   const rawStart = typeof (e.startTime ?? e.start) === "string" ? String(e.startTime ?? e.start).trim() : "";
   const rawEnd = typeof (e.endTime ?? e.end) === "string" ? String(e.endTime ?? e.end).trim() : "";
+  const location = String(e.location || "");
+  const rawNotes = String(e.notes || e.description || "");
+  const explicitRrule = typeof (e.rrule ?? e.recurrence ?? e.repeatRule) === "string"
+    ? String(e.rrule ?? e.recurrence ?? e.repeatRule)
+    : undefined;
+  const { rrule, cleanNotes } = extractRecurrenceFromNotes(rawNotes, explicitRrule);
   const rawUrl = e.conferenceUrl || e.meetingUrl ? String(e.conferenceUrl || e.meetingUrl).trim() : "";
   const link = normalizeConferenceUrl(rawUrl);
+  const inferredUrl = !rawUrl ? (extractKnownMeetingUrl(location) || extractKnownMeetingUrl(cleanNotes)) : undefined;
+  const conferenceUrl = link.url || inferredUrl;
   return {
     id: String(e.id || `evt-${idx}`),
     title: String(e.title || e.summary || "Untitled Event"),
@@ -421,13 +457,14 @@ function mapHostEvent(input: unknown, idx: number): CalendarEventItem {
     endTime: endAt !== undefined ? formatClock(endAt) : rawEnd || "10:00",
     ...(startAt !== undefined ? { startAt } : {}),
     ...(endAt !== undefined ? { endAt } : {}),
-    location: String(e.location || ""),
-    conferenceUrl: link.url,
+    location,
+    conferenceUrl,
     ...(rawUrl && !link.url ? { invalidConferenceUrl: rawUrl } : {}),
     calendarName: String(e.calendarName || e.calendar || "Calendar"),
-    notes: String(e.notes || e.description || ""),
+    notes: cleanNotes,
     attendees: Array.isArray(attendees) ? attendees.map(String) : [],
-    isAllDay: Boolean(e.isAllDay ?? e.allDay)
+    isAllDay: Boolean(e.isAllDay ?? e.allDay),
+    ...(rrule ? { rrule } : {})
   };
 }
 
@@ -505,6 +542,7 @@ export interface CalendarEventMutationInput {
   conferenceUrl?: string;
   calendarName?: string;
   notes?: string;
+  rrule?: string;
 }
 
 function isUnsupportedHostMethod(res: { errorCode?: string; error?: string }): boolean {
@@ -541,6 +579,9 @@ export async function createCalendarEvent(
     throw Object.assign(new Error(`INVALID_CONFERENCE_URL: ${link.error}`), { fieldErrors: { conferenceUrl: link.error } });
   }
 
+  const persistedNotes = embedRecurrenceInNotes(input.notes || "", input.rrule);
+  const { rrule: normalizedRrule, cleanNotes } = extractRecurrenceFromNotes(persistedNotes, input.rrule);
+
   const newEvent: CalendarEventItem = {
     id: `evt-${Date.now()}`,
     title: cleanTitle,
@@ -551,9 +592,10 @@ export async function createCalendarEvent(
     location: (input.location || "").trim(),
     conferenceUrl: link.url,
     calendarName: (input.calendarName || "Work").trim(),
-    notes: (input.notes || "").trim(),
+    notes: cleanNotes,
     attendees: [],
-    isAllDay
+    isAllDay,
+    ...(normalizedRrule ? { rrule: normalizedRrule } : {})
   };
 
   if (hostOverride || isRealElectronHost()) {
@@ -564,7 +606,7 @@ export async function createCalendarEvent(
       endTime: times.endAt,
       location: newEvent.location,
       calendarName: newEvent.calendarName,
-      notes: newEvent.notes,
+      notes: persistedNotes,
       isAllDay,
       ...(link.url ? { conferenceUrl: link.url } : {})
     };
@@ -585,7 +627,8 @@ export async function createCalendarEvent(
         isAllDay:
           res.data.isAllDay !== undefined || res.data.allDay !== undefined
             ? Boolean(res.data.isAllDay ?? res.data.allDay)
-            : isAllDay
+            : isAllDay,
+        ...(saved.rrule ? { rrule: saved.rrule } : {})
       };
       memoryCalendarEvents = [merged, ...memoryCalendarEvents];
       return merged;
@@ -632,6 +675,7 @@ export async function updateCalendarEvent(
     throw new Error(`NOT_IN_CLIENT: ${t("notInClient")}`);
   }
 
+  const persistedNotes = embedRecurrenceInNotes(input.notes || "", input.rrule);
   const payload: Record<string, unknown> = {
     id: cleanId,
     title: cleanTitle,
@@ -639,7 +683,7 @@ export async function updateCalendarEvent(
     endTime: times.endAt,
     location: (input.location || "").trim(),
     calendarName: (input.calendarName || "Work").trim(),
-    notes: (input.notes || "").trim(),
+    notes: persistedNotes,
     isAllDay,
     ...(link.url ? { conferenceUrl: link.url } : {})
   };
@@ -735,6 +779,101 @@ export async function exportCalendarIcsToFile(
   return { status: "saved", filePath, count: countIcsEvents(ics) };
 }
 
+export type IcsImportResult =
+  | { status: "imported"; imported: number; failed: number; events: CalendarEventItem[]; filePath?: string }
+  | { status: "canceled" };
+
+/** 解析 ICS 文本并逐条写入本机日程库；没有任何有效 VEVENT 时抛错 */
+export async function importCalendarIcsContent(
+  icsText: string,
+  hostOverride?: unknown
+): Promise<Extract<IcsImportResult, { status: "imported" }>> {
+  const parsedEvents = parseIcsContent(icsText);
+  if (parsedEvents.length === 0) {
+    throw new Error(`EMPTY_ICS_EVENTS: ${t("errNoValidIcsEvents")}`);
+  }
+  const importedEvents: CalendarEventItem[] = [];
+  let failed = 0;
+  let lastError: unknown = null;
+  for (const ev of parsedEvents) {
+    try {
+      const created = await createCalendarEvent(
+        {
+          title: ev.title,
+          date: ev.date,
+          startTime: ev.startTime,
+          endTime: ev.endTime,
+          isAllDay: ev.isAllDay,
+          location: ev.location,
+          conferenceUrl: ev.conferenceUrl,
+          calendarName: ev.calendarName,
+          notes: ev.notes,
+          rrule: ev.rrule
+        },
+        hostOverride
+      );
+      importedEvents.push(created);
+    } catch (err) {
+      failed += 1;
+      lastError = err;
+    }
+  }
+  if (importedEvents.length === 0 && lastError) {
+    throw lastError instanceof Error ? lastError : new Error(String(lastError));
+  }
+  return { status: "imported", imported: importedEvents.length, failed, events: importedEvents };
+}
+
+/** 读取已授权的本地 `.ics` 文件并导入日程 */
+export async function importCalendarIcsFromPath(
+  filePath: string,
+  hostOverride?: unknown
+): Promise<Extract<IcsImportResult, { status: "imported" }>> {
+  if (!hostOverride && !isRealElectronHost()) {
+    throw new Error(`NOT_SUPPORTED: ${t("errImportNotSupported")}`);
+  }
+  const readRes = await callHostTransport<unknown>(
+    "filesystem_read_file",
+    { path: filePath, encoding: "utf8" },
+    hostOverride
+  );
+  if (!readRes.ok) {
+    throw new Error(`READ_FILE_FAILED: ${resolveErrorMessage(readRes, t("errReadFileFailed"))}`);
+  }
+  const content =
+    typeof readRes.data === "string"
+      ? readRes.data
+      : typeof hostField(readRes.data, "content") === "string"
+        ? String(hostField(readRes.data, "content"))
+        : "";
+  const result = await importCalendarIcsContent(content, hostOverride);
+  return { ...result, filePath };
+}
+
+/** 弹出系统文件选择框选择 `.ics` 日历文件并导入本机日程 */
+export async function importCalendarIcsFromFile(hostOverride?: unknown): Promise<IcsImportResult> {
+  if (!hostOverride && !isRealElectronHost()) {
+    throw new Error(`NOT_SUPPORTED: ${t("errImportNotSupported")}`);
+  }
+  const picked = await callHostTransport<{ filePath?: unknown; filePaths?: unknown; canceled?: unknown }>(
+    "window_show_open_dialog",
+    { title: t("openIcsTitle"), filters: t("saveIcsFilter"), properties: ["openFile"] },
+    hostOverride
+  );
+  if (!picked.ok) {
+    throw new Error(`OPEN_DIALOG_FAILED: ${resolveErrorMessage(picked, t("errOpenDialogFailed"))}`);
+  }
+  const pickedList = Array.isArray(picked.data?.filePaths) ? picked.data.filePaths : [];
+  const filePath =
+    typeof picked.data?.filePath === "string" && picked.data.filePath
+      ? picked.data.filePath
+      : typeof pickedList[0] === "string"
+        ? pickedList[0]
+        : "";
+  if (picked.data?.canceled || !filePath) return { status: "canceled" };
+  return importCalendarIcsFromPath(filePath, hostOverride);
+}
+
 // ---------------------------------------------------------------------------
 // 界面
 // ---------------------------------------------------------------------------
@@ -754,27 +893,43 @@ function initialEndTimeForEvent(evt?: CalendarEventItem): string {
 
 export function CreateCalendarEventForm({
   initialEvent,
+  initialDraft,
   onCreated,
   onSaved
 }: {
   initialEvent?: CalendarEventItem;
+  initialDraft?: QuickEventDraft;
   onCreated?: (evt: CalendarEventItem) => void;
   onSaved?: (evt: CalendarEventItem) => void;
 }) {
   useLocale();
   const isEdit = Boolean(initialEvent);
-  const [title, setTitle] = useState(initialEvent?.title ?? "");
+  const defaultSlot = useMemo(() => getNextHalfHourSlot(), []);
+  const [title, setTitle] = useState(initialEvent?.title ?? initialDraft?.title ?? "");
   const [date, setDate] = useState(() =>
-    typeof initialEvent?.startAt === "number" ? formatDateKey(initialEvent.startAt) : formatDateKey(Date.now())
+    typeof initialEvent?.startAt === "number"
+      ? formatDateKey(initialEvent.startAt)
+      : initialDraft?.date ?? defaultSlot.date
   );
-  const [isAllDay, setIsAllDay] = useState(Boolean(initialEvent?.isAllDay));
+  const [isAllDay, setIsAllDay] = useState(Boolean(initialEvent?.isAllDay ?? initialDraft?.isAllDay));
   const [startTime, setStartTime] = useState(
-    initialEvent ? (typeof initialEvent.startAt === "number" ? formatClock(initialEvent.startAt) : initialEvent.startTime || "15:00") : "15:00"
+    initialEvent
+      ? typeof initialEvent.startAt === "number"
+        ? formatClock(initialEvent.startAt)
+        : initialEvent.startTime || defaultSlot.startTime
+      : initialDraft?.startTime ?? defaultSlot.startTime
   );
-  const [endTime, setEndTime] = useState(() => initialEndTimeForEvent(initialEvent));
+  const [endTime, setEndTime] = useState(() =>
+    initialEvent ? initialEndTimeForEvent(initialEvent) : initialDraft?.endTime ?? defaultSlot.endTime
+  );
+  const [recurrence, setRecurrence] = useState<RecurrencePreset>(() =>
+    rruleToRecurrencePreset(initialEvent?.rrule ?? initialDraft?.rrule)
+  );
   const [calendarName, setCalendarName] = useState(initialEvent?.calendarName || "Work");
   const [location, setLocation] = useState(initialEvent?.location ?? "");
-  const [conferenceUrl, setConferenceUrl] = useState(initialEvent?.conferenceUrl ?? initialEvent?.invalidConferenceUrl ?? "");
+  const [conferenceUrl, setConferenceUrl] = useState(
+    initialEvent?.conferenceUrl ?? initialEvent?.invalidConferenceUrl ?? initialDraft?.conferenceUrl ?? ""
+  );
   const [notes, setNotes] = useState(initialEvent?.notes ?? "");
   const [errors, setErrors] = useState<EventFormErrors>({});
   const [saving, setSaving] = useState(false);
@@ -806,6 +961,7 @@ export function CreateCalendarEventForm({
     }
     savingRef.current = true;
     setSaving(true);
+    const rrule = recurrencePresetToRrule(recurrence);
     try {
       const saved = initialEvent
         ? await updateCalendarEvent(initialEvent.id, {
@@ -817,7 +973,8 @@ export function CreateCalendarEventForm({
             calendarName,
             location,
             conferenceUrl,
-            notes
+            notes,
+            rrule
           })
         : await createCalendarEvent({
             title,
@@ -828,7 +985,8 @@ export function CreateCalendarEventForm({
             calendarName,
             location,
             conferenceUrl,
-            notes
+            notes,
+            rrule
           });
       onSaved?.(saved);
       onCreated?.(saved);
@@ -920,6 +1078,19 @@ export function CreateCalendarEventForm({
           }}
         />
       )}
+      <Form.Dropdown
+        id="recurrence"
+        title={t("fieldRecurrenceLabel")}
+        value={recurrence}
+        onChange={(v: string) => setRecurrence(v as RecurrencePreset)}
+      >
+        <Form.Dropdown.Item value="none" title={t("recurrenceNone")} />
+        <Form.Dropdown.Item value="DAILY" title={t("recurrenceDaily")} />
+        <Form.Dropdown.Item value="WEEKDAYS" title={t("recurrenceWeekdays")} />
+        <Form.Dropdown.Item value="WEEKLY" title={t("recurrenceWeekly")} />
+        <Form.Dropdown.Item value="MONTHLY" title={t("recurrenceMonthly")} />
+        <Form.Dropdown.Item value="YEARLY" title={t("recurrenceYearly")} />
+      </Form.Dropdown>
       <Form.Dropdown id="calendarName" title={t("fieldCalendarLabel")} value={calendarName} onChange={setCalendarName}>
         <Form.Dropdown.Item value="Work" title={t("calWork")} />
         <Form.Dropdown.Item value="Engineering" title={t("calEngineering")} />
@@ -1101,6 +1272,77 @@ export function CalendarCommand() {
     }
   };
 
+  const notifyImportResult = async (result: Extract<IcsImportResult, { status: "imported" }>) => {
+    reload();
+    if (result.failed > 0) {
+      await showToast(
+        Toast.Style.Success,
+        t("toastImportedTitle", { count: result.imported }),
+        t("toastImportedPartial", { imported: result.imported, failed: result.failed })
+      );
+    } else {
+      await showToast(
+        Toast.Style.Success,
+        t("toastImportedTitle", { count: result.imported }),
+        result.filePath || undefined
+      );
+    }
+  };
+
+  const handleImportIcsFile = async () => {
+    try {
+      const result = await importCalendarIcsFromFile();
+      if (result.status === "canceled") return;
+      await notifyImportResult(result);
+    } catch (err) {
+      await showToast(Toast.Style.Failure, t("toastImportFailedTitle"), readableError(err));
+    }
+  };
+
+  const handleImportIcsPath = async (filePath: string) => {
+    try {
+      const result = await importCalendarIcsFromPath(filePath);
+      await notifyImportResult(result);
+    } catch (err) {
+      await showToast(Toast.Style.Failure, t("toastImportFailedTitle"), readableError(err));
+    }
+  };
+
+  const handleImportIcsClipboard = async () => {
+    try {
+      const text = await Clipboard.readText();
+      if (!text || !text.includes("BEGIN:VEVENT")) {
+        await showToast(Toast.Style.Failure, t("toastImportFailedTitle"), t("errClipboardEmptyIcs"));
+        return;
+      }
+      const result = await importCalendarIcsContent(text);
+      await notifyImportResult(result);
+    } catch (err) {
+      await showToast(Toast.Style.Failure, t("toastImportFailedTitle"), readableError(err));
+    }
+  };
+
+  const quickDraft = useMemo(() => parseQuickEventInput(searchText), [searchText]);
+
+  const handleQuickCreate = async (draft: QuickEventDraft) => {
+    try {
+      const created = await createCalendarEvent({
+        title: draft.title,
+        date: draft.date,
+        startTime: draft.startTime,
+        endTime: draft.endTime,
+        isAllDay: draft.isAllDay,
+        conferenceUrl: draft.conferenceUrl,
+        rrule: draft.rrule
+      });
+      setSearchText("");
+      reload();
+      await showToast(Toast.Style.Success, t("toastCreatedTitle", { title: created.title }), formatEventWhen(created));
+    } catch (err) {
+      await showToast(Toast.Style.Failure, t("toastCreateFailed"), readableError(err));
+    }
+  };
+
   const copySummary = async (evt: CalendarEventItem) => {
     const summary = buildEventSummary(evt);
     try {
@@ -1171,6 +1413,17 @@ export function CalendarCommand() {
         target={createForm}
       />
       <Action
+        title={t("actionImportIcsFile")}
+        icon={Icon.Upload}
+        shortcut={{ modifiers: ["ctrl"], key: "i" }}
+        onAction={handleImportIcsFile}
+      />
+      <Action
+        title={t("actionImportIcsClipboard")}
+        icon={Icon.Clipboard}
+        onAction={handleImportIcsClipboard}
+      />
+      <Action
         title={t("actionExportListIcs")}
         icon={Icon.Download}
         shortcut={{ modifiers: ["ctrl"], key: "e" }}
@@ -1190,9 +1443,11 @@ export function CalendarCommand() {
   );
 
   const renderEventActions = (evt: CalendarEventItem) => {
+    const platform = detectMeetingPlatform(evt.conferenceUrl);
+    const joinTitle = platform ? t("actionJoinMeetingPlatform", { platform }) : t("actionJoinMeeting");
     const itemActions = [
       evt.conferenceUrl ? (
-        <Action.OpenInBrowser key="join" title={t("actionJoinMeeting")} url={evt.conferenceUrl} />
+        <Action.OpenInBrowser key="join" title={joinTitle} url={evt.conferenceUrl} />
       ) : null,
       evt.conferenceUrl ? (
         <Action.CopyToClipboard key="copy-link" title={t("actionCopyMeetingLink")} icon={Icon.Link} content={evt.conferenceUrl} />
@@ -1233,16 +1488,19 @@ export function CalendarCommand() {
     const range = formatEventRange(evt);
     const when = formatEventWhen(evt);
     const ended = isEventEnded(evt);
+    const recurLabel = formatRecurrenceLabel(evt.rrule);
+    const platform = detectMeetingPlatform(evt.conferenceUrl);
     return (
       <List.Item
         key={evt.id}
         id={evt.id}
         title={evt.title}
         subtitle={evt.location}
-        icon={evt.conferenceUrl ? Icon.Video : Icon.Calendar}
+        icon={evt.conferenceUrl ? Icon.Video : evt.rrule ? Icon.Repeat : Icon.Calendar}
         accessories={[
           ...(ended ? [{ tag: t("tagEnded") }] : []),
           { text: evt.calendarName },
+          ...(recurLabel ? [{ tag: recurLabel }] : []),
           { text: range }
         ]}
         detail={
@@ -1251,8 +1509,11 @@ export function CalendarCommand() {
               `# ${evt.title}`,
               `> **${t("mdTime")}**: \`${when}\`${ended ? t("mdEndedSuffix") : ""} &nbsp;|&nbsp; **${t("mdCalendar")}**: \`${evt.calendarName}\``,
               `---`,
+              recurLabel ? `- **${t("mdRecurrence")}**: \`${recurLabel}\`` : "",
               `- **${t("mdLocation")}**: ${evt.location || t("mdUnspecified")}`,
-              evt.conferenceUrl ? `- **${t("mdOnlineMeeting")}**: [${evt.conferenceUrl}](${evt.conferenceUrl})` : "",
+              evt.conferenceUrl
+                ? `- **${t("mdOnlineMeeting")}**: [${platform ? `${platform} · ` : ""}${evt.conferenceUrl}](${evt.conferenceUrl})\n\n  ${t("mdJoinHint")}`
+                : "",
               evt.invalidConferenceUrl
                 ? `- **${t("mdInvalidMeetingUrl")}**: \`${evt.invalidConferenceUrl.replace(/`/g, "'")}\``
                 : "",
@@ -1266,8 +1527,14 @@ export function CalendarCommand() {
             metadata={
               <List.Item.Detail.Metadata>
                 <List.Item.Detail.Metadata.Label title={t("metaTimeSpan")} text={when} icon={Icon.Clock} />
+                {recurLabel && (
+                  <List.Item.Detail.Metadata.Label title={t("metaRecurrence")} text={recurLabel} icon={Icon.Repeat} />
+                )}
                 <List.Item.Detail.Metadata.Label title={t("metaCalendar")} text={evt.calendarName} icon={Icon.Calendar} />
                 <List.Item.Detail.Metadata.Label title={t("metaLocation")} text={evt.location || "-"} icon={Icon.Globe} />
+                {platform && (
+                  <List.Item.Detail.Metadata.Label title={t("metaMeetingPlatform")} text={platform} icon={Icon.Video} />
+                )}
                 {evt.conferenceUrl && (
                   <List.Item.Detail.Metadata.TagList title={t("metaMeetingStatus")}>
                     <List.Item.Detail.Metadata.TagList.Item text={t("metaCanJoin")} />
@@ -1282,13 +1549,67 @@ export function CalendarCommand() {
     );
   };
 
+  const renderQuickCreateSection = () => {
+    if (!quickDraft) return null;
+    const whenText = quickDraft.isAllDay
+      ? `${quickDraft.date} ${t("allDay")}`
+      : `${quickDraft.date} ${quickDraft.startTime} - ${quickDraft.endTime}`;
+    const recurLabel = formatRecurrenceLabel(quickDraft.rrule);
+    return (
+      <List.Section title={t("quickCreateSectionTitle")}>
+        <List.Item
+          id="calendar-quick-create"
+          title={t("quickCreateTitle", { title: quickDraft.title })}
+          subtitle={whenText}
+          icon={Icon.Plus}
+          accessories={[
+            ...(recurLabel ? [{ tag: recurLabel }] : []),
+            { tag: t("quickCreateTag") }
+          ]}
+          detail={
+            <List.Item.Detail
+              markdown={t("quickCreateMd", {
+                title: quickDraft.title,
+                when: whenText,
+                recurLine: recurLabel ? t("quickCreateMdRecur", { recur: recurLabel }) : "",
+                urlLine: quickDraft.conferenceUrl ? t("quickCreateMdUrl", { url: quickDraft.conferenceUrl }) : ""
+              })}
+            />
+          }
+          actions={
+            <ActionPanel title={quickDraft.title}>
+              <Action
+                title={t("quickCreateActionNow")}
+                icon={Icon.Check}
+                onAction={() => handleQuickCreate(quickDraft)}
+              />
+              <Action.Push
+                title={t("quickCreateActionEdit")}
+                icon={Icon.Pencil}
+                shortcut={{ modifiers: ["ctrl"], key: "return" }}
+                target={<CreateCalendarEventForm initialDraft={quickDraft} onCreated={handleCreated} />}
+              />
+              {globalActions}
+            </ActionPanel>
+          }
+        />
+      </List.Section>
+    );
+  };
+
   return (
     <List
       isLoading={isLoading}
       isShowingDetail={true}
+      searchText={searchText}
       searchBarPlaceholder={t("searchPlaceholder")}
       onSearchTextChange={setSearchText}
       onSelectionChange={setSelectedId}
+      fileInput={{ extensions: [".ics"] }}
+      onFileInput={({ files }) => {
+        const first = files[0];
+        if (first) void handleImportIcsPath(first);
+      }}
       filterBar={{
         summaryText,
         actions: [
@@ -1301,13 +1622,13 @@ export function CalendarCommand() {
             onAction: () => push(createForm)
           },
           {
-            id: "export-all-ics",
-            label: t("btnExportIcs"),
-            title: t("btnExportIcs"),
-            icon: Icon.Download,
+            id: "import-ics",
+            label: t("btnImportIcs"),
+            title: t("actionImportIcsFile"),
+            icon: Icon.Upload,
             style: "secondary",
-            onAction: () => handleExportFile(displayedEvents)
-          },
+            onAction: handleImportIcsFile
+          }
         ]
       }}
       searchBarAccessory={
@@ -1319,53 +1640,59 @@ export function CalendarCommand() {
         </List.Dropdown>
       }
     >
+      {renderQuickCreateSection()}
       {displayedEvents.length === 0 ? (
-        <List.Section title={t("emptySectionTitle")}>
-          {loadError ? (
-            <List.Item
-              id="calendar-load-error"
-              title={t("loadErrorTitle")}
-              subtitle={loadError}
-              icon={Icon.ExclamationMark}
-              detail={
-                <List.Item.Detail markdown={t("loadErrorMd", { error: loadError })} />
-              }
-              actions={
-                <ActionPanel title={t("panelManageTitle")}>
-                  <Action title={t("actionReload")} icon={Icon.RotateClockwise} onAction={reload} />
-                  <Action.Push
-                    title={t("actionNewEvent")}
-                    icon={Icon.Plus}
-                    shortcut={{ modifiers: ["ctrl"], key: "n" }}
-                    target={createForm}
+        quickDraft ? null : (
+          <List.Section title={t("emptySectionTitle")}>
+            {loadError ? (
+              <List.Item
+                id="calendar-load-error"
+                title={t("loadErrorTitle")}
+                subtitle={loadError}
+                icon={Icon.ExclamationMark}
+                detail={
+                  <List.Item.Detail markdown={t("loadErrorMd", { error: loadError })} />
+                }
+                actions={
+                  <ActionPanel title={t("panelManageTitle")}>
+                    <Action title={t("actionReload")} icon={Icon.RotateClockwise} onAction={reload} />
+                    <Action.Push
+                      title={t("actionNewEvent")}
+                      icon={Icon.Plus}
+                      shortcut={{ modifiers: ["ctrl"], key: "n" }}
+                      target={createForm}
+                    />
+                    <Action title={t("actionImportIcsFile")} icon={Icon.Upload} onAction={handleImportIcsFile} />
+                  </ActionPanel>
+                }
+              />
+            ) : (
+              <List.Item
+                id="calendar-empty-create"
+                title={t("actionNewEvent")}
+                subtitle={t("emptyCreateSub")}
+                icon={Icon.Plus}
+                detail={
+                  <List.Item.Detail
+                    markdown={t("emptyCreateMd")}
                   />
-                </ActionPanel>
-              }
-            />
-          ) : (
-            <List.Item
-              id="calendar-empty-create"
-              title={t("actionNewEvent")}
-              subtitle={t("emptyCreateSub")}
-              icon={Icon.Plus}
-              detail={
-                <List.Item.Detail
-                  markdown={t("emptyCreateMd")}
-                />
-              }
-              actions={
-                <ActionPanel title={t("panelManageTitle")}>
-                  <Action.Push
-                    title={t("actionNewEvent")}
-                    icon={Icon.Plus}
-                    shortcut={{ modifiers: ["ctrl"], key: "n" }}
-                    target={createForm}
-                  />
-                </ActionPanel>
-              }
-            />
-          )}
-        </List.Section>
+                }
+                actions={
+                  <ActionPanel title={t("panelManageTitle")}>
+                    <Action.Push
+                      title={t("actionNewEvent")}
+                      icon={Icon.Plus}
+                      shortcut={{ modifiers: ["ctrl"], key: "n" }}
+                      target={createForm}
+                    />
+                    <Action title={t("actionImportIcsFile")} icon={Icon.Upload} onAction={handleImportIcsFile} />
+                    <Action title={t("actionImportIcsClipboard")} icon={Icon.Clipboard} onAction={handleImportIcsClipboard} />
+                  </ActionPanel>
+                }
+              />
+            )}
+          </List.Section>
+        )
       ) : (
         sections.map((section) => (
           <List.Section key={section.key} title={t("daySectionTitle", { title: section.title, count: section.events.length })}>

@@ -1,4 +1,5 @@
 export type MockDataTab = 'single' | 'batch'
+export type MockBatchFormat = 'json' | 'csv' | 'sql'
 
 export interface MockSingleItem {
   id: string

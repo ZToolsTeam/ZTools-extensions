@@ -1,7 +1,7 @@
 {
   "id": "monitor-control",
   "name": "屏幕亮度与控制",
-  "version": "1.0.8",
+  "version": "1.0.9",
   "description": "读取显示器真实硬件状态，调节受支持的亮度与对比度；支持多屏统一亮度与系统熄屏命令",
   "author": "ZTools Team",
   "entry": "dist/index.js",

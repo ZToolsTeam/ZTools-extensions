@@ -24,11 +24,13 @@ import {
   type OcrLanguage,
   type OcrOutcome,
   countCharacters,
+  countLines,
   createFileImportTransport,
   fileNameOf,
   firstLine,
   getClientTransport,
   getOcrLanguages,
+  mergeOcrParagraphs,
   notify,
   pickImageFiles,
   recognizeClipboardImage,
@@ -136,6 +138,7 @@ export function OcrCommand() {
   const [languageId, setLanguageId] = useState<string>(() => languages[0].id)
   const language = languages.find(item => item.id === languageId) ?? languages[0]
   const [entries, setEntries] = useCachedState<OcrEntry[]>('entries', [])
+  const [mergeParagraphs, setMergeParagraphs] = useCachedState<boolean>('mergeParagraphs', false)
   const [searchText, setSearchText] = useState('')
   const [selectedId, setSelectedId] = useState<string | undefined>(undefined)
   const [busy, setBusy] = useState(false)
@@ -472,10 +475,23 @@ export function OcrCommand() {
     setSelectedId(undefined)
   }
 
+  const formatEntryText = (text: string) => (mergeParagraphs ? mergeOcrParagraphs(text) : text)
   const query = searchText.trim().toLowerCase()
   const visible = entries.filter(entry => !query || entry.title.toLowerCase().includes(query) || entry.text.toLowerCase().includes(query))
   const doneEntries = entries.filter(entry => entry.status === 'done')
-  const allText = doneEntries.map(entry => (doneEntries.length > 1 ? `${entry.title}\n${entry.text}` : entry.text)).join('\n\n')
+  const allText = doneEntries
+    .map(entry => {
+      const formatted = formatEntryText(entry.text)
+      return doneEntries.length > 1 ? `${entry.title}\n${formatted}` : formatted
+    })
+    .join('\n\n')
+
+  const toggleParagraphAction = Action({
+    title: mergeParagraphs ? t('actionToggleOriginal') : t('actionToggleMerge'),
+    icon: Icon.Text,
+    shortcut: { modifiers: ['cmd'], key: 'm' },
+    onAction: () => setMergeParagraphs(previous => !previous)
+  })
 
   const startActionSpecs: Array<[string, Parameters<typeof Action>[0]['icon'], Parameters<typeof Action>[0]['shortcut'], () => void]> = [
     [t('actionCaptureRegion'), Icon.Camera, { modifiers: ['cmd'], key: 'n' }, () => handleRegion()],
@@ -486,12 +502,23 @@ export function OcrCommand() {
   const startActions = startActionSpecs.map(([title, icon, shortcut, onAction]) => Action({ title, icon, shortcut, onAction }))
   const clearAction = Action({ title: t('actionClearResults'), icon: Icon.Trash, style: Action.Style.Destructive, shortcut: { modifiers: ['cmd', 'shift'], key: 'backspace' }, onAction: handleClear })
 
-  /** 主动作（Enter）：成功的复制文字，失败的重新识别 */
+  /** 主动作（Enter）：成功的复制当前排版文字，失败的重新识别 */
   function primaryActions(entry: OcrEntry) {
     const retryFile = entry.path
       ? [Action({ title: t('actionRetry'), icon: Icon.ArrowClockwise, shortcut: { modifiers: ['cmd'], key: 'r' }, onAction: () => handleRetry(entry) })]
       : []
-    if (entry.status === 'done') return [Action.CopyToClipboard({ title: t('actionCopyText'), content: entry.text }), ...retryFile]
+    if (entry.status === 'done') {
+      const displayText = formatEntryText(entry.text)
+      const alternateCopy = mergeParagraphs
+        ? Action.CopyToClipboard({ title: t('actionCopyOriginal'), content: entry.text, shortcut: { modifiers: ['cmd', 'shift'], key: 'm' } })
+        : Action.CopyToClipboard({ title: t('actionCopyMerged'), content: mergeOcrParagraphs(entry.text), shortcut: { modifiers: ['cmd', 'shift'], key: 'm' } })
+      return [
+        Action.CopyToClipboard({ title: mergeParagraphs ? t('actionCopyMerged') : t('actionCopyText'), content: displayText }),
+        toggleParagraphAction,
+        alternateCopy,
+        ...retryFile
+      ]
+    }
     if (entry.status !== 'failed') return []
     if (entry.source === 'file') return retryFile
     return entry.source === 'region'
@@ -500,14 +527,32 @@ export function OcrCommand() {
   }
 
   const items = visible.map(entry => {
+    const displayText = entry.status === 'done' ? formatEntryText(entry.text) : ''
     const subtitle = entry.status === 'done'
-      ? firstLine(entry.text)
+      ? firstLine(displayText)
       : entry.status === 'failed' ? resolveErrorMessage(entry, t('errRecognizeFailed')) : entry.status === 'queued' ? t('statusQueued') : t('statusRunning')
     const markdown = entry.status === 'done'
-      ? textAsMarkdown(entry.text)
+      ? textAsMarkdown(displayText)
       : entry.status === 'failed'
         ? t('detailFailed', { error: resolveErrorMessage(entry, t('detailUnknownReason')) })
         : entry.status === 'queued' ? t('detailQueued') : t('detailRunning')
+    const detailMetadata = entry.status === 'done'
+      ? Detail.Metadata({
+          children: [
+            Detail.Metadata.Label({ title: t('metaLayoutMode'), text: mergeParagraphs ? t('modeMerged') : t('modeOriginal') }),
+            Detail.Metadata.Label({ title: t('metaCharCount'), text: t('charCountText', { count: countCharacters(displayText) }) }),
+            Detail.Metadata.Label({
+              title: t('metaLineCount'),
+              text: t('metaLineCountDetail', { current: countLines(displayText), original: countLines(entry.text) })
+            }),
+            Detail.Metadata.Label({
+              title: t('metaSource'),
+              text: entry.source === 'region' ? t('sourceRegion') : entry.source === 'clipboard' ? t('sourceClipboard') : t('sourceFile')
+            }),
+            ...(entry.path ? [Detail.Metadata.Label({ title: t('metaFilePath'), text: entry.path })] : [])
+          ]
+        })
+      : undefined
     const entryActions = [
       ...primaryActions(entry),
       ...(doneEntries.length > 1
@@ -528,9 +573,9 @@ export function OcrCommand() {
       subtitle,
       icon: entry.source === 'file' ? Icon.Image : entry.source === 'region' ? Icon.Camera : Icon.Clipboard,
       accessories: entry.status === 'done'
-        ? [{ text: t('charCountText', { count: countCharacters(entry.text) }) }]
+        ? [{ text: t('charCountText', { count: countCharacters(displayText) }) }]
         : [{ tag: entry.status === 'failed' ? t('tagFailed') : entry.status === 'queued' ? t('tagQueued') : t('tagRunning') }],
-      detail: Detail({ markdown }),
+      detail: Detail({ markdown, metadata: detailMetadata }),
       // 还在识别的条目没有针对它的主动作，Enter 留给开始新的识别
       actions: ActionPanel({
         children: [
@@ -579,13 +624,23 @@ export function OcrCommand() {
       summaryText,
       actions: transport
         ? [
-            { id: 'ocr-region', title: t('actionCaptureRegion'), icon: Icon.Camera, onAction: () => handleRegion() },
-            { id: 'ocr-add', title: t('actionAddImages'), icon: Icon.Plus, onAction: handleAddImages }
+            { id: 'ocr-add', title: t('actionAddImages'), icon: Icon.Plus, onAction: handleAddImages },
+            { id: 'ocr-clipboard', title: t('actionRecognizeClipboard'), icon: Icon.Clipboard, onAction: () => handleClipboard() },
+            { id: 'ocr-region', title: t('actionCaptureRegion'), icon: Icon.Camera, onAction: () => handleRegion() }
           ]
         : []
     },
     actions: ActionPanel({ children: startActions }),
-    children: items
+    children:
+      items.length > 0
+        ? items
+        : [
+            List.EmptyView({
+              title: t('emptyTitle'),
+              description: t('emptyDescription'),
+              icon: Icon.Image
+            })
+          ]
   })
 }
 

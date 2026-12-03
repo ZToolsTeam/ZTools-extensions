@@ -52,7 +52,7 @@ test('多行正文走 TextArea 编辑页，换行完整保留，行操作按行�
   assert.equal(previewBody(detailOf(view, 'dedupe-lines')).split('\n').filter((l) => l === 'banana').length, 1)
 })
 
-test('编辑页预填当前文本；清空后应用回到示例文本', async () => {
+test('编辑页预填当前文本；清空后应用回到诚实空态引导（不塞示例文本）', async () => {
   const view = await mount(TextFormatterCommand)
   await applyViaEditor(view, 'a\nb')
   await view.run(view.item('source-text'), '编辑待排版文本')
@@ -61,8 +61,9 @@ test('编辑页预填当前文本；清空后应用回到示例文本', async ()
   await form.fill('text', '')
   await form.run(null, '应用文本')
   await tick()
-  assert.match(sourceSubtitle(view), /^示例文本/)
-  assert.equal(host.lastToast().title, '已清空，使用示例文本')
+  assert.match(sourceSubtitle(view), /^等待输入/)
+  assert.equal(host.lastToast().title, '已清空待排版文本')
+  assert.deepEqual(view.item('upper-case').props.accessories, [{ text: '待输入' }])
 })
 
 test('从剪贴板读取多行文本后，在搜索框输入只筛选转换项，不会覆盖或拍平正文', async () => {
@@ -342,16 +343,35 @@ test('清单版本已升级，package.json 与 plugin.json 一致', () => {
   assert.equal(pkg.version, manifest.version)
 })
 
-test('示例文本每行显示宽度不超过 44（中文按 2 计），详情栏代码块不会被横向截断；编辑框快捷键按平台显示', async () => {
-  const host = createHost()
-  const view = await mount(TextFormatterCommand, host)
+test('启动时静默读取剪贴板；空剪贴板时保持诚实空态引导且不塞示例文本；编辑框快捷键按平台显示', async () => {
+  // 1. 空剪贴板启动：保持诚实空态，无示例文本，不弹失败 Toast
+  const emptyHost = createHost()
+  const emptyView = await mount(TextFormatterCommand, emptyHost)
   try {
-    const md = view.item('source-text').props.detail.props.markdown
-    const body = md.split('\n').slice(1, -1)
-    assert.ok(body.length >= 4)
-    const width = line => [...line].reduce((sum, ch) => sum + (/[\u2E80-\uFFEF]/.test(ch) ? 2 : 1), 0)
-    for (const line of body) assert.ok(width(line) <= 44, `${line} 宽 ${width(line)}`)
-  } finally { view.unmount() }
+    await tick()
+    assert.match(sourceSubtitle(emptyView), /^等待输入/)
+    assert.match(detailOf(emptyView, 'source-text'), /当前剪贴板为空/)
+    assert.doesNotMatch(detailOf(emptyView, 'source-text'), /ZTools 文本格式化工具/)
+    assert.equal(emptyView.items().filter((i) => i.props.id !== 'source-text').length, 24)
+    assert.deepEqual(emptyView.item('upper-case').props.accessories, [{ text: '待输入' }])
+    assert.equal(emptyHost.lastToast(), undefined)
+  } finally {
+    emptyView.unmount()
+  }
+
+  // 2. 剪贴板有文本启动：静默自动载入并即时预览 24 种排版结果
+  const filledHost = createHost()
+  filledHost.clipboard.text = 'hello ztools\nsecond line'
+  const filledView = await mount(TextFormatterCommand, filledHost)
+  try {
+    await tick()
+    assert.match(sourceSubtitle(filledView), /来自剪贴板 · 24 字符 · 2 行/)
+    assert.equal(previewBody(detailOf(filledView, 'upper-case')), 'HELLO ZTOOLS\nSECOND LINE')
+  } finally {
+    filledView.unmount()
+  }
+
+  // 3. 编辑框快捷键按平台显示
   const { modEnterLabel } = await import('../dist/index.js')
   const original = Object.getOwnPropertyDescriptor(globalThis, 'navigator')
   try {

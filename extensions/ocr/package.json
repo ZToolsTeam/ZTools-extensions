@@ -1,6 +1,6 @@
 {
   "name": "@ztools/plugin-ocr",
-  "version": "1.0.0",
+  "version": "3.0.10",
   "description": "在本机识别图片和屏幕截图中的文字，不联网",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

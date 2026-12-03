@@ -154,3 +154,53 @@ test('i18n 热切换回归：切英文后按天分组的 section 标题实时更
     setRuntimeLocale('zh-CN')
   }
 })
+
+test('搜索框输入自然语言“明天 14:00 评审”出现快速新建项并一键创建；重复日程与平台会议按钮正确展示', async () => {
+  const todayStart = new Date(); todayStart.setHours(0, 0, 0, 0)
+  const base = todayStart.getTime() + 18 * HOUR
+  const db = [
+    {
+      id: 'weekly-feishu',
+      title: '产品周会',
+      startTime: base,
+      endTime: base + HOUR,
+      calendarName: 'Work',
+      conferenceUrl: 'https://vc.feishu.cn/j/88412',
+      notes: '对齐排期\n[RRULE:FREQ=WEEKLY]'
+    }
+  ]
+  installCalendarHost(db, { limitCap: 100 })
+  host.ipc.calendar_create_event = async (params) => {
+    const created = { ...params, id: `created-${db.length + 1}` }
+    db.push(created)
+    return created
+  }
+
+  const view = await mount(CalendarCommand)
+  await tick(10)
+
+  // 验证重复日程标签与飞书会议一键直开动作
+  const weeklyItem = view.item('weekly-feishu')
+  assert.ok(weeklyItem)
+  assert.ok(weeklyItem.props.accessories.some((a) => a.tag === '每周重复'))
+  const primaryAction = view.actions(weeklyItem)[0]
+  assert.equal(primaryAction.type, 'Action.OpenInBrowser')
+  assert.equal(primaryAction.props.title, '加入飞书会议')
+  assert.equal(primaryAction.props.url, 'https://vc.feishu.cn/j/88412')
+
+  // 验证顶栏提供导入 ICS 入口
+  assert.ok(view.tree().props.filterBar.actions.some((a) => a.id === 'import-ics'))
+
+  // 搜索框输入自然语言快速新建
+  await view.search('明天 14:00 评审')
+  await tick(5)
+  const quickItem = view.item('calendar-quick-create')
+  assert.ok(quickItem, '应渲染自然语言快速新建项')
+  assert.match(quickItem.props.title, /评审/)
+  await view.run(quickItem, '立即创建日程')
+  await tick(10)
+  const createCall = host.ipcCalls.find(([m]) => m === 'calendar_create_event')
+  assert.ok(createCall, '应调用 calendar_create_event')
+  assert.equal(createCall[1].title, '评审')
+  view.unmount()
+})

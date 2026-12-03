@@ -27,18 +27,38 @@ async function open() { const v = await mount(Command, host); views.push(v); awa
 async function form() { const v = await mountPushed(host); views.push(v); return v }
 const button = (v, id) => v.tree().props.filterBar.actions.find(a => a.id === id).onAction()
 
-test('入口先识别 Mac，再真实读取；布局一不伪造亮度或暴露不支持的对比度', async () => {
-  const v = await open(); assert.equal(v.tree().props.isShowingDetail, false); assert.equal(v.items().length, 1)
-  assert.match(v.text(), /亮度 45%/); assert.deepEqual(v.actions(v.item(id)).map(a => a.props.title), ['亮度增加 10%', '亮度降低 10%', '设置亮度…'])
+test('入口先识别 Mac，再真实读取；布局一展示硬件调光通道与步进快捷键，不暴露不支持的对比度', async () => {
+  const v = await open(); assert.equal(v.tree().props.isShowingDetail, true); assert.equal(v.items().length, 1)
+  assert.match(v.text(), /亮度 45%/); assert.match(v.text(), /硬件 · Apple 原生/)
+  const actions = v.actions(v.item(id))
+  assert.deepEqual(actions.slice(0, 3).map(a => a.props.title), ['亮度增加 10%', '亮度降低 10%', '设置亮度…'])
+  assert.deepEqual(actions[0].props.shortcut, { modifiers: ['ctrl'], key: 'arrowRight' })
+  assert.deepEqual(actions[1].props.shortcut, { modifiers: ['ctrl'], key: 'arrowLeft' })
+  assert.ok(!actions.some(a => a.props.title === '设置对比度…'))
   assert.equal(calls('set').length, 0); assert.ok(!host.ipcCalls.some(([m]) => m === 'dllplugin_call'))
   assert.deepEqual(v.tree().props.filterBar.actions.map(a => a.id), ['refresh', 'all'])
 })
-test('Enter 主动作成功后重读实际值，失败清除旧状态并明确提示', async () => {
-  const v = await open(); await v.run(v.item(id), '亮度增加 10%')
+test('Enter 主动作成功后局部读回更新，失败保留列表主视图并明确提示', async () => {
+  const v = await open(); const listCallsBefore = calls('list').length
+  await v.run(v.item(id), '亮度增加 10%')
   assert.equal(calls('set')[0][1].changes[0].expected, display.brightness); assert.equal(calls('set')[0][1].changes[0].value, 55)
+  assert.equal(calls('list').length, listCallsBefore, '成功后按硬件读回局部更新，不触发全量重扫')
   assert.match(v.text(), /亮度 55%/); assert.equal(host.lastToast().style, 'SUCCESS')
   host.ipc.monitor_control = async () => { throw new Error('调节未完成，已核验恢复原值') }
-  await v.run(v.item(id), '亮度降低 10%'); assert.match(v.text(), /已核验恢复原值/); assert.match(v.item('empty').props.title, /未确认/); assert.equal(host.lastToast().style, 'FAILURE')
+  await v.run(v.item(id), '亮度降低 10%'); assert.match(v.text(), /已核验恢复原值/)
+  assert.equal(v.items().length, 1, '单次调节失败保留主视图，不清空显示器列表')
+  assert.equal(v.item(id).props.id, id)
+  assert.equal(host.lastToast().style, 'FAILURE')
+})
+test('无 DDC/CI 通道时诚实标注并拒绝编造亮度值，提供重新扫描动作', async () => {
+  displays = [{ ...display, id: second, name: 'HDMI 便携屏', builtIn: false, isPrimary: false, protocol: 'unsupported', canBrightness: false, canContrast: false, brightness: undefined, contrast: undefined, reason: '未检测到 DDC/CI 支持' }]
+  const v = await open()
+  const item = v.item(second)
+  assert.match(v.text(), /无 DDC\/CI 通道/)
+  assert.match(v.text(), /未读取亮度/)
+  assert.match(item.props.detail.props.markdown, /不编造任何亮度百分比/)
+  assert.doesNotMatch(item.props.detail.props.markdown, /亮度 \d+%/)
+  assert.deepEqual(v.actions(item).map(a => a.props.title), ['重新扫描'])
 })
 test('读取失败与空列表区别展示，平台失败不会调用旧接口', async () => {
   host.ipc.monitor_control = async () => { throw new Error('组件未构建') }

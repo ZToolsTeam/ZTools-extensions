@@ -316,3 +316,66 @@ test('回归：主视图支持导出 JSON 到剪贴板与挂载 ImportQuicklinks
     assert.ok(view.item('imp-grp'))
   } finally { view.unmount() }
 })
+
+test('使用频次排序（openCount）：打开后递增计数并自动置顶，零假数据', async () => {
+  const { host } = setup()
+  const opened = []
+  const prevZtools = globalThis.ztools
+  globalThis.ztools = { shell: { openExternal: async (url) => { opened.push(url); return true } } }
+  try {
+    await saveQuicklinks([
+      { id: 'a', title: '低频链接', link: 'https://a.example/', openCount: 0, createdAt: 1, updatedAt: 1 },
+      { id: 'b', title: '高频链接', link: 'https://b.example/', openCount: 0, createdAt: 2, updatedAt: 2 }
+    ])
+    const view = await mount(QuicklinksCommand)
+    try {
+      assert.deepEqual(view.items().map((i) => i.props.id), ['a', 'b'])
+      await view.run(view.item('b'), '在浏览器中打开')
+      assert.deepEqual(opened, ['https://b.example/'])
+      assert.deepEqual(view.items().map((i) => i.props.id), ['b', 'a'])
+      const persisted = await getQuicklinks()
+      assert.equal(persisted.find((i) => i.id === 'b')?.openCount, 1)
+      assert.equal(persisted.find((i) => i.id === 'a')?.openCount, 0)
+      assert.ok(view.item('b').props.accessories.some((acc) => acc.text === '已用 1 次'))
+    } finally { view.unmount() }
+  } finally {
+    globalThis.ztools = prevZtools
+    void host
+  }
+})
+
+test('{query} 缺参弹出填参弹层（支持一键填入剪贴板）与 {clipboard} 占位符自动替换', async () => {
+  const { host } = setup()
+  const opened = []
+  const prevZtools = globalThis.ztools
+  globalThis.ztools = { shell: { openExternal: async (url) => { opened.push(url); return true } } }
+  try {
+    await saveQuicklinks([
+      { id: 'q1', title: 'GitHub 搜索', link: 'https://github.com/search?q={query}', urlPattern: 'https://github.com/search?q={query}', alias: 'gh', category: 'search', openCount: 0, createdAt: 1, updatedAt: 1 },
+      { id: 'c1', title: '剪贴板查词', link: 'https://dict.example/search?w={clipboard}', urlPattern: 'https://dict.example/search?w={clipboard}', alias: 'tr', category: 'search', openCount: 0, createdAt: 2, updatedAt: 2 }
+    ])
+    const view = await mount(QuicklinksCommand)
+    try {
+      // 1. 选中带 {query} 项且未输参数时弹出填参表单，可填入剪贴板内容并打开
+      host.clipboard.text = 'ztools declarative'
+      await view.run(view.item('q1'), '带参搜索 / 访问')
+      assert.equal(host.pushed.length, 1)
+      const form = await mountPushed(host)
+      try {
+        assert.equal(form.tree().type, 'Form')
+        await form.run(null, '填入剪贴板内容')
+        assert.equal(form.field('query').props.value, 'ztools declarative')
+        await form.run(null, '打开搜索')
+        assert.equal(host.pushed.length, 0)
+      } finally { form.unmount() }
+      assert.equal(opened[0], 'https://github.com/search?q=ztools%20declarative')
+
+      // 2. 选中带 {clipboard} 项自动读取剪贴板并编码替换
+      host.clipboard.text = 'hello world'
+      await view.run(view.item('c1'), '在浏览器中打开')
+      assert.equal(opened[1], 'https://dict.example/search?w=hello%20world')
+    } finally { view.unmount() }
+  } finally {
+    globalThis.ztools = prevZtools
+  }
+})

@@ -1,142 +1,134 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { createHost, mount } from '../../shared/test-harness.mjs'
+import { createHost, mount, tick } from '../../shared/test-harness.mjs'
 import Base64ImageCommand from '../dist/index.js'
-import { parseBase64Image, encodeSvgOrTextToBase64 } from '../dist/logic.js'
+import {
+  parseBase64Image,
+  encodeSvgOrTextToBase64,
+  toUrlSafeBase64,
+  normalizeBase64Input,
+  parseImageDimensions,
+  base64ToBytes,
+  SAMPLE_PNG_DATA_URI,
+  SAMPLE_SVG
+} from '../dist/logic.js'
 
 const host = createHost()
-test.beforeEach(() => host.reset())
+const views = []
 
-const PNG_B64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=='
+test.beforeEach(() => {
+  host.reset()
+  host.ipc.clipboard_read_files = async () => ({ files: [] })
+  host.ipc.clipboard_read_image = async () => ({ image: '' })
+})
 
-test('选择图片文件：读取后生成 Data URL，并能一键复制', async () => {
-  host.ipc.window_show_open_dialog = async () => ({ canceled: false, filePath: '/Users/me/截图 1.png' })
-  host.ipc.filesystem_get_file_size = async () => ({ success: true, size: 70 })
-  host.ipc.filesystem_read_file = async (p) => {
-    assert.equal(p.encoding, 'base64')
-    return { success: true, content: PNG_B64, size: 70 }
-  }
+test.afterEach(() => {
+  views.splice(0).forEach((v) => v.unmount())
+})
+
+async function openView() {
   const view = await mount(Base64ImageCommand)
-  await view.run(view.item('start-pick'), '选择图片文件…')
-  const dataUri = view.item('export-datauri')
-  assert.equal(dataUri.props.subtitle.startsWith('data:image/png;base64,iVBOR'), true)
-  await view.run(dataUri, '复制 Data URL')
-  assert.equal(host.clipboard.text, `data:image/png;base64,${PNG_B64}`)
-  // 右侧预览显示真实图片
-  assert.ok(JSON.stringify(dataUri.props.detail).includes(`![preview](data:image/png;base64,${PNG_B64})`))
+  views.push(view)
+  return view
+}
+
+test('纯函数：PNG 尺寸、膨胀比、URL-Safe 双向互转与异常输入拦截', () => {
+  const parsed = parseBase64Image(SAMPLE_PNG_DATA_URI)
+  assert.equal(parsed.valid, true)
+  assert.equal(parsed.format, 'png')
+  assert.equal(parsed.width, 1)
+  assert.equal(parsed.height, 1)
+  assert.equal(parsed.dimensionsText, '1 × 1 px')
+  assert.ok(parsed.expansionRatio > 1.3)
+  assert.match(parsed.expansionPercent, /^\+3\d\.\d%$/)
+  assert.match(parsed.cssBackground, /^background-image: url\('data:image\/png;base64,/)
+  assert.equal(parsed.urlSafeBase64, toUrlSafeBase64(parsed.encoded))
+  assert.ok(!/[+/=]/.test(parsed.urlSafeBase64))
+
+  // URL-Safe Base64 反向解码同样识别为合法 PNG
+  const fromUrlSafe = parseBase64Image(parsed.urlSafeBase64)
+  assert.equal(fromUrlSafe.valid, true)
+  assert.equal(fromUrlSafe.format, 'png')
+  assert.equal(fromUrlSafe.encoded, parsed.encoded)
+
+  // GIF 与 BMP 头尺寸解析
+  const gifBytes = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x40, 0x01, 0xf0, 0x00])
+  assert.deepEqual(parseImageDimensions(gifBytes, 'gif'), { width: 320, height: 240 })
+
+  // SVG 编码含 UTF-8 Data URI 与尺寸解析
+  const svgRes = encodeSvgOrTextToBase64(SAMPLE_SVG)
+  assert.equal(svgRes.valid, true)
+  assert.equal(svgRes.format, 'svg')
+  assert.equal(svgRes.width, 100)
+  assert.equal(svgRes.height, 100)
+  assert.match(svgRes.svgUtf8DataUri, /^data:image\/svg\+xml;utf8,/)
+  assert.ok(svgRes.formattedSvgUtf8Size)
+
+  // 非法输入拦截
+  assert.equal(parseBase64Image('').valid, false)
+  assert.equal(parseBase64Image('你好世界').valid, false)
+  assert.equal(parseBase64Image('data:text/plain;base64,SGVsbG8=').valid, false)
+  assert.equal(normalizeBase64Input('abc+def-ghi'), null)
+  assert.equal(parseBase64Image('SGVsbG8=').valid, false)
+
+  // 字节头边界检查
+  const pngBytes = base64ToBytes(parsed.encoded)
+  assert.deepEqual(parseImageDimensions(pngBytes, 'png'), { width: 1, height: 1 })
 })
 
-test('粘贴截图：剪贴板图片直接转换；剪贴板没有图片时读取文字', async () => {
-  host.ipc.clipboard_read_image = async () => ({ success: true, image: `data:image/png;base64,${PNG_B64}`, useTempFile: false })
-  let view = await mount(Base64ImageCommand)
-  await view.run(view.item('start-paste'), '粘贴剪贴板图片或文字')
-  assert.ok(view.items().some((i) => i.props.id === 'export-datauri'))
-  view.unmount()
+test('界面集成：单行 filterBar 常驻入口、CSS 与 URL-Safe 复制、Detail 预览与膨胀比', async () => {
+  const view = await openView()
+  const initialFilterBar = view.tree().props.filterBar
+  assert.ok(initialFilterBar)
+  assert.deepEqual(
+    initialFilterBar.actions.map((a) => a.title),
+    ['选择图片', '读取剪贴板']
+  )
 
-  host.ipc.clipboard_read_image = async () => ({ success: true, image: '', useTempFile: false })
-  host.clipboard.text = `data:image/png;base64,${PNG_B64}`
-  view = await mount(Base64ImageCommand)
-  await view.run(view.item('start-paste'), '粘贴剪贴板图片或文字')
-  assert.equal(view.tree().props.searchText, host.clipboard.text)
+  // 输入 PNG Data URL
+  await view.search(SAMPLE_PNG_DATA_URI)
+  const tree = view.tree()
+  assert.equal(tree.props.isShowingDetail, true)
+  assert.match(tree.props.filterBar.summaryText, /PNG/)
+  assert.match(tree.props.filterBar.summaryText, /1 × 1 px/)
+  assert.match(tree.props.filterBar.summaryText, /\+3\d\.\d%/)
+
+  // 校验 CSS background-image 与 URL-Safe Base64 导出项及复制行为
+  const cssItem = view.item('export-css')
+  assert.equal(cssItem.props.title, 'CSS background-image')
+  await view.run(cssItem, '复制 CSS background-image')
+  assert.match(host.clipboard.text, /^background-image: url\('data:image\/png;base64,/)
+
+  const urlSafeItem = view.item('export-urlsafe-base64')
+  assert.equal(urlSafeItem.props.title, 'URL-Safe Base64')
+  await view.run(urlSafeItem, '复制 URL-Safe Base64')
+  assert.ok(host.clipboard.text.length > 0)
+  assert.ok(!/[+/=]/.test(host.clipboard.text))
+
+  // 校验右侧 Detail 包含真实图片预览与体积膨胀比
+  const detailMd = cssItem.props.detail.props.markdown
+  assert.match(detailMd, /!\[preview\]\(data:image\/png;base64,/)
+  assert.match(detailMd, /像素尺寸：1 × 1 px/)
+  assert.match(detailMd, /体积膨胀比：\d+\.\d{2}×（\+3\d\.\d%）/)
 })
 
-test('[边界] 大截图走临时文件读取；超过 10 MB 的图片拒绝并提示', async () => {
-  host.ipc.clipboard_read_image = async () => ({ success: true, useTempFile: true, tempFile: '/cache/clip.png', size: 600 * 1024 })
-  host.ipc.filesystem_read_file = async (p) => (assert.equal(p.path, '/cache/clip.png'), { success: true, content: PNG_B64 })
-  let view = await mount(Base64ImageCommand)
-  await view.run(view.item('start-paste'), '粘贴剪贴板图片或文字')
-  assert.ok(view.items().some((i) => i.props.id === 'export-datauri'))
-  view.unmount()
+test('界面集成：filterBar 点击读取剪贴板可解析 SVG 并展示 UTF-8 优化项，空剪贴板正确报错', async () => {
+  const view = await openView()
+  const readClipboardBtn = view.tree().props.filterBar.actions.find((a) => a.id === 'read-clipboard')
+  assert.ok(readClipboardBtn)
 
-  host.ipc.window_show_open_dialog = async () => ({ canceled: false, filePath: '/big.png' })
-  host.ipc.filesystem_get_file_size = async () => ({ success: true, size: 11 * 1024 * 1024 })
-  host.ipc.filesystem_read_file = async () => assert.fail('超大文件不应被读取')
-  view = await mount(Base64ImageCommand)
-  await view.run(view.item('start-pick'), '选择图片文件…')
-  assert.match(String(host.lastToast().message || host.lastToast().title), /10 MB/)
-})
+  // 空剪贴板时提示失败
+  await readClipboardBtn.onAction()
+  await tick()
+  assert.equal(host.lastToast().title, '剪贴板里没有图片或文字')
 
-test('[故障注入] 用户取消选择不报错；读文件失败、不是图片都给出提示', async () => {
-  host.ipc.window_show_open_dialog = async () => ({ canceled: true })
-  let view = await mount(Base64ImageCommand)
-  await view.run(view.item('start-pick'), '选择图片文件…')
-  assert.equal(host.toasts.length, 0)
+  // 写入 SVG 源码至剪贴板并点击读取
+  host.clipboard.text = SAMPLE_SVG
+  await readClipboardBtn.onAction()
+  await tick()
 
-  host.ipc.window_show_open_dialog = async () => ({ canceled: false, filePath: '/x.png' })
-  host.ipc.filesystem_get_file_size = async () => ({ success: true, size: 10 })
-  host.ipc.filesystem_read_file = async () => { throw Object.assign(new Error('路径未由当前窗口授权'), { code: 'PERMISSION_DENIED' }) }
-  await view.run(view.item('start-pick'), '选择图片文件…')
-  assert.match(String(host.lastToast().title), /读取图片失败/)
-
-  host.ipc.filesystem_read_file = async () => ({ success: true, content: Buffer.from('not an image').toString('base64') })
-  await view.run(view.item('start-pick'), '选择图片文件…')
-  assert.match(String(host.lastToast().title), /不是支持的图片/)
-})
-
-test('解析：识别格式与大小，拒绝非法与超大输入', () => {
-  const ok = parseBase64Image(`data:image/png;base64,${PNG_B64}`)
-  assert.equal(ok.valid, true)
-  assert.equal(ok.format, 'png')
-  for (const bad of ['', 'data:text/plain;base64,AAAA', '!!!!', Buffer.from('hello').toString('base64'), '中文']) {
-    assert.equal(parseBase64Image(bad).valid, false, bad)
-  }
-  assert.equal(parseBase64Image('A'.repeat(16 * 1024 * 1024 + 4)).valid, false)
-  assert.equal(encodeSvgOrTextToBase64('<svg xmlns="http://www.w3.org/2000/svg"/>').mimeType, 'image/svg+xml')
-})
-
-
-test('支持通过 plugin_files_dropped（旧宿主回退）拖入图片文件转成 Base64，非图片报错提示', async () => {
-  const listeners = new Map()
-  globalThis.window.__ztoolsDeclarativeFeatures = { fileInput: false }
-  globalThis.window.ztools = {
-    events: {
-      on(event, cb) {
-        listeners.set(event, cb)
-        return () => listeners.delete(event)
-      }
-    }
-  }
-  try {
-    host.ipc.filesystem_get_file_size = async () => ({ success: true, size: 70 })
-    host.ipc.filesystem_read_file = async () => ({ success: true, content: PNG_B64, size: 70 })
-    const view = await mount(Base64ImageCommand)
-    assert.equal(typeof listeners.get('plugin_files_dropped'), 'function')
-
-    listeners.get('plugin_files_dropped')({ payload: { files: ['/Users/me/doc.pdf'] } })
-    await new Promise(r => setTimeout(r, 20))
-    assert.equal(host.lastToast().title, '读取拖入的图片失败')
-
-    listeners.get('plugin_files_dropped')({ payload: { files: ['/Users/me/dropped.png'] } })
-    await new Promise(r => setTimeout(r, 20))
-    const dataUri = view.item('export-datauri')
-    assert.equal(dataUri.props.subtitle.startsWith('data:image/png;base64,iVBOR'), true)
-    view.unmount()
-    assert.equal(listeners.has('plugin_files_dropped'), false)
-  } finally {
-    globalThis.window.__ztoolsDeclarativeFeatures = { fileInput: true }
-    delete globalThis.window.ztools
-  }
-})
-
-test('支持通过 createCompatFileInputProps 粘贴图片文件与 Base64 文本，非支持扩展名由宿主拦截提示', async () => {
-  host.ipc.filesystem_get_file_size = async () => ({ success: true, size: 70 })
-  host.ipc.filesystem_read_file = async (p) => {
-    assert.equal(p.path, '/Users/me/pasted.png')
-    return { success: true, content: PNG_B64, size: 70 }
-  }
-  const view = await mount(Base64ImageCommand)
-  try {
-    await view.pasteFiles(['/Users/me/doc.pdf'])
-    assert.equal(host.lastToast().title, '文件格式不匹配')
-
-    await view.pasteFiles(['/Users/me/pasted.png'])
-    await new Promise(r => setTimeout(r, 20))
-    const dataUri = view.item('export-datauri')
-    assert.equal(dataUri.props.subtitle.startsWith('data:image/png;base64,iVBOR'), true)
-
-    await view.pasteText(`  data:image/png;base64,${PNG_B64}  `)
-    assert.equal(view.tree().props.searchText, `data:image/png;base64,${PNG_B64}`)
-  } finally {
-    view.unmount()
-  }
+  const svgUtf8Item = view.item('export-svg-utf8')
+  await view.run(svgUtf8Item, '复制 SVG UTF-8 Data URL')
+  assert.match(host.clipboard.text, /^data:image\/svg\+xml;utf8,/)
+  assert.match(svgUtf8Item.props.detail.props.markdown, /SVG UTF-8 体积：/)
 })

@@ -39,9 +39,10 @@ export const getForbiddenReason = () => t("forbiddenReason");
 export const getNotInClientMessage = () => t("notInClient");
 export const getShredSupportedText = () => t("supportedText");
 
-/** 导入规则：任意非空普通文件，系统保护路径一律跳过 */
+/** 导入规则：允许 0 字节文件（如空密钥/锁文件），系统保护路径一律跳过 */
 export const SHRED_IMPORT_RULES: FileImportRules = {
-  forbiddenPath: FORBIDDEN_TARGET_PATTERN
+  forbiddenPath: FORBIDDEN_TARGET_PATTERN,
+  skipEmptyFiles: false
 };
 
 export type ShredStandardId = "dod_3pass" | "seven_pass" | "zero_1pass";

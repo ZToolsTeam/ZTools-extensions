@@ -113,7 +113,7 @@ export default function HardwareInfoCommand() {
   const entries: HardwareSpecEntry[] = snapshot?.entries || []
   const q = searchText.trim().toLowerCase()
   const filtered = entries.filter((e) => {
-    if (dropdownFilter === 'cpu-mem' && e.category !== 'cpu' && e.category !== 'memory' && e.category !== 'system') {
+    if (dropdownFilter === 'cpu-mem' && e.category !== 'cpu' && e.category !== 'gpu' && e.category !== 'memory' && e.category !== 'system') {
       return false
     }
     if (dropdownFilter === 'storage' && e.category !== 'storage') return false
@@ -245,6 +245,8 @@ export default function HardwareInfoCommand() {
                   icon:
                     item.category === 'cpu'
                       ? Icon.Bolt
+                      : item.category === 'gpu'
+                      ? Icon.Monitor
                       : item.category === 'memory'
                       ? Icon.Gear
                       : item.category === 'storage'

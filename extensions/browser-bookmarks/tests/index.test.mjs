@@ -199,3 +199,52 @@ test('整体错误里原因已满 5 条（可能被截断）时，不断言所�
   const view = await open('bookmarks-chrome')
   assert.equal(view.items()[0].props.title, '未能确认 Chrome 书签')
 })
+
+test('常用置顶、频次记忆（LocalStorage）持久化排序、来源浏览器直开提示与域名快捷筛选', async () => {
+  const b1 = { ...item('b1', 'chrome'), title: '普通书签', url: 'https://alpha.example.com/1', hostname: 'alpha.example.com' }
+  const b2 = { ...item('b2', 'edge'), browserLabel: 'Edge', profile: 'Work', title: '高频文档', url: 'https://beta.example.com/2', hostname: 'beta.example.com' }
+  const b3 = { ...item('b3', 'firefox'), browserLabel: 'Firefox', profile: 'default-release', title: '置顶控制台', url: 'https://gamma.example.com/3', hostname: 'gamma.example.com' }
+  host.ipc.browser_bookmarks_scan = async () => reply([b1, b2, b3])
+
+  const view = await open()
+  // 初始无常用记录，顺序保持原样
+  assert.deepEqual(view.items().map(i => i.props.id), ['b1', 'b2', 'b3'])
+
+  // 置顶 b3 到常用
+  await view.run(view.item('b3'), '置顶到常用')
+  assert.equal(host.lastToast().title, '已置顶到常用书签')
+  assert.equal(view.items()[0].props.id, 'b3')
+  assert.match(view.text(), /常用置顶/)
+  assert.match(view.text(), /全部书签/)
+
+  // 复制 b2 链接自动累加使用频次并进入常用分区
+  await view.run(view.item('b2'), '复制链接')
+  assert.equal(host.clipboard.text, b2.url)
+  assert.deepEqual(view.items().map(i => i.props.id), ['b3', 'b2', 'b1'])
+
+  // 卸载后重新打开，LocalStorage 记忆保留置顶与频次排序
+  view.unmount()
+  views.splice(views.indexOf(view), 1)
+  const reopened = await open()
+  assert.deepEqual(reopened.items().map(i => i.props.id), ['b3', 'b2', 'b1'])
+  assert.match(JSON.stringify(reopened.item('b2').props.accessories), /已用 1 次/)
+
+  // 来源浏览器直开提示：复制链接并给出所属浏览器与 Profile 提示
+  await reopened.run(reopened.item('b2'), '在来源浏览器中打开（Edge）')
+  assert.equal(host.clipboard.text, b2.url)
+  assert.match(host.lastToast().title, /Edge（Work）/)
+
+  // 快捷按域名筛选
+  await reopened.run(reopened.item('b2'), '仅看此域名（beta.example.com）')
+  assert.deepEqual(reopened.items().map(i => i.props.id), ['b2'])
+
+  // 清空搜索并取消置顶
+  await reopened.search('')
+  await reopened.run(reopened.item('b3'), '取消常用置顶')
+  assert.equal(host.lastToast().title, '已取消常用置顶')
+
+  // 存储写入异常时如实提示失败，不假报成功
+  host.faults.storageWrite = new Error('disk full')
+  await reopened.run(reopened.item('b1'), '置顶到常用')
+  assert.equal(host.lastToast().title, '保存常用记录失败')
+})

@@ -9,7 +9,14 @@ const {
   createCalendarEvent,
   deleteCalendarEvent,
   exportCalendarIcs,
-  buildCalendarIcsContent
+  buildCalendarIcsContent,
+  parseQuickEventInput,
+  parseIcsContent,
+  importCalendarIcsContent,
+  importCalendarIcsFromFile,
+  detectMeetingPlatform,
+  formatRecurrenceLabel,
+  getNextHalfHourSlot
 } = await import('../dist/index.js')
 
 /** 宿主桩：按方法名返回 { success, data } 信封，未登记的方法视为宿主不支持 */
@@ -163,4 +170,133 @@ test('导出 ICS：只把当前列表日程的 id 发给宿主', async () => {
   assert.deepEqual(host.calls[0].params, { eventIds: ['e1'] })
   await exportCalendarIcs([], host)
   assert.deepEqual(host.calls[1].params, { eventIds: [] })
+})
+
+test('自然语言快速建日程解析：日期/时刻/区间/时长/重复/会议链接，不误伤普通搜索词', () => {
+  // 2026-10-20 周二 10:15
+  const now = new Date(2026, 9, 20, 10, 15, 0, 0).getTime()
+  const d1 = parseQuickEventInput('明天 14:00 评审', now)
+  assert.deepEqual(d1, {
+    title: '评审',
+    date: '2026-10-21',
+    startTime: '14:00',
+    endTime: '15:00',
+    isAllDay: false
+  })
+
+  const d2 = parseQuickEventInput('后天 10:00-11:30 架构对齐会', now)
+  assert.equal(d2?.date, '2026-10-22')
+  assert.equal(d2?.startTime, '10:00')
+  assert.equal(d2?.endTime, '11:30')
+  assert.equal(d2?.title, '架构对齐会')
+
+  const d3 = parseQuickEventInput('周五 下午3点半 产品周会 1.5h 每周 https://vc.feishu.cn/j/88412', now)
+  assert.equal(d3?.date, '2026-10-23')
+  assert.equal(d3?.startTime, '15:30')
+  assert.equal(d3?.endTime, '17:00')
+  assert.equal(d3?.rrule, 'FREQ=WEEKLY')
+  assert.equal(d3?.conferenceUrl, 'https://vc.feishu.cn/j/88412')
+  assert.equal(d3?.title, '产品周会')
+
+  // 普通搜索词不应触发快速新建
+  assert.equal(parseQuickEventInput('健身', now), null)
+  assert.equal(parseQuickEventInput('V溢出', now), null)
+  assert.equal(parseQuickEventInput('今天', now), null)
+
+  // 默认时间段：下一个半点起 1 小时
+  const slot = getNextHalfHourSlot(now)
+  assert.deepEqual(slot, { date: '2026-10-20', startTime: '10:30', endTime: '11:30' })
+})
+
+test('ICS 解析与导入：支持折行、RRULE、全天事件、会议链接提取与异常拦截', async () => {
+  const ics = [
+    'BEGIN:VCALENDAR',
+    'VERSION:2.0',
+    'X-WR-CALNAME:飞书日历',
+    'BEGIN:VEVENT',
+    'SUMMARY:Q4 路线图',
+    ' 评审会',
+    'DTSTART:20261025T140000',
+    'DTEND:20261025T153000',
+    'LOCATION:线上会议',
+    'DESCRIPTION:议程：讨论核心排期\\n链接：https://vc.feishu.cn/j/998877',
+    'RRULE:FREQ=WEEKLY',
+    'END:VEVENT',
+    'BEGIN:VEVENT',
+    'SUMMARY:版本发布日',
+    'DTSTART;VALUE=DATE:20261028',
+    'END:VEVENT',
+    'END:VCALENDAR'
+  ].join('\r\n')
+
+  const parsed = parseIcsContent(ics)
+  assert.equal(parsed.length, 2)
+  assert.equal(parsed[0].title, 'Q4 路线图评审会')
+  assert.equal(parsed[0].date, '2026-10-25')
+  assert.equal(parsed[0].startTime, '14:00')
+  assert.equal(parsed[0].endTime, '15:30')
+  assert.equal(parsed[0].conferenceUrl, 'https://vc.feishu.cn/j/998877')
+  assert.equal(parsed[0].rrule, 'FREQ=WEEKLY')
+  assert.equal(parsed[0].calendarName, '飞书日历')
+  assert.equal(parsed[1].isAllDay, true)
+
+  let seq = 0
+  const host = hostStub({
+    window_show_open_dialog: { success: true, data: { canceled: false, filePath: '/tmp/team.ics' } },
+    filesystem_read_file: { success: true, data: { content: ics } },
+    calendar_create_event: (params) => ({ success: true, data: { ...params, id: `imp-${++seq}` } })
+  })
+  const res = await importCalendarIcsFromFile(host)
+  assert.equal(res.status, 'imported')
+  if (res.status === 'imported') {
+    assert.equal(res.imported, 2)
+    assert.equal(res.failed, 0)
+    assert.equal(res.events[0].rrule, 'FREQ=WEEKLY')
+  }
+
+  // 用户取消返回 canceled
+  const canceledHost = hostStub({
+    window_show_open_dialog: { success: true, data: { canceled: true } }
+  })
+  assert.deepEqual(await importCalendarIcsFromFile(canceledHost), { status: 'canceled' })
+
+  // 空/无效 ICS 抛错
+  await assert.rejects(() => importCalendarIcsContent('not an ics', host), /EMPTY_ICS_EVENTS/)
+})
+
+test('重复日程持久化闭环与主流会议平台识别', async () => {
+  const savedRows = []
+  const host = hostStub({
+    calendar_create_event: (params) => {
+      const row = { ...params, id: 'rec-1' }
+      savedRows.push(row)
+      return { success: true, data: row }
+    },
+    calendar_list_events: () => ({ success: true, data: savedRows })
+  })
+
+  const created = await createCalendarEvent(
+    {
+      title: '每周例会',
+      date: '2026-10-25',
+      startTime: '10:00',
+      endTime: '11:00',
+      notes: '核对进度',
+      rrule: 'FREQ=WEEKLY'
+    },
+    host
+  )
+  assert.equal(created.rrule, 'FREQ=WEEKLY')
+  assert.equal(created.notes, '核对进度')
+
+  const listed = await fetchCalendarEvents('all', host)
+  assert.equal(listed[0].rrule, 'FREQ=WEEKLY')
+  assert.equal(listed[0].notes, '核对进度')
+  assert.equal(formatRecurrenceLabel(listed[0].rrule), '每周重复')
+  assert.match(buildCalendarIcsContent(listed), /RRULE:FREQ=WEEKLY/)
+
+  assert.equal(detectMeetingPlatform('https://vc.feishu.cn/j/123'), '飞书会议')
+  assert.equal(detectMeetingPlatform('https://meeting.tencent.com/dm/abc'), '腾讯会议')
+  assert.equal(detectMeetingPlatform('https://zoom.us/j/111222'), 'Zoom 会议')
+  assert.equal(detectMeetingPlatform('https://example.com/page'), null)
 })

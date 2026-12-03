@@ -27,7 +27,7 @@ function todoLogicStrings() {
 }
 
 export type TodoPriority = "high" | "medium" | "low";
-export type TodoFilter = "all" | "active" | "completed";
+export type TodoFilter = "all" | "today" | "active" | "completed";
 
 export interface TodoItem {
   id: string;
@@ -36,9 +36,122 @@ export interface TodoItem {
   priority: TodoPriority;
   createdAt: number;
   completedAt?: number;
+  tags?: string[];
+  dueDate?: string;
 }
 
-export function createTodo(title: string, priority: TodoPriority = "medium"): TodoItem {
+export interface ParsedQuickAdd {
+  title: string;
+  priority: TodoPriority;
+  tags: string[];
+  dueDate?: string;
+  hasSyntaxSugar: boolean;
+}
+
+export function formatLocalDateKey(timestamp: number = Date.now()): string {
+  const d = new Date(timestamp);
+  const year = d.getFullYear();
+  const month = String(d.getMonth() + 1).padStart(2, "0");
+  const day = String(d.getDate()).padStart(2, "0");
+  return `${year}-${month}-${day}`;
+}
+
+export function isValidDateKey(value: unknown): value is string {
+  if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
+  const [y, m, d] = value.split("-").map(Number);
+  const date = new Date(y, m - 1, d);
+  return date.getFullYear() === y && date.getMonth() === m - 1 && date.getDate() === d;
+}
+
+export function normalizeTags(tags: readonly string[] | undefined): string[] {
+  if (!Array.isArray(tags)) return [];
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of tags) {
+    if (typeof raw !== "string") continue;
+    const cleaned = raw.trim().replace(/^#+/, "").trim();
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned);
+    if (out.length >= 5) break;
+  }
+  return out;
+}
+
+/**
+ * 解析搜索框快录语法糖：
+ * - `!!` 或 `!high` 设为高优先级，`!low` 设为低优先级
+ * - `#标签` 提取标签（最多 5 个，去重）
+ * - `@today` / `@今天` / `@tomorrow` / `@明天` / `@YYYY-MM-DD` 设置截止日期
+ */
+export function parseQuickAddInput(input: string, now: number = Date.now()): ParsedQuickAdd {
+  const raw = (input || "").trim();
+  if (!raw) {
+    return { title: "", priority: "medium", tags: [], hasSyntaxSugar: false };
+  }
+
+  let priority: TodoPriority = "medium";
+  const rawTags: string[] = [];
+  let dueDate: string | undefined;
+  let hasSyntaxSugar = false;
+  const titleParts: string[] = [];
+
+  for (const token of raw.split(/\s+/)) {
+    const lower = token.toLowerCase();
+    if (token === "!!" || lower === "!high") {
+      priority = "high";
+      hasSyntaxSugar = true;
+      continue;
+    }
+    if (lower === "!low") {
+      priority = "low";
+      hasSyntaxSugar = true;
+      continue;
+    }
+    if (token.startsWith("#") && token.length > 1) {
+      const tag = token.slice(1).replace(/^#+/, "");
+      if (tag) {
+        rawTags.push(tag);
+        hasSyntaxSugar = true;
+        continue;
+      }
+    }
+    if (lower === "@today") {
+      dueDate = formatLocalDateKey(now);
+      hasSyntaxSugar = true;
+      continue;
+    }
+    if (lower === "@tomorrow") {
+      const tomorrow = new Date(now);
+      tomorrow.setDate(tomorrow.getDate() + 1);
+      dueDate = formatLocalDateKey(tomorrow.getTime());
+      hasSyntaxSugar = true;
+      continue;
+    }
+    if (token.startsWith("@") && isValidDateKey(token.slice(1))) {
+      dueDate = token.slice(1);
+      hasSyntaxSugar = true;
+      continue;
+    }
+    titleParts.push(token);
+  }
+
+  return {
+    title: titleParts.join(" ").trim(),
+    priority,
+    tags: normalizeTags(rawTags),
+    ...(dueDate ? { dueDate } : {}),
+    hasSyntaxSugar
+  };
+}
+
+export function createTodo(
+  title: string,
+  priority: TodoPriority = "medium",
+  extra?: { tags?: string[]; dueDate?: string }
+): TodoItem {
   const s = todoLogicStrings();
   const trimmed = (title || "").trim();
   if (!trimmed) {
@@ -47,12 +160,16 @@ export function createTodo(title: string, priority: TodoPriority = "medium"): To
   if (typeof globalThis.crypto?.randomUUID !== 'function') {
     throw new Error(s.uuidUnavailable)
   }
+  const tags = normalizeTags(extra?.tags);
+  const dueDate = isValidDateKey(extra?.dueDate) ? extra.dueDate : undefined;
   return {
     id: "todo_" + Date.now().toString(36) + "_" + globalThis.crypto.randomUUID(),
     title: trimmed,
     completed: false,
     priority,
-    createdAt: Date.now()
+    createdAt: Date.now(),
+    ...(tags.length > 0 ? { tags } : {}),
+    ...(dueDate ? { dueDate } : {})
   };
 }
 
@@ -73,7 +190,7 @@ export function toggleTodoStatus(todos: TodoItem[], id: string): TodoItem[] {
 export function updateTodoItem(
   todos: TodoItem[],
   id: string,
-  updates: { title: string; priority: TodoPriority }
+  updates: { title: string; priority: TodoPriority; tags?: string[]; dueDate?: string }
 ): TodoItem[] {
   const s = todoLogicStrings();
   const trimmed = (updates.title || "").trim();
@@ -84,11 +201,27 @@ export function updateTodoItem(
     updates.priority === "high" || updates.priority === "low" ? updates.priority : "medium";
   return todos.map((item) => {
     if (item.id === id) {
-      return {
+      const nextTags = updates.tags !== undefined ? normalizeTags(updates.tags) : item.tags;
+      const nextDueDate =
+        updates.dueDate !== undefined
+          ? (isValidDateKey(updates.dueDate) ? updates.dueDate : undefined)
+          : item.dueDate;
+      const next: TodoItem = {
         ...item,
         title: trimmed,
         priority
       };
+      if (nextTags && nextTags.length > 0) {
+        next.tags = nextTags;
+      } else {
+        delete next.tags;
+      }
+      if (nextDueDate) {
+        next.dueDate = nextDueDate;
+      } else {
+        delete next.dueDate;
+      }
+      return next;
     }
     return item;
   });
@@ -102,24 +235,43 @@ export function clearCompletedTodos(todos: TodoItem[]): TodoItem[] {
   return todos.filter((item) => !item.completed);
 }
 
+export function isTodoDueTodayOrOverdue(item: TodoItem, now: number = Date.now()): "overdue" | "today" | null {
+  if (!item.dueDate || !isValidDateKey(item.dueDate)) return null;
+  const today = formatLocalDateKey(now);
+  if (item.dueDate < today) return "overdue";
+  if (item.dueDate === today) return "today";
+  return null;
+}
+
 export function filterAndSearchTodos(
   todos: TodoItem[],
   filter: TodoFilter = "all",
-  searchQuery = ""
+  searchQuery = "",
+  now: number = Date.now()
 ): TodoItem[] {
   let list = todos;
+  const todayKey = formatLocalDateKey(now);
 
   // 1. 状态过滤
   if (filter === "active") {
     list = list.filter((item) => !item.completed);
   } else if (filter === "completed") {
     list = list.filter((item) => item.completed);
+  } else if (filter === "today") {
+    list = list.filter((item) => !item.completed && Boolean(item.dueDate) && item.dueDate! <= todayKey);
   }
 
-  // 2. 关键词检索
+  // 2. 关键词检索（支持标题、#标签、@today 匹配）
   const q = (searchQuery || "").trim().toLowerCase();
   if (q) {
-    list = list.filter((item) => item.title.toLowerCase().includes(q));
+    const tagQuery = q.startsWith("#") ? q.slice(1) : q;
+    list = list.filter((item) => {
+      if (item.title.toLowerCase().includes(q)) return true;
+      if (item.tags?.some((tag) => tag.toLowerCase().includes(tagQuery) || `#${tag.toLowerCase()}` === q)) return true;
+      if (q === "@today" && item.dueDate === todayKey) return true;
+      if (item.dueDate && item.dueDate.includes(q.replace(/^@/, ""))) return true;
+      return false;
+    });
   }
 
   // 3. 排序：有关键词时标题完全相同的排最前；其余未完成在前（高优先级排前），已完成在后
@@ -154,13 +306,33 @@ export function isBlankQuery(searchText: string): boolean {
 }
 
 /**
- * 回车快速添加的标题：输入非空、且当前可见列表里没有标题完全相同（忽略大小写）的待办时返回去空格后的标题，否则返回 null。
+ * 回车快速添加的标题：解析语法糖后标题非空、且当前可见列表里没有标题完全相同（忽略大小写）的待办时返回纯标题，否则返回 null。
  * 只是部分匹配已有待办时照样可以添加，「添加待办」条目排在第一位，回车不会误改已有待办。
  */
 export function quickAddTitle(visible: TodoItem[], searchText: string): string | null {
-  const title = (searchText || "").trim();
-  if (!title) return null;
-  return visible.some((item) => isSameTitle(item.title, title)) ? null : title;
+  const parsed = parseQuickAddInput(searchText);
+  if (!parsed.title) return null;
+  return visible.some((item) => isSameTitle(item.title, parsed.title)) ? null : parsed.title;
+}
+
+/**
+ * 将待办列表导出为标准 Markdown Checklist，便于直接粘贴进日报/周报或笔记文档
+ */
+export function exportTodosToMarkdown(todos: readonly TodoItem[], heading?: string): string {
+  if (!Array.isArray(todos) || todos.length === 0) return "";
+  const lines = todos.map((item) => {
+    const box = item.completed ? "x" : " ";
+    const parts = [`- [${box}] ${item.title}`];
+    if (item.priority === "high") parts.push("[!]");
+    if (item.tags && item.tags.length > 0) {
+      parts.push(item.tags.map((tag: string) => `#${tag}`).join(" "));
+    }
+    if (item.dueDate) {
+      parts.push(`@${item.dueDate}`);
+    }
+    return parts.join(" ");
+  });
+  return heading ? `## ${heading}\n\n${lines.join("\n")}` : lines.join("\n");
 }
 
 export const TODOS_STORAGE_KEY = "todo.items.v1";
@@ -179,13 +351,17 @@ export function sanitizeStoredTodos(raw: unknown): TodoItem[] {
     if (typeof t.title !== "string" || !t.title.trim()) continue;
     seen.add(t.id);
     const priority: TodoPriority = t.priority === "high" || t.priority === "low" ? t.priority : "medium";
+    const tags = Array.isArray(t.tags) ? normalizeTags(t.tags.filter((v): v is string => typeof v === "string")) : [];
+    const dueDate = isValidDateKey(t.dueDate) ? t.dueDate : undefined;
     out.push({
       id: t.id,
       title: t.title,
       completed: t.completed === true,
       priority,
       createdAt: typeof t.createdAt === "number" ? t.createdAt : 0,
-      ...(t.completed === true && typeof t.completedAt === "number" ? { completedAt: t.completedAt } : {})
+      ...(t.completed === true && typeof t.completedAt === "number" ? { completedAt: t.completedAt } : {}),
+      ...(tags.length > 0 ? { tags } : {}),
+      ...(dueDate ? { dueDate } : {})
     });
   }
   return out;

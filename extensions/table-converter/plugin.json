@@ -1,7 +1,7 @@
 {
   "id": "table-converter",
   "name": "表格互转",
-  "version": "1.0.6",
+  "version": "1.0.7",
   "minAppVersion": "1.1.8.0",
   "description": "离线转换 Excel 复制文本/TSV/CSV、JSON 数组、Markdown、HTML 文字表格与 SQLite INSERT，保留长数字和 JSON 类型，回车复制",
   "author": "ZTools Team",

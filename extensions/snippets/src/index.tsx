@@ -24,11 +24,31 @@ import {
   resolveMacroTemplate,
   validateSnippetInput
 } from './macro-engine.js'
-import { SNIPPETS_STORAGE_KEY, assertSnippetUnchanged, parseStoredSnippets, updateSnippets } from './snippets-storage.js'
+import {
+  SNIPPETS_STORAGE_KEY,
+  assertSnippetUnchanged,
+  exportSnippetsJson,
+  importSnippetsJson,
+  parseStoredSnippets,
+  sortSnippets,
+  updateSnippets
+} from './snippets-storage.js'
+import type { SnippetSortMode } from './snippets-storage.js'
 import { t } from './i18n.js'
 
 export * from './types.js'
 export * from './macro-engine.js'
+export * from './snippets-storage.js'
+
+const DYNAMIC_MACRO_RE = /\{(date|time|datetime|clipboard)\}/
+
+function buildSnippetDetailMarkdown(content: string, clipboardPreview: string): string {
+  if (!DYNAMIC_MACRO_RE.test(content)) {
+    return fencedBlock(content)
+  }
+  const resolved = resolveMacroTemplate(content, clipboardPreview)
+  return `#### ${t('detailTemplateHeading')}\n${fencedBlock(content)}\n\n#### ${t('detailPreviewHeading')}\n${fencedBlock(resolved.text)}`
+}
 
 function fencedBlock(content: string): string {
   const runs = String(content).match(/`+/g) || []
@@ -145,6 +165,50 @@ export function SnippetEditForm({ initialData, onSave }: SnippetEditFormProps) {
   )
 }
 
+export interface ImportSnippetsFormProps {
+  onImport: (jsonText: string) => Promise<number>
+}
+
+export function ImportSnippetsForm({ onImport }: ImportSnippetsFormProps) {
+  useLocale()
+  const { pop } = useNavigation()
+  const [jsonText, setJsonText] = useState('')
+
+  const handleSubmit = useCallback(async () => {
+    try {
+      const count = await onImport(jsonText)
+      await showToast({ style: Toast.Style.Success, title: t('importSuccessToast', { count }) })
+      pop()
+    } catch (error) {
+      await showToast({
+        style: Toast.Style.Failure,
+        title: t('importFailedToast'),
+        message: error instanceof Error ? error.message : String(error)
+      })
+    }
+  }, [jsonText, onImport, pop])
+
+  return (
+    <Form
+      navigationTitle={t('importFormTitle')}
+      actions={
+        <ActionPanel>
+          <Action.SubmitForm title={t('importConfirmBtn')} icon={Icon.Upload} onSubmit={handleSubmit} />
+        </ActionPanel>
+      }
+    >
+      <Form.TextArea
+        id="json"
+        title={t('importJsonLabel')}
+        placeholder={t('importJsonPlaceholder')}
+        value={jsonText}
+        onChange={setJsonText}
+        autoFocus={true}
+      />
+    </Form>
+  )
+}
+
 export interface SnippetsProps {
   featureCode?: string
   initialSnippets?: SnippetItem[]
@@ -156,6 +220,8 @@ export function Snippets({ featureCode = 'snippets-all', initialSnippets }: Snip
   const [isLoading, setIsLoading] = useState<boolean>(!initialSnippets)
   const [snippets, setSnippets] = useState<SnippetItem[]>(initialSnippets || [])
   const [searchText, setSearchText] = useState<string>('')
+  const [sortMode, setSortMode] = useState<SnippetSortMode>('frequent')
+  const [clipboardPreview, setClipboardPreview] = useState<string>('')
   const [categoryFilter, setCategoryFilter] = useState<string>(() => {
     if (featureCode === 'snippets-invoice') return 'invoice'
     if (featureCode === 'snippets-address') return 'address'
@@ -259,14 +325,65 @@ export function Snippets({ featureCode = 'snippets-all', initialSnippets }: Snip
   }, [persistSnippets])
 
   useEffect(() => {
+    let active = true
+    void Clipboard.readText()
+      .then((text) => {
+        if (active && mountedRef.current) setClipboardPreview(text || '')
+      })
+      .catch((err) => {
+        console.warn('[snippets] clipboard preview read failed:', err instanceof Error ? err.message : String(err))
+      })
+    return () => {
+      active = false
+    }
+  }, [])
+
+  useEffect(() => {
     if (featureCode !== 'snippets-new' || isLoading || loadError || openedNewRef.current) return
     openedNewRef.current = true
     push(<SnippetEditForm onSave={handleSaveSnippet} />)
   }, [featureCode, isLoading, loadError, handleSaveSnippet, push])
 
+  const handleExportJson = useCallback(async () => {
+    try {
+      await Clipboard.copy(exportSnippetsJson(snippets))
+      await showToast({
+        style: Toast.Style.Success,
+        title: t('exportJsonSuccessToast', { count: snippets.length })
+      })
+    } catch (error) {
+      await showToast({
+        style: Toast.Style.Failure,
+        title: t('exportJsonFailedToast'),
+        message: error instanceof Error ? error.message : String(error)
+      })
+    }
+  }, [snippets])
+
+  const handleImportJson = useCallback(async (jsonText: string): Promise<number> => {
+    let importedCount = 0
+    await persistSnippets((items) => {
+      const res = importSnippetsJson(jsonText, items)
+      if (!res.success) {
+        throw new Error(res.error)
+      }
+      importedCount = res.importedCount
+      return res.result
+    })
+    return importedCount
+  }, [persistSnippets])
+
+  const handleOpenImport = useCallback(() => {
+    push(<ImportSnippetsForm onImport={handleImportJson} />)
+  }, [push, handleImportJson])
+
+  const handleToggleSortMode = useCallback(() => {
+    setSortMode((prev) => (prev === 'frequent' ? 'recent' : 'frequent'))
+  }, [])
+
   const filteredSnippets = useMemo(() => {
     const q = searchText.trim().toLowerCase()
-    return snippets.filter((item: SnippetItem) => {
+    const matched = snippets.filter((item: SnippetItem) => {
       if (categoryFilter !== 'all' && (item.category || 'general') !== categoryFilter) {
         return false
       }
@@ -277,11 +394,40 @@ export function Snippets({ featureCode = 'snippets-all', initialSnippets }: Snip
         item.content.toLowerCase().includes(q)
       )
     })
-  }, [snippets, searchText, categoryFilter])
+    return sortSnippets(matched, sortMode)
+  }, [snippets, searchText, categoryFilter, sortMode])
 
   if (isLoading || loadError) {
     return <List isLoading={isLoading}><List.Item id="load-state" title={loadError ? t('loadErrorTitle') : t('loadingTitle')} subtitle={loadError || undefined} /></List>
   }
+
+  const globalActions = (
+    <>
+      <Action
+        title={t('newSnippetAction')}
+        icon={Icon.Plus}
+        shortcut={{ modifiers: ['ctrl'], key: 'n' }}
+        onAction={() => push(<SnippetEditForm onSave={handleSaveSnippet} />)}
+      />
+      <Action
+        title={t('importJsonAction')}
+        icon={Icon.Upload}
+        shortcut={{ modifiers: ['ctrl', 'shift'], key: 'i' }}
+        onAction={handleOpenImport}
+      />
+      <Action
+        title={t('exportJsonAction')}
+        icon={Icon.Download}
+        shortcut={{ modifiers: ['ctrl', 'shift'], key: 'e' }}
+        onAction={handleExportJson}
+      />
+      <Action
+        title={sortMode === 'frequent' ? t('sortFrequentAction') : t('sortRecentAction')}
+        icon={Icon.ArrowUp}
+        onAction={handleToggleSortMode}
+      />
+    </>
+  )
 
   return (
     <List
@@ -290,16 +436,7 @@ export function Snippets({ featureCode = 'snippets-all', initialSnippets }: Snip
       searchText={searchText}
       onSearchTextChange={setSearchText}
       searchBarPlaceholder={t('searchPlaceholder')}
-      actions={
-        <ActionPanel>
-          <Action
-            title={t('newSnippetAction')}
-            icon={Icon.Plus}
-            shortcut={{ modifiers: ['ctrl'], key: 'n' }}
-            onAction={() => push(<SnippetEditForm onSave={handleSaveSnippet} />)}
-          />
-        </ActionPanel>
-      }
+      actions={<ActionPanel>{globalActions}</ActionPanel>}
       searchBarAccessory={
         <List.Dropdown
           value={categoryFilter}
@@ -343,6 +480,12 @@ export function Snippets({ featureCode = 'snippets-all', initialSnippets }: Snip
                 shortcut={{ modifiers: ['ctrl'], key: 'n' }}
                 onAction={() => push(<SnippetEditForm onSave={handleSaveSnippet} />)}
               />
+              <Action
+                title={t('importJsonAction')}
+                icon={Icon.Upload}
+                shortcut={{ modifiers: ['ctrl', 'shift'], key: 'i' }}
+                onAction={handleOpenImport}
+              />
             </ActionPanel>
           }
         />
@@ -360,7 +503,7 @@ export function Snippets({ featureCode = 'snippets-all', initialSnippets }: Snip
           ]}
           detail={
             <List.Item.Detail
-              markdown={fencedBlock(item.content)}
+              markdown={buildSnippetDetailMarkdown(item.content, clipboardPreview)}
               metadata={
                 <List.Item.Detail.Metadata>
                   <List.Item.Detail.Metadata.Label
@@ -398,12 +541,7 @@ export function Snippets({ featureCode = 'snippets-all', initialSnippets }: Snip
                   push(<SnippetEditForm initialData={item} onSave={handleSaveSnippet} />)
                 }
               />
-              <Action
-                title={t('newSnippetAction')}
-                icon={Icon.Plus}
-                shortcut={{ modifiers: ['ctrl'], key: 'n' }}
-                onAction={() => push(<SnippetEditForm onSave={handleSaveSnippet} />)}
-              />
+              {globalActions}
               <Action
                 title={t('deleteAction')}
                 icon={Icon.Trash}

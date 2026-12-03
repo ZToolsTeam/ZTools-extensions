@@ -2,7 +2,7 @@ import { t } from './i18n.js'
 
 export function parseDelimitedRows(text: string, delimiter: string): string[][] {
   if (!text.length) return []
-  if (delimiter !== ',' && delimiter !== '\t') throw new Error(t('errDelimiterOnly'))
+  if (delimiter !== ',' && delimiter !== '\t' && delimiter !== ';' && delimiter !== '|') throw new Error(t('errDelimiterOnly'))
   const rows: string[][] = []
   let row: string[] = [], cell = '', state: 'start' | 'plain' | 'quoted' | 'closed' = 'start'
   let recordStarted = false

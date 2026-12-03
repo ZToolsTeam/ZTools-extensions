@@ -21,11 +21,13 @@ import {
   getDefaultQuicklinks,
   filterQuicklinks,
   getQuicklinks,
+  hasClipboardPlaceholder,
   hasQueryPlaceholder,
   importQuicklinksJson,
   inferQuicklinkCategory,
   launchQuicklink,
   parseGroupUrls,
+  recordQuicklinkOpen,
   saveQuicklinks,
   validateQuicklinkAlias,
   validateQuicklinkUrlPattern
@@ -281,9 +283,81 @@ export function ImportQuicklinksForm({
   )
 }
 
+export function QueryArgumentForm({
+  item,
+  onLaunch
+}: {
+  item: Quicklink
+  onLaunch: (queryArg: string) => Promise<void>
+}) {
+  useLocale()
+  const { pop } = useNavigation()
+  const [queryArg, setQueryArg] = useState('')
+
+  const handleSubmit = async () => {
+    await onLaunch(queryArg)
+    pop()
+  }
+
+  const handleFillClipboard = async () => {
+    try {
+      const clip = (await Clipboard.readText()).trim()
+      if (!clip) {
+        await showToast({ style: Toast.Style.Failure, title: t('queryClipboardEmptyToast') })
+        return
+      }
+      setQueryArg(clip)
+      await showToast({ style: Toast.Style.Success, title: t('queryClipboardFilledToast') })
+    } catch (error) {
+      await showToast({
+        style: Toast.Style.Failure,
+        title: t('openFailedToast'),
+        message: error instanceof Error ? error.message : String(error)
+      })
+    }
+  }
+
+  const handleOpenHomepage = async () => {
+    await onLaunch('')
+    pop()
+  }
+
+  return (
+    <Form
+      navigationTitle={`${t('queryFormTitle')} · ${item.title}`}
+      actions={
+        <ActionPanel>
+          <Action.SubmitForm title={t('querySubmitBtn')} icon={Icon.Globe} onSubmit={handleSubmit} />
+          <Action
+            title={t('queryFillClipboardBtn')}
+            icon={Icon.Clipboard}
+            shortcut={{ modifiers: ['ctrl', 'shift'], key: 'v' }}
+            onAction={handleFillClipboard}
+          />
+          <Action
+            title={t('queryOpenHomeBtn')}
+            icon={Icon.ArrowRight}
+            onAction={handleOpenHomepage}
+          />
+        </ActionPanel>
+      }
+    >
+      <Form.TextField
+        id="query"
+        title={t('queryFieldLabel')}
+        placeholder={t('queryFieldPlaceholder')}
+        value={queryArg}
+        onChange={setQueryArg}
+        autoFocus={true}
+      />
+      <Form.Description title={t('targetUrlLabel')} text={item.urlPattern || item.link} />
+    </Form>
+  )
+}
+
 function getHostnameLabel(rawUrl: string): string {
   try {
-    return new URL(rawUrl.replace(/\{(query|argument|arg)(?:\s+[^}]*)?\}/gi, 'q')).hostname
+    return new URL(rawUrl.replace(/\{(?:query|argument|arg|clipboard)(?:\s+[^}]*)?\}/gi, 'q')).hostname
   } catch {
     return rawUrl.slice(0, 28)
   }
@@ -329,10 +403,18 @@ export function QuicklinksCommand(props: QuicklinksCommandProps = {}) {
     [links, searchText, selectedCategory]
   )
 
-  const handleOpenLink = async (item: Quicklink) => {
-    const queryArg = filtered.directMatch?.quicklink.id === item.id ? filtered.directMatch.queryArg : ''
+  const executeOpenLink = async (item: Quicklink, queryArg: string) => {
     try {
-      const urls = await launchQuicklink(item, queryArg)
+      const targetUrls = item.isGroup && Array.isArray(item.urls) ? item.urls : [item.urlPattern || item.link]
+      const needsClipboard = targetUrls.some((url) => hasClipboardPlaceholder(url))
+      const clipboardText = needsClipboard ? await Clipboard.readText() : undefined
+      const urls = await launchQuicklink(item, queryArg, undefined, clipboardText)
+      try {
+        const nextLinks = await recordQuicklinkOpen(item.id)
+        setLinks(nextLinks)
+      } catch (countError) {
+        console.warn('[quicklinks] recordQuicklinkOpen failed:', countError instanceof Error ? countError.message : String(countError))
+      }
       await showToast({
         style: Toast.Style.Success,
         title: item.isGroup ? t('openedGroupToast', { count: urls.length }) : t('openedUrlToast', { url: urls[0] })
@@ -340,6 +422,16 @@ export function QuicklinksCommand(props: QuicklinksCommandProps = {}) {
     } catch (error) {
       await showToast({ style: Toast.Style.Failure, title: t('openFailedToast'), message: error instanceof Error ? error.message : String(error) })
     }
+  }
+
+  const handleOpenLink = async (item: Quicklink) => {
+    const queryArg = filtered.directMatch?.quicklink.id === item.id ? filtered.directMatch.queryArg : ''
+    const pattern = item.urlPattern || item.link
+    if (!item.isGroup && hasQueryPlaceholder(pattern) && !queryArg) {
+      push(<QueryArgumentForm item={item} onLaunch={(arg) => executeOpenLink(item, arg)} />)
+      return
+    }
+    await executeOpenLink(item, queryArg)
   }
 
   // 顶部状态条的动作抛错时客户端不会提示，这里自己如实提示失败
@@ -505,7 +597,9 @@ export function QuicklinksCommand(props: QuicklinksCommandProps = {}) {
         const alias = item.alias || item.keyword
         const pattern = item.urlPattern || item.link
         const hasQuery = !item.isGroup && hasQueryPlaceholder(pattern)
+        const hasClipboard = !item.isGroup && hasClipboardPlaceholder(pattern)
         const groupUrls = item.isGroup ? item.urls || [] : []
+        const openCount = item.openCount || 0
         return (
           <List.Item
             key={item.id}
@@ -515,6 +609,8 @@ export function QuicklinksCommand(props: QuicklinksCommandProps = {}) {
             icon={item.isGroup ? Icon.Desktop : Icon.Globe}
             accessories={[
               ...(alias ? [{ tag: t('aliasTag', { alias }) }] : []),
+              ...(hasClipboard ? [{ tag: t('clipboardTag') }] : []),
+              ...(openCount > 0 ? [{ text: t('openCountText', { count: openCount }) }] : []),
               {
                 text: item.isGroup
                   ? t('groupCountText', { count: groupUrls.length })
@@ -528,6 +624,13 @@ export function QuicklinksCommand(props: QuicklinksCommandProps = {}) {
                   icon={Icon.Globe}
                   onAction={() => handleOpenLink(item)}
                 />
+                {hasQuery ? (
+                  <Action
+                    title={t('actionOpenHome')}
+                    icon={Icon.ArrowRight}
+                    onAction={() => executeOpenLink(item, '')}
+                  />
+                ) : null}
                 <Action
                   title={t('actionEdit')}
                   icon={Icon.Pencil}

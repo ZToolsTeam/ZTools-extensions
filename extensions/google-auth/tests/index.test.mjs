@@ -1,9 +1,10 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { Color } from '@ztools/declarative-ui'
 import { createHost, mount, mountPushed, tick } from '../../shared/test-harness.mjs'
 import { installSecureStorage } from './secure-storage-double.mjs'
 import GoogleAuthCommand from '../dist/index.js'
-import { generateTOTP, parseOTPAuthURL, sanitizeStoredAccounts, createAccount, ACCOUNTS_STORAGE_KEY } from '../dist/logic.js'
+import { generateTOTP, generateNextTOTP, maskToken, isExpiringSoon, parseOTPAuthURL, sanitizeStoredAccounts, createAccount, ACCOUNTS_STORAGE_KEY } from '../dist/logic.js'
 
 const host = createHost()
 let ss
@@ -192,4 +193,64 @@ test('[敏感剪贴板降级与异常] 旧宿主优雅降级 Clipboard.copy，�
     assert.equal(host.lastToast().title, '复制失败')
     assert.match(host.lastToast().message, /剪贴板写入被拒绝/)
   } finally { view.unmount() }
+})
+
+test('<=5s 红标警示、脱敏切换、下一周期口令预告与显式添加/导入入口', async () => {
+  assert.equal(isExpiringSoon(5), true)
+  assert.equal(isExpiringSoon(1), true)
+  assert.equal(isExpiringSoon(6), false)
+  assert.equal(maskToken(6), '••• •••')
+  assert.equal(maskToken(8), '•••• ••••')
+
+  const acc = createAccount({ name: 'CorpVPN', issuer: 'Corp', secret: 'JBSWY3DPEHPK3PXP', period: 30, digits: 6 })
+  ss.put(ACCOUNTS_STORAGE_KEY, [acc])
+
+  const realNow = Date.now
+  // 设定时间为周期第 27 秒（剩余 3 秒 <= 5 秒，触发红标警示）
+  Date.now = () => 1700000007000 // 1700000007 % 30 = 27 => remaining = 3
+  try {
+    const view = await mount(GoogleAuthCommand)
+    try {
+      await tick()
+      // 显式添加/导入入口
+      const fbIds = view.tree().props.filterBar.actions.map(a => a.id)
+      assert.deepEqual(fbIds, ['add-account', 'import-clipboard'])
+
+      const item = view.items().find(i => i.props.id === acc.id)
+      const expectedCur = generateTOTP(acc.secret, { nowMs: 1700000007000, period: 30, digits: 6, algorithm: 'SHA1' })
+      const expectedNext = generateNextTOTP(acc.secret, { nowMs: 1700000007000, period: 30, digits: 6, algorithm: 'SHA1' })
+      assert.notEqual(expectedCur, expectedNext)
+
+      // 临期 <=5s 红标警示
+      const countdownAcc = item.props.accessories[0]
+      assert.ok(countdownAcc.tag, '剩余 <=5s 时应展示红标 tag')
+      assert.equal(countdownAcc.tag.color, Color.Red)
+      assert.match(countdownAcc.tag.value, /3 秒后刷新（即将过期）/)
+
+      // 下一周期口令预告在副标题中
+      assert.match(item.props.subtitle, new RegExp(`下周期 ${expectedNext.slice(0, 3)} ${expectedNext.slice(3)}`))
+
+      // 开启脱敏显示：标题与下周期预告均隐藏明文，但复制仍写入真实口令
+      await view.run(item, '开启脱敏显示')
+      await tick()
+      const maskedItem = view.items().find(i => i.props.id === acc.id)
+      assert.match(maskedItem.props.title, /••• •••/)
+      assert.match(maskedItem.props.subtitle, /下周期 ••• •••/)
+      assert.ok(!maskedItem.props.title.includes(expectedCur.slice(0, 3)))
+
+      // 脱敏状态下复制下周期验证码仍得到真实下一周期口令
+      await view.run(maskedItem, '复制下周期验证码')
+      assert.equal(host.clipboard.text, expectedNext)
+
+      // 关闭脱敏恢复明文
+      await view.run(maskedItem, '关闭脱敏显示')
+      await tick()
+      const unmaskedItem = view.items().find(i => i.props.id === acc.id)
+      assert.match(unmaskedItem.props.title, new RegExp(`${expectedCur.slice(0, 3)} ${expectedCur.slice(3)}`))
+    } finally {
+      view.unmount()
+    }
+  } finally {
+    Date.now = realNow
+  }
 })

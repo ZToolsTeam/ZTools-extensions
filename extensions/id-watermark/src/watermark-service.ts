@@ -136,7 +136,7 @@ export function computeAdaptiveWatermarkLayout(
   const effectiveFontSizePx = Math.max(8, Math.min(baseFontSize, Math.round(minDim * 0.09)))
   const effectiveGapPx = Math.max(
     effectiveFontSizePx * 3,
-    Math.min(options.gapPx || Math.round(minDim * 0.18), Math.round(minDim * 0.45))
+    Math.min(options.gapPx || Math.round(minDim * 0.18), Math.round(minDim * 0.65))
   )
 
   const wrappedLines = wrapWatermarkLines(options.text, 24)

@@ -255,6 +255,113 @@ export function generateValidMobilePhone(seed?: number): string {
   return `${prefix}${tail}`
 }
 
+const EMAIL_HANDLES = [
+  'alex.chen',
+  'lin.dev',
+  'qa.shen',
+  'zhou.ops',
+  'lu.test',
+  'gu.api',
+  'su.mock',
+  'xu.data',
+  'tang.ui',
+  'song.lab'
+]
+const RFC2606_DOMAINS = ['example.com', 'example.org', 'example.net']
+const RFC5737_BLOCKS = [
+  { prefix: '192.0.2', cidr: '192.0.2.0/24' },
+  { prefix: '198.51.100', cidr: '198.51.100.0/24' },
+  { prefix: '203.0.113', cidr: '203.0.113.0/24' }
+]
+
+export function generateValidEmail(seed?: number): { email: string; domain: string } {
+  const rand = createPrng(seed)
+  const handle = EMAIL_HANDLES[Math.floor(rand() * EMAIL_HANDLES.length)]!
+  const num = 100 + Math.floor(rand() * 900)
+  const domain = RFC2606_DOMAINS[Math.floor(rand() * RFC2606_DOMAINS.length)]!
+  return { email: `${handle}.${num}@${domain}`, domain }
+}
+
+export function generateValidUuidV4(seed?: number): string {
+  const rand = createPrng(seed)
+  const bytes: number[] = []
+  for (let i = 0; i < 16; i++) {
+    bytes.push(Math.floor(rand() * 256))
+  }
+  bytes[6] = (bytes[6]! & 0x0f) | 0x40
+  bytes[8] = (bytes[8]! & 0x3f) | 0x80
+  const hex = bytes.map((b) => b.toString(16).padStart(2, '0')).join('')
+  return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20, 32)}`
+}
+
+export function generateValidIpv4(seed?: number): { ip: string; cidr: string } {
+  const rand = createPrng(seed)
+  const block = RFC5737_BLOCKS[Math.floor(rand() * RFC5737_BLOCKS.length)]!
+  const host = 1 + Math.floor(rand() * 254)
+  return { ip: `${block.prefix}.${host}`, cidr: block.cidr }
+}
+
+function escapeCsvCell(value: string | number): string {
+  const text = String(value)
+  if (/[",\r\n]/.test(text)) {
+    return `"${text.replace(/"/g, '""')}"`
+  }
+  return text
+}
+
+export function formatBatchUsersCsv(records: MockUserRecord[]): string {
+  const headers: (keyof MockUserRecord)[] = [
+    'id',
+    'name',
+    'gender',
+    'age',
+    'idCard',
+    'phone',
+    'email',
+    'companyName',
+    'creditCode',
+    'bankCard',
+    'address',
+    'createdAt'
+  ]
+  const lines = [headers.join(',')]
+  for (const row of records) {
+    lines.push(headers.map((key) => escapeCsvCell(row[key])).join(','))
+  }
+  return lines.join('\n')
+}
+
+function escapeSqlValue(value: string | number): string {
+  if (typeof value === 'number') return String(value)
+  return `'${value.replace(/'/g, "''")}'`
+}
+
+export function formatBatchUsersSql(records: MockUserRecord[]): string {
+  const columns =
+    'id, name, gender, age, id_card, phone, email, company_name, credit_code, bank_card, address, created_at'
+  return records
+    .map(
+      (r) =>
+        `INSERT INTO mock_users (${columns}) VALUES (${[
+          r.id,
+          r.name,
+          r.gender,
+          r.age,
+          r.idCard,
+          r.phone,
+          r.email,
+          r.companyName,
+          r.creditCode,
+          r.bankCard,
+          r.address,
+          r.createdAt
+        ]
+          .map(escapeSqlValue)
+          .join(', ')});`
+    )
+    .join('\n')
+}
+
 export function generateMockSingleItems(seed?: number): MockSingleItem[] {
   const rand = createPrng(seed)
   const s1 = Math.floor(rand() * 1_000_000)
@@ -262,6 +369,9 @@ export function generateMockSingleItems(seed?: number): MockSingleItem[] {
   const creditCode = generateValidCreditCode(s1 + 17)
   const bankInfo = generateValidBankCard(s1 + 31)
   const phone = generateValidMobilePhone(s1 + 53)
+  const emailInfo = generateValidEmail(s1 + 71)
+  const uuid = generateValidUuidV4(s1 + 89)
+  const ipv4Info = generateValidIpv4(s1 + 113)
   const surnames = t('surnames').split(',')
   const givenNamesM = t('givenNamesM').split(',')
   const givenNamesF = t('givenNamesF').split(',')
@@ -296,6 +406,65 @@ export function generateMockSingleItems(seed?: number): MockSingleItem[] {
       hasCheckDigit: true
     },
     {
+      id: 'mock-mobile-phone',
+      fieldKey: 'phone',
+      label: t('mobileLabel'),
+      value: phone,
+      category: t('mobileCategory'),
+      standard: t('mobileStandard'),
+      formatType: t('mobileFormat'),
+      breakdownMarkdown: t('mobileBreakdown', {
+        prefix: phone.slice(0, 3),
+        phone
+      }),
+      algorithmNote: t('mobileNote'),
+      hasCheckDigit: false
+    },
+    {
+      id: 'mock-email',
+      fieldKey: 'email',
+      label: t('emailLabel'),
+      value: emailInfo.email,
+      category: t('emailCategory'),
+      standard: t('emailStandard'),
+      formatType: t('emailFormat'),
+      breakdownMarkdown: t('emailBreakdown', {
+        email: emailInfo.email,
+        domain: emailInfo.domain
+      }),
+      algorithmNote: t('emailNote'),
+      hasCheckDigit: false
+    },
+    {
+      id: 'mock-name',
+      fieldKey: 'name',
+      label: t('nameLabel'),
+      value: fullName,
+      category: t('nameCategory'),
+      standard: t('nameStandard'),
+      formatType: t('nameFormat'),
+      breakdownMarkdown: t('nameBreakdown', {
+        fullName,
+        gender: genderLabel
+      }),
+      algorithmNote: t('nameNote'),
+      hasCheckDigit: false
+    },
+    {
+      id: 'mock-company',
+      fieldKey: 'companyName',
+      label: t('companyLabel'),
+      value: company,
+      category: t('companyCategory'),
+      standard: t('companyStandard'),
+      formatType: t('companyFormat'),
+      breakdownMarkdown: t('companyBreakdown', {
+        company
+      }),
+      algorithmNote: t('companyNote'),
+      hasCheckDigit: false
+    },
+    {
       id: 'mock-credit-code',
       fieldKey: 'creditCode',
       label: t('creditCodeLabel'),
@@ -328,36 +497,33 @@ export function generateMockSingleItems(seed?: number): MockSingleItem[] {
       hasCheckDigit: true
     },
     {
-      id: 'mock-mobile-phone',
-      fieldKey: 'phone',
-      label: t('mobileLabel'),
-      value: phone,
-      category: t('mobileCategory'),
-      standard: t('mobileStandard'),
-      formatType: t('mobileFormat'),
-      breakdownMarkdown: t('mobileBreakdown', {
-        prefix: phone.slice(0, 3),
-        phone
+      id: 'mock-uuid',
+      fieldKey: 'uuid',
+      label: t('uuidLabel'),
+      value: uuid,
+      category: t('uuidCategory'),
+      standard: t('uuidStandard'),
+      formatType: t('uuidFormat'),
+      breakdownMarkdown: t('uuidBreakdown', {
+        uuid
       }),
-      algorithmNote: t('mobileNote'),
+      algorithmNote: t('uuidNote'),
       hasCheckDigit: false
     },
     {
-      id: 'mock-person-company',
-      fieldKey: 'nameAndCompany',
-      label: t('personCompanyLabel'),
-      value: `${fullName} · ${company}`,
-      category: t('personCompanyCategory'),
-      standard: t('personCompanyStandard'),
-      formatType: t('personCompanyFormat'),
-      breakdownMarkdown: t('personCompanyBreakdown', {
-        fullName,
-        gender: genderLabel,
-        company
+      id: 'mock-ipv4',
+      fieldKey: 'ipv4',
+      label: t('ipv4Label'),
+      value: ipv4Info.ip,
+      category: t('ipv4Category'),
+      standard: t('ipv4Standard'),
+      formatType: t('ipv4Format'),
+      breakdownMarkdown: t('ipv4Breakdown', {
+        ip: ipv4Info.ip,
+        cidr: ipv4Info.cidr
       }),
-      algorithmNote: t('personCompanyNote'),
-      hasCheckDigit: false,
-      jsonValue: { name: fullName, companyName: company }
+      algorithmNote: t('ipv4Note'),
+      hasCheckDigit: false
     }
   ]
 }

@@ -108,3 +108,52 @@ test('常用网段与常用权限不重复第一行的当前结果', async () =>
   assert.equal(presetChmodsExcluding('').length, 5)
   assert.equal(presetCidrsExcluding(undefined, undefined).length, 6)
 })
+
+test('CIDR 子网拆分预览、IP 归属判断、umask 换算与模式记忆闭环', async () => {
+  const { setRuntimeLocale } = await import('@ztools/declarative-ui')
+  const { tick } = await import('../../shared/test-harness.mjs')
+  setRuntimeLocale('zh-CN')
+  const host = createHost(), view = await mount(ChmodCidrCalcCommand, host)
+  try {
+    // 1. 子网拆分预览与复制
+    await view.search('10.244.0.0/16')
+    const splitItem = view.item('cidr-subnet-split')
+    assert.match(splitItem.props.title, /4 × \/18/)
+    assert.match(splitItem.props.detail.props.markdown, /10\.244\.192\.0\/18/)
+    await view.run(splitItem, '复制全部 4 个子网')
+    assert.equal(
+      host.clipboard.text,
+      '10.244.0.0/18\n10.244.64.0/18\n10.244.128.0/18\n10.244.192.0/18'
+    )
+
+    // 2. IP 归属判断
+    await view.search('192.168.1.50 in 192.168.1.0/26')
+    const memHit = view.item('ip-membership-main')
+    assert.equal(memHit.props.accessories[0].tag, '属于该网段')
+    await view.search('192.168.1.100 in 192.168.1.0/26')
+    assert.equal(view.item('ip-membership-main').props.accessories[0].tag.value, '不在网段内')
+
+    // 3. umask 换算与直观 r/w/x 权限矩阵右栏 Detail
+    await view.search('umask 022')
+    const umaskItem = view.item('umask-main')
+    assert.match(umaskItem.props.title, /755.*644/)
+    assert.match(umaskItem.props.detail.props.markdown, /Owner \(u\).*rwx/)
+    assert.match(umaskItem.props.detail.props.markdown, /rw-/)
+    await view.run(umaskItem, '复制 umask 命令')
+    assert.equal(host.clipboard.text, 'umask 0022')
+
+    // 4. 切换下拉框记忆上次输入
+    await view.dropdown('cidr')
+    assert.equal(view.tree().props.searchText, '192.168.1.100 in 192.168.1.0/26')
+    await view.dropdown('chmod')
+    assert.equal(view.tree().props.searchText, 'umask 022')
+
+    // 5. en-US 无中文残留
+    setRuntimeLocale('en-US')
+    await tick()
+    assert.ok(!/[\u4e00-\u9fa5]/.test(view.text()), `en-US 不应含中文: ${view.text()}`)
+    setRuntimeLocale('zh-CN')
+  } finally {
+    view.unmount()
+  }
+})

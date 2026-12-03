@@ -3,7 +3,6 @@ import {
   ActionPanel,
   Action,
   Icon,
-  Color,
   showToast,
   Toast,
   Clipboard,
@@ -14,19 +13,137 @@ import {
 } from "@ztools/declarative-ui";
 import { parseTimeInput, type ParsedTimeResult } from "./logic.js";
 import { t } from "./i18n.js";
-import WorldClockCommand from "./world-clock.js";
-import { resolveErrorMessage } from './error-i18n.js'
+import WorldClockCommand, { detectLocalTimeZone, worldTime, zoneLabel } from "./world-clock.js";
+import { resolveErrorMessage } from "./error-i18n.js";
+
 export {
-  default as tzWorld,
   detectLocalTimeZone,
   getDayDiff,
   formatDayDiffLabel,
-  searchWorldZones
+  searchWorldZones,
+  getTimePeriod,
+  isDaylightSavingTime,
+  parseZonedDateTime,
+  parseWorldReferenceInput,
+  formatMeetingSummary,
+  FAVORITES_STORAGE_KEY
 } from "./world-clock.js";
+
+export function tzWorld() {
+  const { push } = useNavigation();
+  return WorldClockCommand({
+    onSwitchToTimestamp: () => push(TimestampCommand)
+  });
+}
+
+function buildFilterSummary(parsed: ParsedTimeResult, isLive: boolean, now: number): string {
+  if (isLive) {
+    const localZone = detectLocalTimeZone();
+    const offset = zoneLabel(worldTime(new Date(now), localZone).offsetMinutes, true);
+    return t("summaryLive", { offset });
+  }
+  if (!parsed.valid) {
+    return t("formatErrorAcc");
+  }
+  switch (parsed.detectedPrecision) {
+    case "seconds":
+      return t("summaryPrecisionSeconds");
+    case "milliseconds":
+      return t("summaryPrecisionMs");
+    case "microseconds":
+      return t("summaryPrecisionUs");
+    case "nanoseconds":
+      return t("summaryPrecisionNs");
+    case "expression":
+      return t("summaryPrecisionExpr", { expr: parsed.expressionLabel || "" });
+    default:
+      return t("summaryPrecisionDate");
+  }
+}
+
+function renderParsedResultItems(
+  parsed: ParsedTimeResult,
+  renderTimeActions: (key: keyof ParsedTimeResult, copyTitle: string, label: string) => ReturnType<typeof ActionPanel>
+) {
+  return [
+    List.Item({
+      id: "item-seconds",
+      title: String(parsed.unixSeconds),
+      subtitle: t("secondsSubtitle"),
+      icon: Icon.Key,
+      accessories: [{ text: t("secondsAcc") }],
+      actions: renderTimeActions("unixSeconds", t("copySeconds"), t("labelSeconds"))
+    }),
+    List.Item({
+      id: "item-ms",
+      title: String(parsed.unixMilliseconds),
+      subtitle: t("msSubtitle"),
+      icon: Icon.Key,
+      accessories: [{ text: t("msAcc") }],
+      actions: renderTimeActions("unixMilliseconds", t("copyMs"), t("labelMs"))
+    }),
+    List.Item({
+      id: "item-us",
+      title: String(parsed.unixMicroseconds || ""),
+      subtitle: t("usSubtitle"),
+      icon: Icon.Key,
+      accessories: [{ text: t("usAcc") }],
+      actions: renderTimeActions("unixMicroseconds", t("copyUs"), t("labelUs"))
+    }),
+    List.Item({
+      id: "item-ns",
+      title: String(parsed.unixNanoseconds || ""),
+      subtitle: t("nsSubtitle"),
+      icon: Icon.Key,
+      accessories: [{ text: t("nsAcc") }],
+      actions: renderTimeActions("unixNanoseconds", t("copyNs"), t("labelNs"))
+    }),
+    List.Item({
+      id: "item-local",
+      title: parsed.localDateTime || "",
+      subtitle: t("localSubtitle", { dayOfWeek: parsed.dayOfWeek || "" }),
+      icon: Icon.Calendar,
+      accessories: [{ text: parsed.dayOfWeek || t("localAccFallback") }],
+      actions: renderTimeActions("localDateTime", t("copyLocal"), t("labelLocal"))
+    }),
+    List.Item({
+      id: "item-beijing",
+      title: parsed.beijingDateTime || "",
+      subtitle: t("beijingSubtitle"),
+      icon: Icon.Globe,
+      accessories: [{ text: "UTC+8" }],
+      actions: renderTimeActions("beijingDateTime", t("copyBeijing"), t("labelBeijing"))
+    }),
+    List.Item({
+      id: "item-utc",
+      title: parsed.utcIso || "",
+      subtitle: t("utcSubtitle"),
+      icon: Icon.Document,
+      accessories: [{ text: "ISO 8601" }],
+      actions: renderTimeActions("utcIso", t("copyUtc"), t("labelUtc"))
+    }),
+    List.Item({
+      id: "item-compact",
+      title: parsed.compactDateTime || "",
+      subtitle: t("compactSubtitle"),
+      icon: Icon.Tag,
+      accessories: [{ text: t("compactAcc") }],
+      actions: renderTimeActions("compactDateTime", t("copyCompact"), t("labelCompact"))
+    }),
+    List.Item({
+      id: "item-relative",
+      title: parsed.relativeTime || "",
+      subtitle: t("relativeSubtitle"),
+      icon: Icon.Clock,
+      accessories: [{ text: t("relativeAcc") }],
+      actions: renderTimeActions("relativeTime", t("copyRelative"), t("labelRelative"))
+    })
+  ];
+}
 
 export default function TimestampCommand() {
   useLocale();
-  const { push } = useNavigation();
+  const { push, pop } = useNavigation();
   const [searchText, setSearchText] = useState<string>("");
   // 留空时展示的“当前时间”与输入内容的相对时间都依赖 now：每秒推进一次，卸载时清理
   const [now, setNow] = useState<number>(() => Date.now());
@@ -43,6 +160,14 @@ export default function TimestampCommand() {
   const pick = <K extends keyof ParsedTimeResult>(key: K): ParsedTimeResult[K] =>
     (isLive ? parseTimeInput("", new Date()) : parsed)[key];
 
+  const openWorldClock = () => {
+    push(() =>
+      WorldClockCommand({
+        onSwitchToTimestamp: () => pop()
+      })
+    );
+  };
+
   const handleCopy = async (key: keyof ParsedTimeResult, label: string) => {
     const val = String(pick(key) ?? "");
     await Clipboard.copy(val);
@@ -55,7 +180,7 @@ export default function TimestampCommand() {
       await Clipboard.paste(val);
       await showToast(Toast.Style.Success, t("pastedToast", { label, val }));
     } catch (err: unknown) {
-      await showToast(Toast.Style.Failure, t("pasteFailedToast"), err instanceof Error ? err.message : String(err));
+      await showToast(Toast.Style.Failure, t("pasteFailedToast"), resolveErrorMessage(err, t("pasteFailedToast")));
     }
   };
 
@@ -64,7 +189,11 @@ export default function TimestampCommand() {
     try {
       text = String((await Clipboard.readText()) ?? "").trim();
     } catch (err: unknown) {
-      await showToast(Toast.Style.Failure, t("readClipboardFailedToast"), err instanceof Error ? err.message : String(err));
+      await showToast(
+        Toast.Style.Failure,
+        t("readClipboardFailedToast"),
+        resolveErrorMessage(err, t("readClipboardFailedToast"))
+      );
       return;
     }
     if (!text) {
@@ -105,6 +234,11 @@ export default function TimestampCommand() {
         icon: Icon.Repeat,
         shortcut: { modifiers: ["ctrl"], key: "r" },
         onAction: resetToNow
+      }),
+      Action({
+        title: t("worldClockAction"),
+        icon: Icon.Globe,
+        onAction: openWorldClock
       })
     ]);
 
@@ -112,6 +246,7 @@ export default function TimestampCommand() {
     {
       navigationTitle: t("navTitle"),
       filterBar: {
+        summaryText: buildFilterSummary(parsed, isLive, now),
         actions: [
           {
             id: "parse-clipboard",
@@ -124,14 +259,12 @@ export default function TimestampCommand() {
             }
           },
           {
-            id: "reset-now",
-            label: t("resetNowBtn"),
-            title: t("refreshNow"),
-            icon: Icon.Repeat,
+            id: "switch-world-clock",
+            label: t("worldClockBtn"),
+            title: t("worldClockAction"),
+            icon: Icon.Globe,
             style: "secondary",
-            onAction: () => {
-              void resetToNow();
-            }
+            onAction: openWorldClock
           }
         ]
       },
@@ -142,7 +275,17 @@ export default function TimestampCommand() {
           shortcut: { modifiers: ["ctrl", "shift"], key: "v" },
           onAction: handleParseClipboard
         }),
-        Action({ title: t("worldClockAction"), icon: Icon.Globe, onAction: () => push(WorldClockCommand) })
+        Action({
+          title: t("worldClockAction"),
+          icon: Icon.Globe,
+          onAction: openWorldClock
+        }),
+        Action({
+          title: t("refreshNow"),
+          icon: Icon.Repeat,
+          shortcut: { modifiers: ["ctrl"], key: "r" },
+          onAction: resetToNow
+        })
       ]),
       searchBarPlaceholder: t("searchPlaceholder"),
       searchText,
@@ -152,56 +295,7 @@ export default function TimestampCommand() {
       parsed.valid
         ? List.Section(
             { title: isLive ? t("sectionLive") : t("sectionParsed") },
-            [
-              List.Item({
-                id: "item-seconds",
-                title: String(parsed.unixSeconds),
-                subtitle: t("secondsSubtitle"),
-                icon: Icon.Key,
-                accessories: [{ text: t("secondsAcc") }],
-                actions: renderTimeActions("unixSeconds", t("copySeconds"), t("labelSeconds"))
-              }),
-              List.Item({
-                id: "item-ms",
-                title: String(parsed.unixMilliseconds),
-                subtitle: t("msSubtitle"),
-                icon: Icon.Key,
-                accessories: [{ text: t("msAcc") }],
-                actions: renderTimeActions("unixMilliseconds", t("copyMs"), t("labelMs"))
-              }),
-              List.Item({
-                id: "item-local",
-                title: parsed.localDateTime || "",
-                subtitle: t("localSubtitle", { dayOfWeek: parsed.dayOfWeek || "" }),
-                icon: Icon.Calendar,
-                accessories: [{ text: parsed.dayOfWeek || t("localAccFallback") }],
-                actions: renderTimeActions("localDateTime", t("copyLocal"), t("labelLocal"))
-              }),
-              List.Item({
-                id: "item-beijing",
-                title: parsed.beijingDateTime || "",
-                subtitle: t("beijingSubtitle"),
-                icon: Icon.Globe,
-                accessories: [{ text: "UTC+8" }],
-                actions: renderTimeActions("beijingDateTime", t("copyBeijing"), t("labelBeijing"))
-              }),
-              List.Item({
-                id: "item-utc",
-                title: parsed.utcIso || "",
-                subtitle: t("utcSubtitle"),
-                icon: Icon.Document,
-                accessories: [{ text: "ISO 8601" }],
-                actions: renderTimeActions("utcIso", t("copyUtc"), t("labelUtc"))
-              }),
-              List.Item({
-                id: "item-relative",
-                title: parsed.relativeTime || "",
-                subtitle: t("relativeSubtitle"),
-                icon: Icon.Clock,
-                accessories: [{ text: t("relativeAcc") }],
-                actions: renderTimeActions("relativeTime", t("copyRelative"), t("labelRelative"))
-              })
-            ]
+            renderParsedResultItems(parsed, renderTimeActions)
           )
         : List.Section(
             { title: t("sectionError") },

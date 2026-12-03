@@ -3,6 +3,7 @@ import {
   Form,
   ActionPanel,
   Action,
+  Color,
   Icon,
   showToast,
   Toast,
@@ -19,7 +20,10 @@ import {
 import {
   createAccount,
   generateTOTP,
+  generateNextTOTP,
   formatToken,
+  maskToken,
+  isExpiringSoon,
   getRemainingSeconds,
   filterAccounts,
   parseOTPAuthURL,
@@ -367,6 +371,7 @@ export default function GoogleAuthCommand() {
   const [load, setLoadState] = useState<LoadState>({ status: "loading" });
   const [reloadSeq, setReloadSeq] = useState(0);
   const [searchQuery, setSearchQuery] = useState("");
+  const [masked, setMasked] = useState(false);
   const [, setTick] = useState(0);
   const { push } = useNavigation();
   // 表单回调与异步流程读取最新值，不依赖打开表单那一刻捕获的旧闭包
@@ -622,6 +627,46 @@ export default function GoogleAuthCommand() {
     }
   };
 
+  const handleToggleMask = async () => {
+    const next = !masked;
+    setMasked(next);
+    await showToast(Toast.Style.Success, next ? t("toastMaskEnabled") : t("toastMaskDisabled"));
+  };
+
+  const toggleMaskAction = () =>
+    Action({
+      title: masked ? t("disableMaskAction") : t("enableMaskAction"),
+      icon: masked ? Icon.Eye : Icon.EyeDisabled,
+      shortcut: { modifiers: ["ctrl", "shift"], key: "m" },
+      onAction: handleToggleMask
+    });
+
+  // 复制下一周期口令，避免在倒计时即将归零时复制到即将过期的验证码
+  const handleCopyNextCode = async (account: AuthAccount) => {
+    let code: string;
+    try {
+      code = generateNextTOTP(account.secret, {
+        period: account.period,
+        digits: account.digits,
+        algorithm: account.algorithm
+      });
+    } catch (err) {
+      await showToast(Toast.Style.Failure, t("toastGenCodeFailed"), errorText(err));
+      return;
+    }
+    try {
+      await Clipboard.copy(code);
+    } catch (err) {
+      await showToast(Toast.Style.Failure, t("toastCopyFailed"), errorText(err));
+      return;
+    }
+    await showToast(
+      Toast.Style.Success,
+      t("toastCopiedNextCode", { name: account.name }),
+      t("toastNextCodeHint", { sec: getRemainingSeconds(account.period) })
+    );
+  };
+
   // 复制时按当下时间重新计算，避免在刷新边界复制到刚过期的口令
   const handleCopyCode = async (account: AuthAccount) => {
     let code: string;
@@ -759,6 +804,7 @@ export default function GoogleAuthCommand() {
       actions: ActionPanel({ title: t("globalActionsTitle") }, [
         addAction(),
         importAction(),
+        toggleMaskAction(),
         Action({
           title: t("refreshTokensAction"),
           icon: Icon.Repeat,
@@ -771,16 +817,30 @@ export default function GoogleAuthCommand() {
         {
           title:
             load.status === "readonly"
-              ? t("sectionTitleReadonly", { count: filtered.length, reason: load.reason })
-              : t("sectionTitleNormal", { count: filtered.length })
+              ? masked
+                ? t("sectionTitleReadonlyMasked", { count: filtered.length, reason: load.reason })
+                : t("sectionTitleReadonly", { count: filtered.length, reason: load.reason })
+              : masked
+                ? t("sectionTitleMasked", { count: filtered.length })
+                : t("sectionTitleNormal", { count: filtered.length })
         },
         filtered.length > 0
           ? filtered.map((account) => {
-              const remaining = getRemainingSeconds(account.period);
+              const nowMs = Date.now();
+              const remaining = getRemainingSeconds(account.period, nowMs);
+              const expiringSoon = isExpiringSoon(remaining);
               let token = "";
+              let nextToken = "";
               let tokenError = "";
               try {
                 token = generateTOTP(account.secret, {
+                  nowMs,
+                  period: account.period,
+                  digits: account.digits,
+                  algorithm: account.algorithm
+                });
+                nextToken = generateNextTOTP(account.secret, {
+                  nowMs,
                   period: account.period,
                   digits: account.digits,
                   algorithm: account.algorithm
@@ -788,17 +848,36 @@ export default function GoogleAuthCommand() {
               } catch (err) {
                 tokenError = errorText(err) || t("invalidSecretLabel");
               }
-              const displayToken = tokenError ? t("invalidSecretLabel") : formatToken(token);
+              const displayToken = tokenError
+                ? t("invalidSecretLabel")
+                : masked
+                  ? maskToken(account.digits)
+                  : formatToken(token);
+              const displayNextToken = tokenError
+                ? ""
+                : masked
+                  ? maskToken(account.digits)
+                  : formatToken(nextToken);
+              const subtitle = tokenError
+                ? tokenError
+                : [account.issuer, t("nextCodePreview", { code: displayNextToken })].filter(Boolean).join(" · ");
 
               return List.Item({
                 id: account.id,
                 title: `${account.name}  —  ${displayToken}`,
-                subtitle: tokenError || account.issuer || undefined,
+                subtitle: subtitle || undefined,
                 icon: Icon.Shield,
                 accessories: [
-                  {
-                    text: t("refreshInSecAccessory", { sec: remaining })
-                  },
+                  expiringSoon
+                    ? {
+                        tag: {
+                          value: t("expiringSoonAccessory", { sec: remaining }),
+                          color: Color.Red
+                        }
+                      }
+                    : {
+                        text: t("refreshInSecAccessory", { sec: remaining })
+                      },
                   {
                     text: t("algoDigitsAccessory", { algo: account.algorithm, digits: account.digits })
                   }
@@ -812,8 +891,15 @@ export default function GoogleAuthCommand() {
                           title: t("copyTokenAction"),
                           icon: Icon.CopyClipboard,
                           onAction: () => handleCopyCode(account)
+                        }),
+                        Action({
+                          title: t("copyNextTokenAction"),
+                          icon: Icon.ArrowRight,
+                          shortcut: { modifiers: ["ctrl", "shift"], key: "n" },
+                          onAction: () => handleCopyNextCode(account)
                         })
                       ]),
+                  toggleMaskAction(),
                   Action({
                     title: t("copySecretAction"),
                     icon: Icon.Key,

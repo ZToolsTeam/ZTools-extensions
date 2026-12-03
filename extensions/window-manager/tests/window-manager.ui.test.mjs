@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Toast } from '@ztools/declarative-ui'
-import { createHost, mount, tick } from '../../shared/test-harness.mjs'
+import { createHost, mount, mountPushed, tick } from '../../shared/test-harness.mjs'
 import WindowManagementCommand, { WINDOW_ACTIONS, commands } from '../dist/index.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
@@ -28,13 +28,42 @@ test('窗口列表：宿主拒绝执行时显示失败原因，绝不静默报�
   } finally { view.unmount() }
 })
 
-test('窗口列表只展示宿主支持动作，没有无法兑现的偏好与虚构快捷键', async () => {
+test('窗口列表只展示宿主支持动作，包含 ASCII 布局比例标识与直达命令提示，不虚构不支持动作', async () => {
   host.ipc.window_manage_list_actions = async () => [{ name: 'left-half' }, { name: 'top-left' }, { name: 'next-display' }, { name: 'center-half' }]
   const view = await mount(WindowManagementCommand)
   try {
     assert.deepEqual(view.items().map(item => item.props.id), ['left-half', 'top-left', 'next-display'])
-    for (const item of view.items()) assert.equal(view.actions(item).length, 1)
-    assert.doesNotMatch(JSON.stringify(view.tree()), /边距|快捷键|sixths|center-half/)
+    assert.match(view.item('left-half').props.title, /^\[====\s+\]/)
+    assert.match(view.item('next-display').props.title, /^\[-> SCR2 \]/)
+    assert.equal(view.item('left-half').props.accessories[0].tag.value, 'no-view · win left')
+    assert.equal(view.item('top-left').props.accessories[0].text, '未绑定全局热键')
+    assert.doesNotMatch(JSON.stringify(view.tree()), /sixths|center-half/)
+  } finally { view.unmount() }
+})
+
+test('间距与占比偏好持久化：通过 UI 表单修改并持久保存，重载后继续生效，声明 Win+macOS 双端', async () => {
+  assert.ok(manifest.targets.some(t => t.id === 'windows-electron-any'))
+  assert.ok(manifest.targets.some(t => t.id === 'macos-electron-any'))
+  const view = await mount(WindowManagementCommand)
+  try {
+    assert.match(view.tree().props.filterBar.summaryText, /外边距 0px · 内间距 0px · 占比 90%/)
+    const prefBtn = view.tree().props.filterBar.actions.find(a => a.id === 'preferences')
+    assert.ok(prefBtn)
+    prefBtn.onAction()
+    await tick()
+    const form = await mountPushed(host)
+    try {
+      await form.fill('outerGap', '12')
+      await form.fill('innerGap', '8')
+      await form.fill('percentage', '85')
+      await form.fill('cycleMode', 'disabled')
+      await form.run(null, '保存偏好')
+      await tick()
+    } finally { form.unmount() }
+    assert.match(view.tree().props.filterBar.summaryText, /外边距 12px · 内间距 8px · 占比 85%/)
+    const raw = host.storage.get('ztools-window-management-preferences-v1')
+    assert.ok(raw)
+    assert.deepEqual(JSON.parse(raw), { outerGap: 12, innerGap: 8, percentage: 0.85, cycleMode: 'disabled' })
   } finally { view.unmount() }
 })
 

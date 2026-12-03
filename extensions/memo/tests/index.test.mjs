@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { getDeclarativeBridge } from '@ztools/declarative-ui'
 import { createHost, mount, mountPushed, tick } from '../../shared/test-harness.mjs'
-import MemoCommand from '../dist/index.js'
+import MemoCommand, { exportMemoToMarkdown } from '../dist/index.js'
 import { readLegacyMemos, readLegacyNotes, sanitizeStoredMemos, MEMOS_STORAGE_KEY, LEGACY_LOCALSTORAGE_KEY, LEGACY_NOTES_LOCALSTORAGE_KEY, createMemo } from '../dist/logic.js'
 
 const host = createHost()
@@ -373,5 +373,116 @@ test('直接粘贴正文回前台：调用 Clipboard.paste，空正文或宿主�
   } finally {
     bridge.pasteToActive = origPaste
     view.unmount()
+  }
+})
+
+test('顶栏动态标签筛选与多标签解析：支持按聚合标签与置顶过滤，零假数据', async () => {
+  seed([
+    { id: 'm1', title: '评审纪要', content: '## 议题\n- 项1', tag: '会议, 项目A', pinned: true, createTime: 1000, updateTime: 2000 },
+    { id: 'm2', title: '排查命令', content: 'ss -tulpn', tag: '#运维 #MySQL', createTime: 1000, updateTime: 1500 }
+  ])
+  const view = await mount(MemoCommand)
+  await tick()
+  const dropdown = view.tree().props.searchBarAccessory
+  assert.ok(dropdown, '顶栏必须包含标签筛选下拉框')
+  const optionValues = dropdown.children.map((c) => c.props.value)
+  assert.ok(optionValues.includes('__all__'))
+  assert.ok(optionValues.includes('__pinned__'))
+  assert.ok(optionValues.includes('项目A'))
+  assert.ok(optionValues.includes('运维'))
+
+  await view.dropdown('项目A')
+  assert.deepEqual(view.items().map((i) => i.props.id), ['m1'])
+  const detailStr = JSON.stringify(view.item('m1').props.detail)
+  assert.match(detailStr, /## 议题/)
+  assert.match(detailStr, /#项目A/)
+
+  await view.dropdown('__pinned__')
+  assert.deepEqual(view.items().map((i) => i.props.id), ['m1'])
+
+  await view.dropdown('__all__')
+  assert.equal(view.items().length, 2)
+  view.unmount()
+})
+
+test('剪贴板一键新建：真实读取剪贴板保存便签；剪贴板为空或报错时如实提示', async () => {
+  const view = await mount(MemoCommand)
+  await tick()
+  const clipBtn = view.tree().props.filterBar.actions.find((a) => a.id === 'create-from-clipboard')
+  assert.ok(clipBtn, '顶栏必须提供「剪贴板一键新建」按钮')
+
+  // 空剪贴板如实报错且不写入
+  host.clipboard.text = '   '
+  await clipBtn.onAction()
+  await tick()
+  assert.equal(host.lastToast().title, '读取剪贴板失败')
+  assert.equal(host.storage.has(MEMOS_STORAGE_KEY), false)
+
+  // 有真实剪贴板内容时一键创建
+  host.clipboard.text = '# 周会要点\n- 完成标签筛选\n- 完成 Markdown 导出'
+  await clipBtn.onAction()
+  await tick()
+  assert.equal(host.lastToast().title, '已从剪贴板新建便签')
+  const saved = stored()
+  assert.equal(saved.length, 1)
+  assert.equal(saved[0].title, '周会要点')
+  assert.match(saved[0].content, /完成 Markdown 导出/)
+  view.unmount()
+})
+
+test('导出为 Markdown：真实落盘校验文件内容，取消不创建文件，写入失败与无宿主能力如实报错', async () => {
+  const fs = await import('node:fs')
+  const os = await import('node:os')
+  const path = await import('node:path')
+  const memo = { id: 'exp-1', title: '发布清单/v1', content: '- [x] 测试通过', tag: '发布 项目A', createTime: 1000, updateTime: 2000 }
+  seed([memo])
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'ztools-memo-export-'))
+  try {
+    const outPath = path.join(tmpDir, 'export.md')
+    let capturedDefaultName = ''
+    const res = await exportMemoToMarkdown(memo, {
+      showSaveDialog: async (params) => {
+        capturedDefaultName = params.defaultName
+        return { canceled: false, filePath: outPath }
+      },
+      writeFile: async (params) => {
+        fs.writeFileSync(params.path, params.content, 'utf8')
+      }
+    })
+    assert.equal(capturedDefaultName, '发布清单_v1.md')
+    assert.deepEqual(res, { status: 'saved', filePath: outPath })
+    const content = fs.readFileSync(outPath, 'utf8')
+    assert.match(content, /^# 发布清单\/v1/)
+    assert.match(content, /#发布 #项目A/)
+    assert.match(content, /- \[x\] 测试通过/)
+
+    // 用户取消保存对话框：不写入也不报错
+    const cancelPath = path.join(tmpDir, 'canceled.md')
+    const canceled = await exportMemoToMarkdown(memo, {
+      showSaveDialog: async () => ({ canceled: true }),
+      writeFile: async (params) => {
+        fs.writeFileSync(params.path, params.content, 'utf8')
+      }
+    })
+    assert.deepEqual(canceled, { status: 'canceled' })
+    assert.equal(fs.existsSync(cancelPath), false)
+
+    // 写入失败如实抛错
+    await assert.rejects(
+      exportMemoToMarkdown(memo, {
+        showSaveDialog: async () => ({ canceled: false, filePath: path.join(tmpDir, 'fail.md') }),
+        writeFile: async () => { throw new Error('权限不足') }
+      }),
+      /权限不足/
+    )
+
+    // UI 动作面板具备「导出为 Markdown」，无真实文件宿主时点击如实提示失败
+    const view = await mount(MemoCommand)
+    await tick()
+    await view.run(view.item('exp-1'), '导出为 Markdown')
+    assert.equal(host.lastToast().title, '导出失败')
+    view.unmount()
+  } finally {
+    fs.rmSync(tmpDir, { recursive: true, force: true })
   }
 })

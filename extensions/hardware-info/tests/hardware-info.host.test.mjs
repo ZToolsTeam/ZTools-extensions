@@ -258,3 +258,46 @@ test('hardware-info: 宿主缺少 / 返回异常的显示参数时显示「未�
     assert.match(row.detailMarkdown, /逻辑分辨率\*\*: `未知`/)
   }
 })
+
+test('hardware-info: 宿主未提供 GPU 时诚实标注「未提供」且不编造 3A 游戏 / 本地 LLM 档位', async () => {
+  const snap = await fetchHardwareTelemetrySnapshot(makeHardwareHost(async () => ({ percent: 80, isCharging: true })), { cpuSampleIntervalMs: 0 })
+  assert.equal(snap.gpuAvailable, false)
+  assert.deepEqual(snap.gpus, [])
+  const gpuRow = snap.entries.find((e) => e.id === 'hw-gpu-unavailable')
+  assert.ok(gpuRow, '宿主未提供 GPU 时应展示诚实的 GPU 未提供条目')
+  assert.equal(gpuRow.tag, '未提供')
+  assert.match(gpuRow.detailMarkdown, /宿主未提供显卡与显存信息/)
+  assert.equal(snap.scenarios.some((s) => s.id === 'sc-aaa-gaming' || s.id === 'sc-local-llm'), false, '无 GPU 时严禁编造 3A/LLM 档位')
+  const md = exportHardwareReport(snap, 'markdown')
+  assert.match(md, /宿主未提供/)
+  assert.doesNotMatch(md, /主流电竞与 3A|本地离线 AI 大模型/)
+  const json = JSON.parse(exportHardwareReport(snap, 'json'))
+  assert.equal(json.gpu.available, false)
+  assert.deepEqual(json.gpu.devices, [])
+})
+
+test('hardware-info: 宿主上报真实 GPU 与显存时如实展示并评估 3A / 本地 LLM 档位，一键复制报告包含 GPU', async () => {
+  const host = makeHardwareHost(async () => ({ percent: 80, isCharging: true }))
+  host.system_get_hardware_summary = async () => ({
+    cpuModel: 'AMD Ryzen 9 7950X',
+    logicalCpuCount: 32,
+    totalMemory: 64 * 1024 ** 3,
+    gpus: [{ name: 'NVIDIA GeForce RTX 4070', vramBytes: 12 * 1024 ** 3, driverVersion: '566.14' }]
+  })
+  const snap = await fetchHardwareTelemetrySnapshot(host, { cpuSampleIntervalMs: 0 })
+  assert.equal(snap.gpuAvailable, true)
+  assert.equal(snap.gpus.length, 1)
+  const gpuRow = snap.entries.find((e) => e.id === 'hw-gpu-0')
+  assert.ok(gpuRow)
+  assert.equal(gpuRow.title, 'NVIDIA GeForce RTX 4070')
+  assert.equal(gpuRow.tag, '12.0 GB')
+  assert.match(gpuRow.detailMarkdown, /566\.14/)
+  assert.ok(snap.scenarios.some((s) => s.id === 'sc-aaa-gaming'))
+  assert.ok(snap.scenarios.some((s) => s.id === 'sc-local-llm'))
+  const md = exportHardwareReport(snap, 'markdown')
+  assert.match(md, /NVIDIA GeForce RTX 4070/)
+  assert.match(exportHardwareReport(snap, 'txt'), /NVIDIA GeForce RTX 4070/)
+  const json = JSON.parse(exportHardwareReport(snap, 'json'))
+  assert.equal(json.gpu.available, true)
+  assert.equal(json.gpu.devices[0].name, 'NVIDIA GeForce RTX 4070')
+})

@@ -148,7 +148,18 @@ const rawT = createTranslator(
       copyTokenAction: '复制动态口令',
       addNewAccountAction: '添加新账号',
       copySecretAction: '复制 Base32 密钥',
-      deleteAccountAction: '删除该账号'
+      deleteAccountAction: '删除该账号',
+      nextCodePreview: '下周期 {code}',
+      expiringSoonAccessory: '{sec} 秒后刷新（即将过期）',
+      copyNextTokenAction: '复制下周期验证码',
+      toastCopiedNextCode: '已复制 {name} 的下一周期口令',
+      toastNextCodeHint: '将在 {sec} 秒后生效',
+      enableMaskAction: '开启脱敏显示',
+      disableMaskAction: '关闭脱敏显示',
+      toastMaskEnabled: '已开启脱敏显示',
+      toastMaskDisabled: '已关闭脱敏显示',
+      sectionTitleMasked: '已配置账号 ({count}) · 脱敏模式',
+      sectionTitleReadonlyMasked: '已配置账号 ({count}) · 脱敏模式 · 只读：{reason}'
     },
     'en-US': {
       hostUpgradeHint: 'Your ZTools version is too old. Please update to the latest version and try again.',
@@ -288,7 +299,18 @@ const rawT = createTranslator(
       copyTokenAction: 'Copy Code',
       addNewAccountAction: 'Add Account',
       copySecretAction: 'Copy Base32 Secret',
-      deleteAccountAction: 'Delete Account'
+      deleteAccountAction: 'Delete Account',
+      nextCodePreview: 'Next {code}',
+      expiringSoonAccessory: '{sec}s left (expiring)',
+      copyNextTokenAction: 'Copy Next Code',
+      toastCopiedNextCode: 'Copied next code for {name}',
+      toastNextCodeHint: 'Active in {sec}s',
+      enableMaskAction: 'Mask Codes',
+      disableMaskAction: 'Show Codes',
+      toastMaskEnabled: 'Code Masking Enabled',
+      toastMaskDisabled: 'Code Masking Disabled',
+      sectionTitleMasked: 'Configured Accounts ({count}) · Masked',
+      sectionTitleReadonlyMasked: 'Configured Accounts ({count}) · Masked · Read-only: {reason}'
     }
   },
   { defaultLocale: 'en-US' }

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { createHost, mount, tick } from '../../shared/test-harness.mjs'
-import { CaffeineCommand, CaffeineToggleCommand, commands, parseCustomCaffeineMinutes, startCaffeineSession } from '../dist/index.js'
+import { CaffeineCommand, CaffeineToggleCommand, CAFFEINE_MODE_STORAGE_KEY, commands, parseCaffeineInput, parseCustomCaffeineMinutes, startCaffeineSession } from '../dist/index.js'
 
 async function waitUntil(check) {
   for (let i = 0; i < 40 && !check(); i++) await tick()
@@ -246,4 +246,90 @@ test('搜索框输入 5~720 纯数字分钟数动态生成自定义常亮项并�
     await view.search('4')
     assert.equal(view.items().some(i => i.props.id === 'caffeine-custom-4'), false)
   } finally { view.unmount() }
+})
+
+test('自然时长与截止时刻解析（1.5h / 2h30m / 90m / 18:30 / 跨日顺延）与界面开启、清空搜索后保留生效会话', async () => {
+  const baseNow = new Date(2026, 9, 20, 17, 0, 0, 0).getTime()
+  assert.deepEqual(parseCaffeineInput('45', baseNow), { minutes: 45, kind: 'minutes' })
+  assert.deepEqual(parseCaffeineInput('1.5h', baseNow), { minutes: 90, kind: 'duration' })
+  assert.deepEqual(parseCaffeineInput('2h30m', baseNow), { minutes: 150, kind: 'duration' })
+  assert.deepEqual(parseCaffeineInput('1小时20分', baseNow), { minutes: 80, kind: 'duration' })
+  assert.deepEqual(parseCaffeineInput('90m', baseNow), { minutes: 90, kind: 'duration' })
+  assert.deepEqual(parseCaffeineInput('18:30', baseNow), { minutes: 90, kind: 'until', targetTimeText: '18:30', isNextDay: false })
+  assert.deepEqual(parseCaffeineInput('至 18:30', baseNow), { minutes: 90, kind: 'until', targetTimeText: '18:30', isNextDay: false })
+  // 16:00 已过 17:00，自动顺延到次日（23 小时 = 1380 分钟）
+  assert.deepEqual(parseCaffeineInput('16:00', baseNow), { minutes: 1380, kind: 'until', targetTimeText: '16:00', isNextDay: true })
+  // 非法或越界输入拒绝
+  assert.equal(parseCaffeineInput('25:00', baseNow), null)
+  assert.equal(parseCaffeineInput('18:60', baseNow), null)
+  assert.equal(parseCaffeineInput('20h', baseNow), null)
+  assert.equal(parseCaffeineInput('0m', baseNow), null)
+
+  let current = state(false)
+  host.ipc.system_power_session = p => {
+    if (p.action === 'start') {
+      const now = Date.now()
+      current = {
+        ...state(true),
+        mode: p.mode,
+        durationMinutes: p.durationMinutes,
+        startedAtMs: now,
+        expiresAtMs: now + p.durationMinutes * 60_000,
+        remainingMs: p.durationMinutes * 60_000
+      }
+    }
+    if (p.action === 'stop') current = state(false)
+    return current
+  }
+  const view = await mount(CaffeineCommand)
+  try {
+    await waitUntil(() => !view.tree().props.isLoading)
+    await view.search('1.5h')
+    const item90 = view.item('caffeine-custom-90')
+    assert.ok(item90)
+    assert.match(item90.props.title, /1 小时 30 分钟/)
+    await view.run(item90, '开启防休眠')
+    await waitUntil(() => /已开启/.test(view.tree().props.filterBar.summaryText))
+    assert.deepEqual(host.ipcCalls.at(-1), ['system_power_session', { action: 'start', durationMinutes: 90, mode: 'display' }])
+
+    // 清空搜索框后，90 分钟自定义生效会话仍置顶可见，且可直接续时 +15 分钟或回车停止
+    await view.search('')
+    const persisted = view.item('caffeine-custom-90')
+    assert.ok(persisted, '清空搜索框后当前自定义生效会话应保留在列表顶部')
+    assert.deepEqual(persisted.props.accessories, [{ tag: '生效中' }])
+    assert.ok(view.actions(persisted).some(a => a.props.title === '续时 +15 分钟'))
+    await view.run(persisted, '停止防休眠')
+    await tick()
+    assert.match(view.tree().props.filterBar.summaryText, /未开启/)
+  } finally { view.unmount() }
+})
+
+test('LocalStorage 记忆上次选择的模式，重新进入面板与 caffeine-toggle 均沿用该模式', async () => {
+  let current = state(false)
+  host.ipc.system_power_session = p => {
+    if (p.action === 'start') current = { ...state(true), mode: p.mode, durationMinutes: p.durationMinutes }
+    if (p.action === 'toggle') current = current.active ? state(false) : { ...state(true), mode: p.mode, durationMinutes: 0, expiresAtMs: null, remainingMs: null }
+    if (p.action === 'stop') current = state(false)
+    return current
+  }
+  const view1 = await mount(CaffeineCommand)
+  try {
+    await waitUntil(() => !view1.tree().props.isLoading)
+    await view1.dropdown('system')
+    await tick()
+    assert.equal(host.storage.get(CAFFEINE_MODE_STORAGE_KEY), JSON.stringify('system'))
+  } finally { view1.unmount() }
+
+  // 无界面切换命令应自动读取记忆的 system 模式
+  await CaffeineToggleCommand()
+  assert.deepEqual(host.ipcCalls.at(-1), ['system_power_session', { action: 'toggle', mode: 'system' }])
+  await CaffeineToggleCommand()
+
+  // 重新挂载面板，空闲态下拉框应恢复为 system
+  const view2 = await mount(CaffeineCommand)
+  try {
+    await waitUntil(() => !view2.tree().props.isLoading)
+    await view2.run(view2.item('caffeine-15'), '开启防休眠')
+    assert.deepEqual(host.ipcCalls.at(-1), ['system_power_session', { action: 'start', durationMinutes: 15, mode: 'system' }])
+  } finally { view2.unmount() }
 })

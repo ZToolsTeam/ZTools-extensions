@@ -2,6 +2,11 @@ import type {
   ChmodCalculationResult,
   ChmodRoleBreakdown,
   CidrCalculationResult,
+  CidrSubnetSplitItem,
+  CidrSubnetSplitResult,
+  IpMembershipResult,
+  SubnetSplitCount,
+  UmaskCalculationResult,
 } from './types.js'
 import { t } from './i18n.js'
 
@@ -171,8 +176,116 @@ export function calculateIpv4Cidr(rawInput: string): CidrCalculationResult {
   }
 }
 
+/** 将 IPv4 CIDR 均分为 2 / 4 / 8 个等长子网 */
+export function splitIpv4Cidr(rawInput: string, parts: SubnetSplitCount = 4): CidrSubnetSplitResult {
+  if (parts !== 2 && parts !== 4 && parts !== 8) {
+    throw new Error(t('errSplitInvalidParts'))
+  }
+  const base = calculateIpv4Cidr(rawInput)
+  const extraBits = parts === 2 ? 1 : parts === 4 ? 2 : 3
+  const childPrefixLength = base.prefixLength + extraBits
+  if (childPrefixLength > 32) {
+    throw new Error(t('errSplitPrefixTooDeep', { prefix: base.prefixLength, parts }))
+  }
+  const parentNetworkUint = ipToUint32(base.networkAddress)
+  const blockSize = Math.pow(2, 32 - childPrefixLength)
+  const subnets: CidrSubnetSplitItem[] = []
+  for (let i = 0; i < parts; i++) {
+    const subNetUint = (parentNetworkUint + i * blockSize) >>> 0
+    const subCidr = `${uint32ToIp(subNetUint)}/${childPrefixLength}`
+    const subCalc = calculateIpv4Cidr(subCidr)
+    subnets.push({
+      index: i + 1,
+      cidr: `${subCalc.networkAddress}/${subCalc.prefixLength}`,
+      networkAddress: subCalc.networkAddress,
+      prefixLength: subCalc.prefixLength,
+      broadcastAddress: subCalc.broadcastAddress,
+      firstUsableIp: subCalc.firstUsableIp,
+      lastUsableIp: subCalc.lastUsableIp,
+      totalHosts: subCalc.totalHosts,
+      usableHosts: subCalc.usableHosts,
+    })
+  }
+  return {
+    parentCidr: `${base.networkAddress}/${base.prefixLength}`,
+    parts,
+    childPrefixLength,
+    usableHostsPerSubnet: subnets[0]?.usableHosts ?? 0,
+    subnets,
+  }
+}
+
+const IP_IN_CIDR_RE = /^(\S+)\s+(?:in|@)\s+(.+)$/i
+
+/** 判断输入是否为「IP in CIDR」归属检测表达式 */
+export function isIpMembershipQuery(rawInput: string): boolean {
+  return IP_IN_CIDR_RE.test(String(rawInput || '').trim())
+}
+
+/** 判断指定 IPv4 地址是否属于目标 CIDR 网段 */
+export function checkIpInCidr(rawInput: string): IpMembershipResult {
+  const trimmed = String(rawInput || '').trim()
+  const match = trimmed.match(IP_IN_CIDR_RE)
+  if (!match) {
+    throw new Error(t('errIpInCidrSyntax'))
+  }
+  const ipStr = match[1]!.trim()
+  const cidrStr = match[2]!.trim()
+  const ipUint = ipToUint32(ipStr)
+  const cidrResult = calculateIpv4Cidr(cidrStr)
+  const maskUint = cidrResult.prefixLength === 0 ? 0 : (0xffffffff << (32 - cidrResult.prefixLength)) >>> 0
+  const networkUint = ipToUint32(cidrResult.networkAddress)
+  const broadcastUint = ipToUint32(cidrResult.broadcastAddress)
+  const isMember = ((ipUint & maskUint) >>> 0) === networkUint
+  const isNetworkAddress = isMember && cidrResult.hasBroadcast && ipUint === networkUint
+  const isBroadcastAddress = isMember && cidrResult.hasBroadcast && ipUint === broadcastUint
+  const offsetInSubnet = isMember ? (ipUint - networkUint) >>> 0 : undefined
+
+  return {
+    ipAddress: uint32ToIp(ipUint),
+    cidr: `${cidrResult.networkAddress}/${cidrResult.prefixLength}`,
+    networkAddress: cidrResult.networkAddress,
+    prefixLength: cidrResult.prefixLength,
+    netmask: cidrResult.netmask,
+    firstUsableIp: cidrResult.firstUsableIp,
+    lastUsableIp: cidrResult.lastUsableIp,
+    broadcastAddress: cidrResult.broadcastAddress,
+    hasBroadcast: cidrResult.hasBroadcast,
+    isMember,
+    isNetworkAddress,
+    isBroadcastAddress,
+    offsetInSubnet,
+    totalHosts: cidrResult.totalHosts,
+    usableHosts: cidrResult.usableHosts,
+    addressScope: cidrResult.addressScope,
+  }
+}
+
 function digitToSymbolic(d: number): string {
   return `${(d & 4) !== 0 ? 'r' : '-'}${(d & 2) !== 0 ? 'w' : '-'}${(d & 1) !== 0 ? 'x' : '-'}`
+}
+
+function buildRoles(digits: [number, number, number]): ChmodRoleBreakdown[] {
+  const roleNames: Array<'Owner (u)' | 'Group (g)' | 'Others (o)'> = [
+    'Owner (u)',
+    'Group (g)',
+    'Others (o)',
+  ]
+  return digits.map((digit, idx) => ({
+    role: roleNames[idx],
+    digit,
+    symbolic: digitToSymbolic(digit),
+    read: (digit & 4) !== 0,
+    write: (digit & 2) !== 0,
+    execute: (digit & 1) !== 0,
+  }))
+}
+
+function formatOctal3(modeBits: number): string {
+  const u = (modeBits >> 6) & 7
+  const g = (modeBits >> 3) & 7
+  const o = modeBits & 7
+  return `${u}${g}${o}`
 }
 
 export function convertChmod(rawInput: string): ChmodCalculationResult {
@@ -197,21 +310,7 @@ export function convertChmod(rawInput: string): ChmodCalculationResult {
     }) as [number, number, number]
   }
 
-  const roleNames: Array<'Owner (u)' | 'Group (g)' | 'Others (o)'> = [
-    'Owner (u)',
-    'Group (g)',
-    'Others (o)',
-  ]
-
-  const roles: ChmodRoleBreakdown[] = digits.map((digit, idx) => ({
-    role: roleNames[idx],
-    digit,
-    symbolic: digitToSymbolic(digit),
-    read: (digit & 4) !== 0,
-    write: (digit & 2) !== 0,
-    execute: (digit & 1) !== 0,
-  }))
-
+  const roles = buildRoles(digits)
   const octal = (special ? String(special) : '') + digits.join('')
   const symbolic = roles.map((role, index) => {
     if (!(special & [4, 2, 1][index]!)) return role.symbolic
@@ -219,6 +318,10 @@ export function convertChmod(rawInput: string): ChmodCalculationResult {
     return role.symbolic.slice(0, 2) + (role.execute ? letter : letter.toUpperCase())
   }).join('')
   const isWorldWritable = (digits[2] & 2) !== 0
+  const modeBits = (digits[0] << 6) | (digits[1] << 3) | digits[2]
+  const impliedDirUmask = formatOctal3((~modeBits) & 0o777)
+  const hasAnyExec = ((digits[0] | digits[1] | digits[2]) & 1) !== 0
+  const impliedFileUmask = hasAnyExec ? undefined : formatOctal3((~modeBits) & 0o666)
 
   return {
     octal,
@@ -231,6 +334,51 @@ export function convertChmod(rawInput: string): ChmodCalculationResult {
     securityWarning: isWorldWritable
       ? t('worldWritableWarning', { octal })
       : undefined,
+    impliedDirUmask,
+    impliedFileUmask,
     roles,
+  }
+}
+
+const UMASK_PREFIX_RE = /^umask(?:\s+|$)/i
+
+/** 判断输入是否为 umask 表达式（如 umask 022 / umask 0027） */
+export function isUmaskQuery(rawInput: string): boolean {
+  return UMASK_PREFIX_RE.test(String(rawInput || '').trim())
+}
+
+/** 根据 POSIX 规则由 umask 推演新建目录 (0777 & ~mask) 与新建文件 (0666 & ~mask) 默认权限 */
+export function calculateUmask(rawInput: string): UmaskCalculationResult {
+  const trimmed = String(rawInput || '').trim().replace(/^umask\s+/i, '').trim()
+  if (!trimmed || /^umask$/i.test(trimmed)) {
+    throw new Error(t('errUmaskEmpty'))
+  }
+  if (!/^[0-7]{3,4}$/.test(trimmed)) {
+    throw new Error(t('errUmaskFormat'))
+  }
+  const normalized3 = trimmed.slice(-3)
+  if (trimmed.length === 4 && trimmed[0] !== '0') {
+    throw new Error(t('errUmaskFormat'))
+  }
+  const maskBits = parseInt(normalized3, 8)
+  const dirBits = 0o777 & (~maskBits)
+  const fileBits = 0o666 & (~maskBits)
+  const dirDigits: [number, number, number] = [(dirBits >> 6) & 7, (dirBits >> 3) & 7, dirBits & 7]
+  const fileDigits: [number, number, number] = [(fileBits >> 6) & 7, (fileBits >> 3) & 7, fileBits & 7]
+  const dirRoles = buildRoles(dirDigits)
+  const fileRoles = buildRoles(fileDigits)
+  const dirOctal = dirDigits.join('')
+  const fileOctal = fileDigits.join('')
+  const umaskNormalized = `0${normalized3}`
+
+  return {
+    umask: umaskNormalized,
+    umaskCommand: `umask ${umaskNormalized}`,
+    dirOctal,
+    dirSymbolic: dirRoles.map((r) => r.symbolic).join(''),
+    fileOctal,
+    fileSymbolic: fileRoles.map((r) => r.symbolic).join(''),
+    dirRoles,
+    fileRoles,
   }
 }
