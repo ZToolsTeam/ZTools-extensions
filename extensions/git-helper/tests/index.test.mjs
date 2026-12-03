@@ -6,7 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { createHost, mount, tick } from '../../shared/test-harness.mjs'
-import { createRealHost } from '../../shared/real-host-harness.mjs'
+import { createRealHost, REAL_HOST_SKIP_REASON } from '../../shared/real-host-harness.mjs'
 import {
   COMMIT_TYPES,
   CommitBuilderForm,
@@ -487,7 +487,7 @@ test('gitignore 模板库扩充至 30+ 主流栈，保留 Cargo.lock/包装器 j
   assert.equal(second.mergedContent, merged.mergedContent)
 })
 
-test('真实宿主链路：显式选择项目目录创建与安全合并写入 .gitignore（含取消、二次去重与未勾选拦截）', async () => {
+test('真实宿主链路：显式选择项目目录创建与安全合并写入 .gitignore（含取消、二次去重与未勾选拦截）', { skip: REAL_HOST_SKIP_REASON }, async () => {
   const realHost = createRealHost({ pluginId: 'git-helper' })
   try {
     const projectDir = path.join(realHost.tempRoot, 'demo-repo')

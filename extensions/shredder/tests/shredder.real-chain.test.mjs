@@ -4,7 +4,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
-import { createRealHost, mount, tick } from '../../shared/real-host-harness.mjs'
+import { createRealHost, mount, REAL_HOST_SKIP_REASON, tick } from '../../shared/real-host-harness.mjs'
 import { setRuntimeLocale } from '@ztools/declarative-ui'
 
 setRuntimeLocale('zh-CN')
@@ -19,7 +19,7 @@ async function waitUntil(pred, timeoutMs = 6000) {
   return false
 }
 
-test('真实链路 JTBD-1: 单栏全宽队列无空左栏 -> 选入真实非空与 0 字节文件 -> 确认并补父目录写授权 -> 真实物理覆写销毁', async () => {
+test('真实链路 JTBD-1: 单栏全宽队列无空左栏 -> 选入真实非空与 0 字节文件 -> 确认并补父目录写授权 -> 真实物理覆写销毁', { skip: REAL_HOST_SKIP_REASON }, async () => {
   const realHost = createRealHost({ pluginId: 'shredder' })
   try {
     const secretFile = realHost.writeTempFile('private/secret.txt', 'sensitive-credential-data-12345')

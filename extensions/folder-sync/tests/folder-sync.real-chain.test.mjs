@@ -2,9 +2,9 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
-import { createRealHost } from '../../shared/real-host-harness.mjs'
+import { createRealHost, REAL_HOST_SKIP_REASON } from '../../shared/real-host-harness.mjs'
 
-test('folder-sync real-host chain: pick source/target, compare real trees, execute sync, and re-compare yields 0 diffs', async () => {
+test('folder-sync real-host chain: pick source/target, compare real trees, execute sync, and re-compare yields 0 diffs', { skip: REAL_HOST_SKIP_REASON }, async () => {
   const host = await createRealHost({ pluginId: 'folder-sync' })
   try {
     const srcDir = path.join(host.tempRoot, 'sync-src')

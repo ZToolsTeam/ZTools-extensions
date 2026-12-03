@@ -3,7 +3,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { getDeclarativeBridge, Toast } from '@ztools/declarative-ui'
-import { createRealHost, mount, tick } from '../../shared/real-host-harness.mjs'
+import { createRealHost, mount, REAL_HOST_SKIP_REASON, tick } from '../../shared/real-host-harness.mjs'
 import LanShareCommand from '../dist/index.js'
 
 const rejections = []
@@ -54,7 +54,7 @@ async function cleanupRealView(host, view) {
   }
 }
 
-test('空态引导：未启动且无文件时展示诚实空态引导项，不提供复制地址', async () => {
+test('空态引导：未启动且无文件时展示诚实空态引导项，不提供复制地址', { skip: REAL_HOST_SKIP_REASON }, async () => {
   rejections.length = 0
   const host = createRealHost({ pluginId: 'lan-share', locale: 'zh-CN' })
   const view = await mount(LanShareCommand)
@@ -72,7 +72,7 @@ test('空态引导：未启动且无文件时展示诚实空态引导项，不�
   }
 })
 
-test('复制访问地址与下载地址：真实宿主写入成功后才提示成功', async () => {
+test('复制访问地址与下载地址：真实宿主写入成功后才提示成功', { skip: REAL_HOST_SKIP_REASON }, async () => {
   rejections.length = 0
   const { host, view, fileId, status } = await createRunningView()
   const copied = []
@@ -97,7 +97,7 @@ test('复制访问地址与下载地址：真实宿主写入成功后才提示�
   }
 })
 
-test('[故障] 剪贴板写入失败（Error / 非 Error）：提示「复制失败」与原因且无未处理 rejection', async () => {
+test('[故障] 剪贴板写入失败（Error / 非 Error）：提示「复制失败」与原因且无未处理 rejection', { skip: REAL_HOST_SKIP_REASON }, async () => {
   rejections.length = 0
   const { host, view, fileId } = await createRunningView()
   const restoreErr = interceptClipboard(async () => {
@@ -131,7 +131,7 @@ test('[故障] 剪贴板写入失败（Error / 非 Error）：提示「复制失
   }
 })
 
-test('4 位 PIN 保护与停止清理：真实 HTTP Server 验证 401/200，停止后清理 URL 不留僵尸展示', async () => {
+test('4 位 PIN 保护与停止清理：真实 HTTP Server 验证 401/200，停止后清理 URL 不留僵尸展示', { skip: REAL_HOST_SKIP_REASON }, async () => {
   rejections.length = 0
   const { host, view, fileId, status } = await createRunningView()
   try {

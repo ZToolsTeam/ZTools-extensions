@@ -20,15 +20,33 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(__dirname, '../..')
 const MAIN_OUT = path.join(REPO_ROOT, 'electron-client/out/main')
 
-const { FileSystemService } = await import(new URL(`file:///${path.join(MAIN_OUT, 'services/file-system-service.js').replace(/\\/g, '/')}`))
-const { BuiltinPluginHostService } = await import(new URL(`file:///${path.join(MAIN_OUT, 'services/builtin-plugin-host-service.js').replace(/\\/g, '/')}`))
-const { SidecarManager } = await import(new URL(`file:///${path.join(MAIN_OUT, 'services/sidecar-manager.js').replace(/\\/g, '/')}`))
-const { extractDirectoryScanTarget } = await import(new URL(`file:///${path.join(MAIN_OUT, 'services/file-search-query.js').replace(/\\/g, '/')}`))
-const { expandHomeDir } = await import(new URL(`file:///${path.join(MAIN_OUT, 'platform/macos/file-indexer.js').replace(/\\/g, '/')}`))
-const { listSystemVolumes } = await import(new URL(`file:///${path.join(MAIN_OUT, 'services/volume-service.js').replace(/\\/g, '/')}`))
-const { FolderSyncService } = await import(new URL(`file:///${path.join(MAIN_OUT, 'services/folder-sync-service.js').replace(/\\/g, '/')}`))
-const { NativePathAccessAdapter } = await import(new URL(`file:///${path.join(MAIN_OUT, 'platform/native-path-access.js').replace(/\\/g, '/')}`))
-const { resolvePathAccessBroker } = await import(new URL(`file:///${path.join(MAIN_OUT, 'platform/path-access-broker.js').replace(/\\/g, '/')}`))
+// 独立公开插件仓（ZTools-extensions）不含 electron-client 编译产物，仅主仓 monorepo 环境装配真实 Electron 主进程服务
+export const HAS_REAL_ELECTRON_HOST = fs.existsSync(path.join(MAIN_OUT, 'services/file-system-service.js'))
+export const REAL_HOST_SKIP_REASON = HAS_REAL_ELECTRON_HOST
+  ? false
+  : 'Skipped outside monorepo: electron-client/out/main build output is not available'
+
+let FileSystemService
+let BuiltinPluginHostService
+let SidecarManager
+let extractDirectoryScanTarget
+let expandHomeDir
+let listSystemVolumes
+let FolderSyncService
+let NativePathAccessAdapter
+let resolvePathAccessBroker
+
+if (HAS_REAL_ELECTRON_HOST) {
+  ;({ FileSystemService } = await import(new URL(`file:///${path.join(MAIN_OUT, 'services/file-system-service.js').replace(/\\/g, '/')}`)))
+  ;({ BuiltinPluginHostService } = await import(new URL(`file:///${path.join(MAIN_OUT, 'services/builtin-plugin-host-service.js').replace(/\\/g, '/')}`)))
+  ;({ SidecarManager } = await import(new URL(`file:///${path.join(MAIN_OUT, 'services/sidecar-manager.js').replace(/\\/g, '/')}`)))
+  ;({ extractDirectoryScanTarget } = await import(new URL(`file:///${path.join(MAIN_OUT, 'services/file-search-query.js').replace(/\\/g, '/')}`)))
+  ;({ expandHomeDir } = await import(new URL(`file:///${path.join(MAIN_OUT, 'platform/macos/file-indexer.js').replace(/\\/g, '/')}`)))
+  ;({ listSystemVolumes } = await import(new URL(`file:///${path.join(MAIN_OUT, 'services/volume-service.js').replace(/\\/g, '/')}`)))
+  ;({ FolderSyncService } = await import(new URL(`file:///${path.join(MAIN_OUT, 'services/folder-sync-service.js').replace(/\\/g, '/')}`)))
+  ;({ NativePathAccessAdapter } = await import(new URL(`file:///${path.join(MAIN_OUT, 'platform/native-path-access.js').replace(/\\/g, '/')}`)))
+  ;({ resolvePathAccessBroker } = await import(new URL(`file:///${path.join(MAIN_OUT, 'platform/path-access-broker.js').replace(/\\/g, '/')}`)))
+}
 
 export { mount, tick }
 
@@ -49,6 +67,9 @@ function createCallerRegistry() {
  * 创建真实宿主链路测试环境（隔离临时根目录 + 真实权限表 + 真实服务实例）
  */
 export function createRealHost(options = {}) {
+  if (!HAS_REAL_ELECTRON_HOST) {
+    throw new Error('electron-client/out/main build output is missing; run in monorepo or mark test with { skip: REAL_HOST_SKIP_REASON }')
+  }
   const locale = options.locale || 'zh-CN'
   setRuntimeLocale(locale)
 

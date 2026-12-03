@@ -9,7 +9,7 @@ import {
   updateCustomFolder
 } from '../dist/logic.js'
 import { mount, mountPushed, tick } from '../../shared/test-harness.mjs'
-import { createRealHost } from '../../shared/real-host-harness.mjs'
+import { createRealHost, REAL_HOST_SKIP_REASON } from '../../shared/real-host-harness.mjs'
 import QuickFoldersCommand from '../dist/index.js'
 
 test('QuickFolders 默认目录生成与分类测试', () => {
@@ -115,7 +115,7 @@ test('QuickFolders 自定义收藏编辑：支持重命名与路径去重边界�
   assert.equal(missing.errorKey, 'errNotFound')
 })
 
-test('[集成] 自定义收藏与系统常用目录分区清晰，支持打开目录/终端打开(含回退)/编辑收藏/分类筛选', async () => {
+test('[集成] 自定义收藏与系统常用目录分区清晰，支持打开目录/终端打开(含回退)/编辑收藏/分类筛选', { skip: REAL_HOST_SKIP_REASON }, async () => {
   const realHost = createRealHost({ pluginId: 'quick-folders' })
   try {
     const customDir = realHost.sandboxDirs.documents
