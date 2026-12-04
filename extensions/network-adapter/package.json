@@ -1,6 +1,6 @@
 {
   "name": "@ztools/plugin-network-adapter",
-  "version": "1.0.0",
+  "version": "2.0.12",
   "description": "本机网络适配器与 IP 配置信息一览",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

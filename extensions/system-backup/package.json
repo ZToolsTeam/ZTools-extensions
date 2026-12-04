@@ -1,6 +1,6 @@
 {
   "name": "@ztools/plugin-system-backup",
-  "version": "1.0.0",
+  "version": "3.0.1",
   "description": "本机配置快照与独立目录解压",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

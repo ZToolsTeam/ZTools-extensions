@@ -1,6 +1,6 @@
 {
   "name": "color-picker",
-  "version": "2.1.9",
+  "version": "2.2.0",
   "description": "HEX/RGB/HSL/CMYK 双向换算与 WCAG 对比度",
   "type": "module",
   "main": "dist/index.js",

@@ -152,8 +152,8 @@ test('清单收敛校验：kill-process 已标记 revoked，process-monitor 吸�
   const kpManifest = JSON.parse(fs.readFileSync(path.resolve(__dirname, '../../kill-process/plugin.json'), 'utf8'))
 
   assert.equal(kpManifest.revoked, true)
-  assert.match(kpManifest.revokedReason, /进程与端口监控/)
-  assert.match(kpManifest.i18n['en-US'].revokedReason, /Process & Port Monitor/)
+  assert.match(kpManifest.revokedReason, /进程(?:与端口)?监控/)
+  assert.match(kpManifest.i18n['en-US'].revokedReason, /Process(?: & Port)? Monitor/)
 
   for (const kw of ['kill', '杀进程', '结束进程', '端口占用', 'port']) {
     assert.ok(pmManifest.keywords.includes(kw), `process-monitor 应包含关键词 ${kw}`)

@@ -1,6 +1,6 @@
 {
   "name": "@ztools/plugin-multi-download",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "description": "基于宿主 download.transfer 薄原语的多线程分块下载插件（支持 Windows 与 macOS）",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

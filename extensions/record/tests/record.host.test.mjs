@@ -193,7 +193,7 @@ function installRecordHost({
 test('record: 清单与源码彻底去 DLL 化，声明薄原语能力且一期仅 Windows', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(pluginDir, 'plugin.json'), 'utf8'))
   assert.deepEqual(manifest.requiredCapabilities, ['media.capture', 'media.probe', 'media.transcode'])
-  assert.equal(manifest.minAppVersion, '1.3.0.2')
+  assert.equal(manifest.minAppVersion, '1.3.1.0')
   assert.deepEqual(manifest.nativeComponents, [])
   assert.deepEqual(manifest.targets.map((t) => t.id), ['windows-electron-any'])
   for (const perm of ['screen', 'media.read', 'media.process', 'dialog', 'fs']) {
