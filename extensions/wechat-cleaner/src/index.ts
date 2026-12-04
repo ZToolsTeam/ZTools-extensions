@@ -48,6 +48,7 @@ export default function WechatCleanerCommand() {
   const [isCleaning, setIsCleaning] = useState(false)
   const cleaningRef = useRef(false)
   const [scanError, setScanError] = useState('')
+  const [truncatedDirCount, setTruncatedDirCount] = useState(0)
 
   const q = searchText.trim().toLowerCase()
 
@@ -63,18 +64,27 @@ export default function WechatCleanerCommand() {
     }
     try {
       const snap = await fetchWechatCleanSnapshot()
+      const nextVisibleCategories = snap.categories.filter(cat => cat.files.length > 0 || cat.totalSizeBytes > 0)
+      const nextOwnerId =
+        selectedOwnerId !== 'ALL' && nextVisibleCategories.some(cat => String(cat.ownerId) === selectedOwnerId)
+          ? selectedOwnerId
+          : 'ALL'
       setCategories(snap.categories)
       setAllFiles(snap.allFiles)
       setAccountStats(snap.accountStats)
       setProtectedDbBytes(snap.protectedDbBytes)
       setScanError(snap.error || '')
+      setTruncatedDirCount(snap.truncatedDirCount || 0)
+      if (nextOwnerId !== selectedOwnerId) {
+        setSelectedOwnerId(nextOwnerId)
+      }
       if (options.keepSelection) {
         const existing = new Set(snap.allFiles.filter(f => !f.isProtected).map(f => f.path))
         setSelectedFilePaths(prev => prev.filter(p => existing.has(p)))
       } else {
         const visible = filterWechatFiles(snap.allFiles, {
           accountId: selectedAccount,
-          ownerId: selectedOwnerId,
+          ownerId: nextOwnerId,
           query: q
         }).slice(0, WECHAT_FILE_DISPLAY_LIMIT)
         setSelectedFilePaths(pickDefaultCheckedPaths(visible, snap.categories))
@@ -91,6 +101,7 @@ export default function WechatCleanerCommand() {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       setScanError(message)
+      setTruncatedDirCount(0)
       showToast({ style: Toast.Style.Failure, title: t('toastScanFailed'), message })
     } finally {
       setIsLoading(false)
@@ -101,9 +112,21 @@ export default function WechatCleanerCommand() {
     refreshScan()
   }, [])
 
+  const visibleCategories = categories.filter(cat => cat.files.length > 0 || cat.totalSizeBytes > 0)
+  const effectiveOwnerId =
+    selectedOwnerId !== 'ALL' && visibleCategories.some(cat => String(cat.ownerId) === selectedOwnerId)
+      ? selectedOwnerId
+      : 'ALL'
+
+  useEffect(() => {
+    if (selectedOwnerId !== 'ALL' && effectiveOwnerId === 'ALL') {
+      setSelectedOwnerId('ALL')
+    }
+  }, [selectedOwnerId, effectiveOwnerId])
+
   const filteredFiles = filterWechatFiles(allFiles, {
     accountId: selectedAccount,
-    ownerId: selectedOwnerId,
+    ownerId: effectiveOwnerId,
     query: q
   })
   const visibleFiles = filteredFiles.slice(0, WECHAT_FILE_DISPLAY_LIMIT)
@@ -123,7 +146,7 @@ export default function WechatCleanerCommand() {
   )
   const targetBytes = targetFiles.reduce((s, f) => s + f.sizeBytes, 0)
   const currentCategoryCheckedCount = filteredFiles.filter(f => !f.isProtected && selectedSet.has(f.path)).length
-  const isCategoryFiltered = selectedOwnerId !== 'ALL' || Boolean(q)
+  const isCategoryFiltered = effectiveOwnerId !== 'ALL' || Boolean(q)
 
   function toggleSingleFile(filePath: string, nextChecked: boolean) {
     setSelectedFilePaths(prev => {
@@ -301,7 +324,7 @@ export default function WechatCleanerCommand() {
     })
   })
 
-  const activeCategory = categories.find(c => String(c.ownerId) === selectedOwnerId)
+  const activeCategory = visibleCategories.find(c => String(c.ownerId) === effectiveOwnerId)
   const rightTitle = activeCategory ? t('rightTitleCategory', { name: activeCategory.name }) : t('rightTitleAll')
   const shownText =
     filteredFiles.length > visibleFiles.length
@@ -333,13 +356,13 @@ export default function WechatCleanerCommand() {
     filterBar: {
       summaryText: scanError
         ? t('summaryScanError', { error: scanError })
-        : t('summaryNormal', {
+        : `${t('summaryNormal', {
             scope: selectedAccount === 'ALL' ? t('scopeAllAccounts') : selectedAccount,
             scannable: formatBytes(totalScannable),
             count: targetFiles.length,
             size: formatBytes(targetBytes),
             protectedSize: formatBytes(protectedDbBytes)
-          }),
+          })}${truncatedDirCount > 0 ? t('sampledNotice') : ''}`,
       actions: [
         {
           id: 'wx-act-clean',
@@ -389,23 +412,27 @@ export default function WechatCleanerCommand() {
           })
         ]
       }),
-      List.Section({
-        title: t('sectionCategories'),
-        children: categories.map(cat => {
-          const isProtected = cat.ownerId === 999
-          const checkedInCat = targetFiles.filter(f => f.ownerId === cat.ownerId).length
-          return List.Item({
-            id: `wx-nav-owner-${cat.ownerId}`,
-            title: cat.shortName,
-            subtitle: isProtected
-              ? t('catProtectedSub')
-              : t('catCountSub', { listed: cat.files.length, checked: checkedInCat }),
-            icon: { source: isProtected ? Icon.Lock : Icon.Folder },
-            accessories: [{ text: formatBytes(cat.totalSizeBytes) }],
-            onSelect: () => setSelectedOwnerId(String(cat.ownerId))
-          })
-        })
-      })
+      ...(visibleCategories.length > 0
+        ? [
+            List.Section({
+              title: t('sectionCategories'),
+              children: visibleCategories.map(cat => {
+                const isProtected = cat.ownerId === 999
+                const checkedInCat = targetFiles.filter(f => f.ownerId === cat.ownerId).length
+                return List.Item({
+                  id: `wx-nav-owner-${cat.ownerId}`,
+                  title: cat.shortName,
+                  subtitle: isProtected
+                    ? t('catProtectedSub')
+                    : t('catCountSub', { listed: cat.files.length, checked: checkedInCat }),
+                  icon: { source: isProtected ? Icon.Lock : Icon.Folder },
+                  accessories: [{ text: formatBytes(cat.totalSizeBytes) }],
+                  onSelect: () => setSelectedOwnerId(String(cat.ownerId))
+                })
+              })
+            })
+          ]
+        : [])
     ]
   })
 }

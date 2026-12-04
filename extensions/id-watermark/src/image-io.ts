@@ -117,13 +117,15 @@ export async function batchOutputImages(
   signal: AbortSignal
 ): Promise<string | null> {
   if (!images.length) throw new Error(t('errQueueEmpty'))
-  const dirData = await request('window_show_open_dialog', { title: t('dialogBatchDirTitle'), properties: ['openDirectory'] }, signal)
+  const dirData = await request('window_show_select_folder_dialog', { title: t('dialogBatchDirTitle') }, signal)
   if (dirData.canceled === true) return null
-  const dirPath = typeof dirData.filePath === 'string' && dirData.filePath.trim()
-    ? dirData.filePath.trim()
-    : Array.isArray(dirData.filePaths) && typeof dirData.filePaths[0] === 'string' && dirData.filePaths[0].trim()
-      ? dirData.filePaths[0].trim()
-      : ''
+  const dirPath = typeof dirData.folderPath === 'string' && dirData.folderPath.trim()
+    ? dirData.folderPath.trim()
+    : typeof dirData.filePath === 'string' && dirData.filePath.trim()
+      ? dirData.filePath.trim()
+      : Array.isArray(dirData.filePaths) && typeof dirData.filePaths[0] === 'string' && dirData.filePaths[0].trim()
+        ? dirData.filePaths[0].trim()
+        : ''
   if (dirData.canceled !== false || !dirPath) throw new Error(t('errInvalidDirPick'))
 
   const usedPaths = new Set<string>()

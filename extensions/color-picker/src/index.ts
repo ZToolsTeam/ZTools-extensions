@@ -4,6 +4,7 @@ import {
   Action,
   Icon,
   showToast,
+  showHUD,
   Toast,
   Clipboard,
   useState,
@@ -513,6 +514,32 @@ export function PickScreenColorCommand() {
   return renderColorPickerWorkspace(true);
 }
 
+/**
+ * 全局极速屏幕取色（no-view 模式）：
+ * 支持绑定全局快捷键，在任意应用桌面直接唤起全屏像素放大镜，拾取后自动复制 HEX、记录历史并弹出系统 HUD，不弹出主窗口。
+ */
+export async function quickPickColor(): Promise<void> {
+  try {
+    const picked = await pickScreenColor(undefined, { restoreWindow: false });
+    try {
+      await saveColorHistory(picked);
+    } catch {
+      // 历史写入失败不阻断剪贴板复制与 HUD 提示
+    }
+    await Clipboard.copy(picked.hex);
+    await showHUD(t("pickSuccessToast", { hex: picked.hex }));
+  } catch (err: unknown) {
+    if (isAbortError(err)) return;
+    if (isScreenRecordingPermissionError(err)) {
+      await showHUD(t("pickPermTitle"));
+    } else if (isUnavailableError(err)) {
+      await showHUD(t("pickUnavailableMsg"));
+    } else {
+      await showHUD(`${t("pickFailedTitle")}: ${errorText(err)}`);
+    }
+  }
+}
+
 function ratingLabel(rating: string): string {
   switch (rating) {
     case "AAA": return t("ratingAAA");
@@ -668,6 +695,7 @@ export function ContrastCheckCommand() {
 }
 
 export const commands = {
+  "quick-pick-color": quickPickColor,
   "pick-screen-color": PickScreenColorCommand,
   "convert-color": ColorPickerCommand,
   "contrast-check": ContrastCheckCommand

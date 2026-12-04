@@ -4,6 +4,8 @@
   "description": "鼠标跟随像素级放大镜取色器，一键拾取屏幕任意位置颜色并复制 HEX / RGB / HSL 色值",
   "version": "2.0.12",
   "minAppVersion": "1.1.8.7",
+  "revoked": true,
+  "revokedReason": "已合并升级至内置「屏幕取色与配色」(color-picker)，请改用屏幕取色与配色",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -34,6 +36,7 @@
     "en-US": {
       "name": "Screen Color Picker",
       "description": "Pixel-level magnifying eyedropper that follows your cursor to pick any color on screen and copy HEX, RGB, or HSL values.",
+      "revokedReason": "Merged and upgraded into the built-in \"Color Picker\" (color-picker) plugin. Please use Color Picker instead.",
       "keywords": [
         "eyedropper",
         "color picker",

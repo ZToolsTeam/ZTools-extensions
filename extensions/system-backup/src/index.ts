@@ -24,6 +24,7 @@ import {
   openBackupLocation,
   openDialogSelectPaths,
   openDirectoryPath,
+  pickOutputDirectoryDialog,
   previewRestoreSnapshot,
   restoreBackupSnapshot,
   type AuthorizedBackupSource,
@@ -69,12 +70,12 @@ export function SystemBackupCommand() {
   }
 
   async function handleChooseOutputDir() {
-    const picked = await openDialogSelectPaths({
+    const picked = await pickOutputDirectoryDialog({
       title: t('actionChooseOutputDir'),
-      properties: ['openDirectory', 'createDirectory']
+      ...(outputDir ? { defaultPath: outputDir } : {})
     })
-    if (picked.canceled || !picked.paths[0]) return
-    setOutputDir(picked.paths[0])
+    if (picked.canceled || !picked.directoryPath) return
+    setOutputDir(picked.directoryPath)
   }
 
   async function handleToggleSensitivePolicy(val: string) {
@@ -141,12 +142,12 @@ export function SystemBackupCommand() {
   }
 
   async function handleChooseRestoreDir() {
-    const picked = await openDialogSelectPaths({
+    const picked = await pickOutputDirectoryDialog({
       title: t('actionChooseRestoreDir'),
-      properties: ['openDirectory', 'createDirectory']
+      ...(restoreTargetDir ? { defaultPath: restoreTargetDir } : {})
     })
-    if (picked.canceled || !picked.paths[0]) return
-    const nextDir = picked.paths[0]
+    if (picked.canceled || !picked.directoryPath) return
+    const nextDir = picked.directoryPath
     setRestoreTargetDir(nextDir)
     if (snapshotArchivePath) {
       await refreshRestorePreview(snapshotArchivePath, nextDir)

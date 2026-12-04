@@ -15,7 +15,6 @@ import {
   invokePluginService,
   isRealElectronHost,
   joinWinPath,
-  probeRealDiskDrives,
   resolveRealSpecialPaths,
   scanRealDirectoryTree,
   showRealItemInFolder,
@@ -38,7 +37,7 @@ export function getForbiddenReason(): string {
 /** 客户端迁移中途出错时，原目录会被改名为带这个标记的备份 */
 export const BACKUP_MARKER = ".ztools-mover-bak-";
 
-export type MoverCategory = "all" | "social_office" | "user_profile" | "dev_cache";
+export type MoverCategory = "all" | "social_office" | "user_profile" | "dev_cache" | "custom";
 
 export interface MoverCategoryMeta {
   id: MoverCategory;
@@ -50,7 +49,8 @@ export function getMoverCategories(): MoverCategoryMeta[] {
   return [
     { id: "social_office", name: t("catSocialName"), subtitle: t("catSocialSubtitle") },
     { id: "user_profile", name: t("catUserName"), subtitle: t("catUserSubtitle") },
-    { id: "dev_cache", name: t("catDevName"), subtitle: t("catDevSubtitle") }
+    { id: "dev_cache", name: t("catDevName"), subtitle: t("catDevSubtitle") },
+    { id: "custom", name: t("catCustomName"), subtitle: t("catCustomSubtitle") }
   ];
 }
 
@@ -146,11 +146,6 @@ export function destinationPathFor(sourcePath: string, targetRoot: string): stri
   return `${trimTrailingSeparators(targetRoot)}\\${base}`;
 }
 
-const ALL_WINDOWS_DRIVE_LETTERS = [
-  "C", "D", "E", "F", "G", "H", "I", "J", "K", "L", "M",
-  "N", "O", "P", "Q", "R", "S", "T", "U", "V", "W", "X", "Y", "Z"
-];
-
 /** 解析 system_list_volumes 返回的单条卷记录 */
 function parseVolumeEntry(raw: DynamicBridge): RealDiskDriveInfo | null {
   if (!raw || typeof raw !== "object") return null;
@@ -180,29 +175,34 @@ function parseVolumeEntry(raw: DynamicBridge): RealDiskDriveInfo | null {
   };
 }
 
-/** 优先通过 system_list_volumes 获取全量挂载磁盘分区，不可用或为空时回退探测 C~Z 全盘符 */
-async function listMoverDiskDrives(hostBridge?: DynamicBridge): Promise<RealDiskDriveInfo[]> {
+/** 仅通过宿主 system_list_volumes 获取真实挂载磁盘分区，失败时如实向上透出错误、为空时返回空卷列表，严禁盲猜 C~Z 盘符 */
+async function listMoverDiskDrives(
+  hostBridge?: DynamicBridge
+): Promise<{ drives: RealDiskDriveInfo[]; error?: string }> {
   const res = await callHostTransport<DynamicBridge>("system_list_volumes", {}, hostBridge);
-  if (res.ok && res.data) {
-    const rawList = Array.isArray(res.data)
-      ? res.data
-      : Array.isArray(res.data.volumes)
-        ? res.data.volumes
-        : Array.isArray(res.data.drives)
-          ? res.data.drives
-          : [];
-    const seen = new Set<string>();
-    const parsed: RealDiskDriveInfo[] = [];
-    for (const entry of rawList) {
-      const info = parseVolumeEntry(entry);
-      if (info && !seen.has(info.drive)) {
-        seen.add(info.drive);
-        parsed.push(info);
-      }
-    }
-    if (parsed.length > 0) return parsed;
+  if (!res.ok) {
+    return { drives: [], error: resolveErrorMessage(res, t("errListVolumesFailed")) };
   }
-  return probeRealDiskDrives(ALL_WINDOWS_DRIVE_LETTERS, hostBridge);
+  if (!res.data) {
+    return { drives: [] };
+  }
+  const rawList = Array.isArray(res.data)
+    ? res.data
+    : Array.isArray(res.data.volumes)
+      ? res.data.volumes
+      : Array.isArray(res.data.drives)
+        ? res.data.drives
+        : [];
+  const seen = new Set<string>();
+  const parsed: RealDiskDriveInfo[] = [];
+  for (const entry of rawList) {
+    const info = parseVolumeEntry(entry);
+    if (info && !seen.has(info.drive)) {
+      seen.add(info.drive);
+      parsed.push(info);
+    }
+  }
+  return { drives: parsed };
 }
 
 export async function fetchMoverSnapshot(hostBridge?: DynamicBridge): Promise<MoverSnapshot> {
@@ -211,10 +211,11 @@ export async function fetchMoverSnapshot(hostBridge?: DynamicBridge): Promise<Mo
     // 拿不到真实用户目录时不能退回默认用户目录去扫描
     const home = await getRealSystemPath("home", hostBridge);
     if (!home) return createEmptyMoverSnapshot(t("errNoHomePath"));
-    const [paths, drives] = await Promise.all([
+    const [paths, volumeResult] = await Promise.all([
       resolveRealSpecialPaths(hostBridge),
       listMoverDiskDrives(hostBridge)
     ]);
+    const drives = volumeResult.drives;
 
     const cDrive = drives.find((d) => d.drive.toUpperCase() === "C:");
     const targetDrives: TargetDriveOption[] = drives
@@ -282,7 +283,8 @@ export async function fetchMoverSnapshot(hostBridge?: DynamicBridge): Promise<Mo
       cDriveFreeBytes: cDrive?.availableBytes || 0,
       targetDrives,
       folders,
-      totalMovableBytes: folders.reduce((acc, item) => acc + item.sizeBytes, 0)
+      totalMovableBytes: folders.reduce((acc, item) => acc + item.sizeBytes, 0),
+      ...(volumeResult.error ? { error: volumeResult.error } : {})
     };
   } catch (err) {
     return createEmptyMoverSnapshot(t("errScanFailed", { error: err instanceof Error ? err.message : String(err) }));
@@ -614,4 +616,130 @@ export async function executeDirectoryMove(
 export async function openMoverFolderLocation(folderPath: string, hostBridge?: DynamicBridge): Promise<boolean> {
   if (!folderPath) return false;
   return showRealItemInFolder(folderPath, hostBridge);
+}
+
+/** 规范化用户输入的 Windows 目录路径（统一反斜杠、去除末尾分隔符） */
+function formatWinDirPath(value: string): string {
+  const unified = trimTrailingSeparators(value).replace(/\//g, "\\");
+  return unified.startsWith("\\\\")
+    ? `\\\\${unified.slice(2).replace(/\\+/g, "\\")}`
+    : unified.replace(/\\+/g, "\\");
+}
+
+function buildCustomFolderId(folderPath: string): string {
+  const slug = normalizeWinPath(folderPath).replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "");
+  return `mover_custom_${slug || "dir"}`;
+}
+
+/**
+ * 校验并扫描单个自定义 C 盘目录：
+ * ① 必须位于 C 盘子目录（拒绝 C:\ 根目录与非 C 盘）；
+ * ② 拒绝 FORBIDDEN_TARGET_PATTERN 系统目录；
+ * ③ 按 normalizeWinPath 去重；
+ * ④ 调用 readSourceStates 拒绝已是 Junction 的目录；
+ * ⑤ 调用 scanRealDirectoryTree 扫描体积返回 MovableFolderItem。
+ */
+export async function validateAndScanCustomFolder(
+  folderPath: string,
+  existingFolders: MovableFolderItem[],
+  hostOverride?: DynamicBridge
+): Promise<{ ok: true; item: MovableFolderItem } | { ok: false; error: string }> {
+  const formatted = formatWinDirPath(folderPath);
+  if (!/^c:\\[^\\]/i.test(formatted)) {
+    return { ok: false, error: t("errCustomMustBeCSubdir") };
+  }
+  if (FORBIDDEN_TARGET_PATTERN.test(formatted)) {
+    return { ok: false, error: t("forbiddenReason") };
+  }
+  const normalized = normalizeWinPath(formatted);
+  if ((existingFolders || []).some((item) => normalizeWinPath(item.sourcePath) === normalized)) {
+    return { ok: false, error: t("errCustomAlreadyAdded", { path: formatted }) };
+  }
+
+  const states = await readSourceStates([formatted], hostOverride, { skipSize: true });
+  if (!states.ok) {
+    return {
+      ok: false,
+      error: states.error ? t("errSourceStateUnknown", { error: states.error }) : t("errReadFailed")
+    };
+  }
+  const sourceState = states.map.get(normalized);
+  if (!sourceState) {
+    return { ok: false, error: t("detailSourceMissingSkip") };
+  }
+  if (sourceState.isJunction === true) {
+    return { ok: false, error: t("detailAlreadyJunction") };
+  }
+
+  const scan = await scanRealDirectoryTree(formatted, MOVER_SCAN_OPTIONS, hostOverride);
+  if (scan.missing) {
+    return { ok: false, error: t("detailSourceMissingSkip") };
+  }
+  if (scan.error) {
+    return { ok: false, error: t("errScanFailed", { error: scan.error }) };
+  }
+  const isApproximate = Boolean(
+    scan.truncated ||
+      scan.approximate ||
+      scan.subdirs?.some((sub) => sub.approximate === true)
+  );
+  const name = formatted.split("\\").pop() || formatted;
+  return {
+    ok: true,
+    item: {
+      id: buildCustomFolderId(formatted),
+      name,
+      sourcePath: formatted,
+      category: "custom",
+      categoryName: t("catCustomName"),
+      sizeBytes: scan.totalBytes,
+      fileCount: Math.max(scan.totalFiles, scan.files.length),
+      ...(isApproximate ? { isApproximate: true } : {})
+    }
+  };
+}
+
+/**
+ * 通过系统目录选择框添加自定义 C 盘待搬家目录，执行严格安全校验并扫描真实体积。
+ */
+export async function pickAndScanCustomFolder(
+  existingFolders: MovableFolderItem[],
+  hostOverride?: DynamicBridge
+): Promise<{ ok: true; item: MovableFolderItem } | { ok: false; canceled?: boolean; error?: string }> {
+  const picked = await callHostTransport<{ canceled?: boolean; folderPath?: string; path?: string }>(
+    "window_show_select_folder_dialog",
+    { title: t("addCustomFolderDialogTitle"), defaultPath: "C:\\" },
+    hostOverride
+  );
+  if (!picked.ok) {
+    return { ok: false, error: resolveErrorMessage(picked, t("errOpenFolderDialog")) };
+  }
+  if (picked.data?.canceled) {
+    return { ok: false, canceled: true };
+  }
+  const rawPath = String(picked.data?.folderPath || picked.data?.path || "").trim();
+  if (!rawPath) {
+    return { ok: false, canceled: true };
+  }
+  return validateAndScanCustomFolder(rawPath, existingFolders, hostOverride);
+}
+
+/**
+ * 重新扫描会话级保留的自定义目录，自动跳过已被迁移为联接或不再合法的目录。
+ */
+export async function rescanCustomFolders(
+  customPaths: string[],
+  existingFolders: MovableFolderItem[],
+  hostOverride?: DynamicBridge
+): Promise<MovableFolderItem[]> {
+  const added: MovableFolderItem[] = [];
+  const combined = [...(existingFolders || [])];
+  for (const rawPath of customPaths) {
+    const res = await validateAndScanCustomFolder(rawPath, combined, hostOverride);
+    if (res.ok) {
+      added.push(res.item);
+      combined.push(res.item);
+    }
+  }
+  return added;
 }

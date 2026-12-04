@@ -1,9 +1,9 @@
 {
   "id": "text-formatter",
-  "name": "文本排版",
-  "version": "1.0.10",
+  "name": "文本排版与转换",
+  "version": "1.0.11",
   "minAppVersion": "1.1.8.0",
-  "description": "中英文混排自动加空格、中英标点互转、全半角转换、大小写转换与清除多余空行空白",
+  "description": "中英文混排自动加空格、中英标点与全半角互转、大小写与代码命名风格转换、行去重排序、中文简繁互转与清除多余空行空白",
   "author": "ZTools Team",
   "category": [
     "办公效率"
@@ -33,7 +33,7 @@
   "i18n": {
     "en-US": {
       "name": "Text Formatter",
-      "description": "Auto-space CJK and Latin text, convert punctuation and full/half-width characters, transform letter casing, and clean extra blank lines or whitespace.",
+      "description": "Auto-space CJK and Latin text, convert punctuation and full/half-width characters, transform letter casing and naming styles, deduplicate/sort lines, convert Simplified/Traditional Chinese, and clean extra whitespace.",
       "keywords": [
         "text",
         "format",
@@ -44,7 +44,6 @@
         "text formatter",
         "format text",
         "deduplicate lines",
-        "word count",
         "case converter",
         "clean text",
         "sort lines",
@@ -69,12 +68,14 @@
     }
   ],
   "keywords": [
+    "文本排版与转换",
+    "简繁转换",
+    "行排序",
     "文本排版",
     "文案排版",
     "中英文加空格",
     "去空行",
     "去重行",
-    "字数统计",
     "大小写转换",
     "整理文本",
     "排版工具"

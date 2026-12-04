@@ -1,7 +1,7 @@
 {
   "id": "pomodoro-focus",
-  "name": "番茄倒数",
-  "version": "1.0.8",
+  "name": "番茄专注与倒数日",
+  "version": "1.0.9",
   "description": "25 分钟番茄专注与短长休息，离页继续计时、重启恢复状态；本地保存重要日程倒数日并发送系统通知",
   "author": "ZTools Team",
   "category": [
@@ -64,7 +64,7 @@
   "defaultLocale": "zh-CN",
   "i18n": {
     "en-US": {
-      "name": "Pomodoro & Countdown",
+      "name": "Pomodoro & Countdowns",
       "description": "25-minute Pomodoro focus timer with short/long breaks that persists across page switches and restarts, plus local event countdowns with system notifications.",
       "keywords": [
         "pomodoro",
@@ -121,6 +121,8 @@
     }
   ],
   "keywords": [
+    "番茄专注与倒数日",
+    "番茄钟与倒数日",
     "番茄钟",
     "倒计时",
     "专注",

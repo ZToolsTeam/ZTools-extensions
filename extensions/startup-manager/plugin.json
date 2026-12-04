@@ -2,7 +2,7 @@
   "id": "startup-manager",
   "name": "启动管理",
   "description": "跨端统一管理开机启动项、后台服务与计划任务；Windows 基于 StartupApproved 12 字节机制，macOS 基于 launchd，修改前自动保存可恢复记录",
-  "version": "1.0.10",
+  "version": "1.0.11",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",

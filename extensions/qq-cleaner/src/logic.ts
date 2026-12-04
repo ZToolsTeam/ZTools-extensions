@@ -88,6 +88,7 @@ export interface QQScanSnapshot {
   totalScannableBytes: number
   protectedDbBytes: number
   error?: string
+  truncatedDirCount: number
 }
 
 export interface QQCleanupResult {
@@ -834,7 +835,8 @@ export async function fetchQQCleanSnapshot(hostOverride?: Record<string, unknown
     allFiles,
     totalScannableBytes,
     protectedDbBytes,
-    error: scanner.error
+    error: scanner.error,
+    truncatedDirCount: scanner.truncatedCount
   }
 }
 

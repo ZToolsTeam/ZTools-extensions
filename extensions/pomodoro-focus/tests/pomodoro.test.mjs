@@ -20,8 +20,8 @@ const refresh = async v => { await v.tree().props.filterBar.actions[0].onAction(
 const save = async form => { await form.run(null, '保存倒数日') }
 const item = () => ({ id: 'a', title: '工作上线', targetDate: '2028-02-29', category: 'work', isRecurring: false, createdAt: 1000 })
 
-test('真实 SDK 首屏无假日程和假完成数，主次动作及暂停继续均以宿主回执为准', async () => {
-  const v = await open(); assert.equal(v.tree().props.isShowingDetail, false); assert.match(v.text(), /累计完成 0/); assert.match(v.text(), /还没有倒数日/); assert.doesNotMatch(v.text(), /ZTools 2.0|发薪日与绩效/)
+test('真实 SDK 首屏无假日程和假完成数，无倒数日时不渲染空分组，主次动作及暂停继续均以宿主回执为准', async () => {
+  const v = await open(); assert.equal(v.tree().props.isShowingDetail, false); assert.match(v.text(), /累计完成 0/); assert.doesNotMatch(v.text(), /重要倒数日 \(0\)|empty-countdowns/); assert.ok(v.actions(null).some(a => a.props.title === '新建倒数日')); assert.doesNotMatch(v.text(), /ZTools 2.0|发薪日与绩效/)
   await v.run(v.item('pomodoro-timer'), '开始 25 分钟专注'); assert.equal(state.status, 'running'); assert.equal(host.ipcCalls.find(([m]) => m === 'focus_start')[1].mode, 'pomodoro')
   await v.run(v.item('pomodoro-timer'), '暂停专注'); assert.match(v.text(), /专注已暂停/)
   await v.run(v.item('pomodoro-timer'), '继续专注'); assert.match(v.text(), /专注进行中/)
@@ -39,11 +39,11 @@ test('倒数日完整创建、编辑、筛选、复制、确认删除与空列�
   const v = await open(); await v.tree().props.filterBar.actions[1].onAction(); const form = await mountPushed(host); views.push(form)
   await form.fill('title', '项目上线'); await form.fill('targetDate','2028-02-29'); await save(form)
   let saved = await loadCountdowns(); assert.equal(saved.length, 1); assert.equal(saved[0].title, '项目上线'); assert.match(v.text(), /项目上线/)
-  await v.search('不匹配'); assert.match(v.text(), /没有匹配/); await v.search(''); await v.run(v.item(saved[0].id), '复制天数摘要'); assert.match(host.clipboard.text, /项目上线/)
+  await v.search('不匹配'); assert.doesNotMatch(v.text(), /重要倒数日 \(0\)|empty-countdowns/); assert.equal(v.items().some(i => i.props.id === saved[0].id), false); await v.search(''); await v.run(v.item(saved[0].id), '复制天数摘要'); assert.match(host.clipboard.text, /项目上线/)
   await v.run(v.item(saved[0].id), '编辑倒数日'); const edit = await mountPushed(host); views.push(edit); await edit.fill('title','新的上线'); await save(edit); saved = await loadCountdowns(); assert.equal(saved[0].title,'新的上线')
   host.setConfirm(false); await v.run(v.item(saved[0].id), '删除倒数日'); assert.equal((await loadCountdowns()).length,1)
   host.setConfirm(true); await v.run(v.item(saved[0].id), '删除倒数日'); assert.deepEqual(await loadCountdowns(),[])
-  const reopened = await open(); assert.match(reopened.text(), /还没有倒数日/); assert.equal(host.storage.get(COUNTDOWN_STORAGE_KEY),'[]')
+  const reopened = await open(); assert.doesNotMatch(reopened.text(), /重要倒数日 \(0\)|empty-countdowns/); assert.equal(host.storage.get(COUNTDOWN_STORAGE_KEY),'[]')
 })
 test('损坏数据、读取或保存失败不重置存储，也不报保存成功', async () => {
   host.storage.set(COUNTDOWN_STORAGE_KEY,'{"broken":true}'); const v = await open(); assert.match(v.text(), /存储损坏/); const original = host.storage.get(COUNTDOWN_STORAGE_KEY)

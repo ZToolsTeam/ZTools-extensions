@@ -49,6 +49,7 @@ export default function QQCleanerCommand() {
   const [protectedDbBytes, setProtectedDbBytes] = useState(0)
   const [isLoading, setIsLoading] = useState(inRealHost)
   const [scanError, setScanError] = useState('')
+  const [truncatedDirCount, setTruncatedDirCount] = useState(0)
   const [checkedFilePaths, setCheckedFilePaths] = useState<string[]>([])
 
   const q = searchText.trim().toLowerCase()
@@ -65,18 +66,28 @@ export default function QQCleanerCommand() {
     }
     try {
       const snap = await fetchQQCleanSnapshot()
-      setCategories(snap.categories.map(c => ({ ...c, name: stripLeadingSymbols(c.name) })))
+      const normalizedCategories = snap.categories.map(c => ({ ...c, name: stripLeadingSymbols(c.name) }))
+      const nextVisibleCategories = normalizedCategories.filter(cat => cat.files.length > 0 || cat.totalSizeBytes > 0)
+      const nextGroupId =
+        selectedGroupId !== 0 && nextVisibleCategories.some(cat => cat.groupId === selectedGroupId)
+          ? selectedGroupId
+          : 0
+      setCategories(normalizedCategories)
       setAllFiles(snap.allFiles)
       setAccountStats(snap.accountStats)
       setProtectedDbBytes(snap.protectedDbBytes)
       setScanError(snap.error || '')
+      setTruncatedDirCount(snap.truncatedDirCount || 0)
+      if (nextGroupId !== selectedGroupId) {
+        setSelectedGroupId(nextGroupId)
+      }
       if (options.keepSelection) {
         const existing = new Set(snap.allFiles.filter(f => !f.isProtected).map(f => f.path))
         setCheckedFilePaths(prev => prev.filter(p => existing.has(p)))
       } else {
         const visible = filterQQFiles(snap.allFiles, {
           accountId: selectedAccount,
-          groupId: selectedGroupId,
+          groupId: nextGroupId,
           query: q
         }).slice(0, QQ_FILE_DISPLAY_LIMIT)
         setCheckedFilePaths(pickDefaultCheckedPaths(visible, snap.categories))
@@ -93,6 +104,7 @@ export default function QQCleanerCommand() {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       setScanError(message)
+      setTruncatedDirCount(0)
       showToast({ style: Toast.Style.Failure, title: t('scanFailedToast'), message })
     } finally {
       setIsLoading(false)
@@ -103,9 +115,19 @@ export default function QQCleanerCommand() {
     refreshScan()
   }, [])
 
+  const visibleCategories = categories.filter(cat => cat.files.length > 0 || cat.totalSizeBytes > 0)
+  const effectiveGroupId =
+    selectedGroupId !== 0 && visibleCategories.some(cat => cat.groupId === selectedGroupId) ? selectedGroupId : 0
+
+  useEffect(() => {
+    if (selectedGroupId !== 0 && effectiveGroupId === 0) {
+      setSelectedGroupId(0)
+    }
+  }, [selectedGroupId, effectiveGroupId])
+
   const filteredFiles = filterQQFiles(allFiles, {
     accountId: selectedAccount,
-    groupId: selectedGroupId,
+    groupId: effectiveGroupId,
     query: q
   })
   const visibleFiles = filteredFiles.slice(0, QQ_FILE_DISPLAY_LIMIT)
@@ -127,7 +149,7 @@ export default function QQCleanerCommand() {
   const currentCategoryCheckedCount = filteredFiles.filter(
     f => !f.isProtected && f.groupId !== 999 && checkedSet.has(f.path)
   ).length
-  const isCategoryFiltered = selectedGroupId !== 0 || Boolean(q)
+  const isCategoryFiltered = effectiveGroupId !== 0 || Boolean(q)
 
   function toggleSingleFileCheck(file: QQScannedFileEntry, nextChecked?: boolean) {
     if (file.isProtected || file.groupId === 999) {
@@ -297,7 +319,7 @@ export default function QQCleanerCommand() {
     })
   })
 
-  const activeCategory = categories.find(c => c.groupId === selectedGroupId)
+  const activeCategory = visibleCategories.find(c => c.groupId === effectiveGroupId)
   const rightTitle = activeCategory
     ? t('rightTitleCategory', { name: activeCategory.name })
     : t('rightTitleAll')
@@ -331,13 +353,13 @@ export default function QQCleanerCommand() {
     filterBar: {
       summaryText: scanError
         ? t('summaryIncomplete', { error: scanError })
-        : t('summaryReady', {
+        : `${t('summaryReady', {
             scope: selectedAccount === 'ALL' ? t('allAccountsLabel') : selectedAccount,
             scannable: formatBytes(totalScannable),
             count: targetFiles.length,
             bytes: formatBytes(targetBytes),
             protected: formatBytes(protectedDbBytes)
-          }),
+          })}${truncatedDirCount > 0 ? t('sampledNotice') : ''}`,
       actions: [
         {
           id: 'qq-act-clean',
@@ -387,23 +409,27 @@ export default function QQCleanerCommand() {
           })
         ]
       }),
-      List.Section({
-        title: t('groupsSection'),
-        children: categories.map(cat => {
-          const isProtected = cat.groupId === 999
-          const checkedInGroup = targetFiles.filter(f => f.groupId === cat.groupId).length
-          return List.Item({
-            id: `qq-nav-group-${cat.groupId}`,
-            title: cat.shortName,
-            subtitle: isProtected
-              ? t('protectedGroupSub')
-              : t('groupCountSub', { total: cat.files.length, checked: checkedInGroup }),
-            icon: { source: isProtected ? Icon.Lock : Icon.Folder },
-            accessories: [{ text: formatBytes(cat.totalSizeBytes) }],
-            onSelect: () => setSelectedGroupId(cat.groupId)
-          })
-        })
-      })
+      ...(visibleCategories.length > 0
+        ? [
+            List.Section({
+              title: t('groupsSection'),
+              children: visibleCategories.map(cat => {
+                const isProtected = cat.groupId === 999
+                const checkedInGroup = targetFiles.filter(f => f.groupId === cat.groupId).length
+                return List.Item({
+                  id: `qq-nav-group-${cat.groupId}`,
+                  title: cat.shortName,
+                  subtitle: isProtected
+                    ? t('protectedGroupSub')
+                    : t('groupCountSub', { total: cat.files.length, checked: checkedInGroup }),
+                  icon: { source: isProtected ? Icon.Lock : Icon.Folder },
+                  accessories: [{ text: formatBytes(cat.totalSizeBytes) }],
+                  onSelect: () => setSelectedGroupId(cat.groupId)
+                })
+              })
+            })
+          ]
+        : [])
     ]
   })
 }

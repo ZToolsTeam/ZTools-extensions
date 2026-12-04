@@ -48,7 +48,8 @@ test('表单粘贴 HOTP 链接：错误显示在密钥框，不自动填写，�
   assert.equal(readMain(), undefined, 'HOTP 账号不写入存储')
   assert.equal(host.pushed.length, 1, '表单保持打开')
   assert.match(host.lastToast().message, /HOTP/)
-  assert.equal(view.items()[0].props.id, 'empty-auth')
+  assert.equal(view.items().length, 0)
+  assert.ok(view.emptyView())
 
   // 换成 TOTP 链接后错误消失并可以保存
   await form.fill('secret', 'otpauth://totp/Bank:bob?secret=JBSWY3DPEHPK3PXP&issuer=Bank')
@@ -66,14 +67,15 @@ test('存储值不是 JSON：提示无法读取并备份原值，用户确认前
   putRaw('{not json')
   const view = await mount(GoogleAuthCommand)
   await tick()
-  const item = view.items()[0]
-  assert.equal(item.props.title, '已保存的账号数据无法读取')
-  assert.notEqual(item.props.title, '还没有 2FA 账号')
+  const empty = view.emptyView()
+  assert.equal(view.items().length, 0)
+  assert.equal(empty.props.title, '已保存的账号数据无法读取')
+  assert.notEqual(empty.props.title, '还没有 2FA 账号')
   assert.ok(failures().some((t) => t.title === '已保存的账号数据无法读取'), '弹出失败提示')
   const [backup] = backupKeys()
   assert.equal(backup, corruptBackupKey('{not json'))
   assert.equal(JSON.parse(ss.secure.get(backup)), '{not json', '原值原样备份')
-  assert.match(item.props.subtitle, /已备份/)
+  assert.match(empty.props.description, /已备份/)
 
   // 取消确认：不打开表单，原值不变
   host.setConfirm(false)
@@ -84,7 +86,7 @@ test('存储值不是 JSON：提示无法读取并备份原值，用户确认前
 
   // 确认后才允许添加，新列表替换主键，备份仍保留
   host.setConfirm(true)
-  await view.run(item, '放弃损坏数据并添加账号')
+  await view.run(null, '放弃损坏数据并添加账号')
   const form = await mountPushed(host)
   await form.fill('name', 'victim')
   await form.fill('secret', 'JBSWY3DPEHPK3PXP')
@@ -110,9 +112,11 @@ test('[故障注入] 读取失败：显示失败原因，禁止添加与删除�
   ss.faults.get = new Error('LevelDB 被占用')
   const view = await mount(GoogleAuthCommand)
   await tick()
-  const item = view.items()[0]
-  assert.equal(item.props.title, '读取已保存的账号失败')
-  assert.match(item.props.subtitle, /LevelDB 被占用/)
+  const empty = view.emptyView()
+  assert.equal(view.items().length, 0)
+  assert.equal(empty.props.title, '读取已保存的账号失败')
+  assert.match(empty.props.description, /LevelDB 被占用/)
+  assert.equal(view.actions(null)[0].props.title, '重新读取已保存的账号')
 
   await view.run(null, '添加 2FA 账号')
   assert.equal(host.pushed.length, 0, '读取失败时不打开添加表单')
@@ -120,7 +124,7 @@ test('[故障注入] 读取失败：显示失败原因，禁止添加与删除�
   assert.deepEqual(JSON.parse(readMain()), saved, '原数据未被覆盖')
 
   ss.faults.get = null
-  await view.run(item, '重新读取已保存的账号')
+  await view.run(null, '重新读取已保存的账号')
   await tick()
   assert.ok(view.items()[0].props.title.startsWith('keep'))
   view.unmount()
@@ -133,8 +137,10 @@ test('[时序] 读取尚未完成时添加被拒绝，之后保存不会用空�
   let release
   ss.faults.statusGate = new Promise((resolve) => (release = resolve))
   const view = await mount(GoogleAuthCommand)
-  assert.equal(view.items()[0].props.title, '正在读取已保存的账号…')
-  assert.match(view.items()[0].props.subtitle, /系统授权弹窗/)
+  assert.equal(view.tree().props.isLoading, true)
+  assert.equal(view.items().length, 0)
+  assert.equal(view.emptyView().props.title, '正在读取已保存的账号…')
+  assert.match(view.emptyView().props.description, /系统授权弹窗/)
   await view.run(null, '添加 2FA 账号')
   assert.equal(host.pushed.length, 0, '读取中不打开添加表单')
   assert.match(host.lastToast().title, /正在读取/)

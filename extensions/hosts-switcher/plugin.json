@@ -1,7 +1,7 @@
 {
   "id": "hosts-switcher",
-  "name": "域名映射",
-  "version": "1.0.12",
+  "name": "Hosts 切换",
+  "version": "1.0.13",
   "description": "保存并切换多套 Hosts 方案；写入前预览、校验与备份，经受控提权写应用并支持读回核验与恢复",
   "author": "ZTools Team",
   "category": [
@@ -34,6 +34,7 @@
       "code": "hosts-all",
       "explain": "查看全部 Hosts 方案、当前激活状态与系统 hosts 合并预览",
       "cmds": [
+        "hosts管理",
         "hosts",
         "hosts切换",
         "域名映射",
@@ -45,9 +46,8 @@
       "code": "hosts-flush-dns",
       "explain": "经系统授权刷新本机 DNS 解析缓存",
       "cmds": [
-        "刷新dns",
-        "flushdns",
-        "清理dns缓存"
+        "清理dns缓存",
+        "刷新hosts缓存"
       ]
     },
     {
@@ -75,7 +75,6 @@
         "hosts switcher",
         "local dns",
         "etc hosts",
-        "flush dns",
         "switch hosts"
       ],
       "features": {
@@ -91,9 +90,8 @@
         "hosts-flush-dns": {
           "explain": "Flush local DNS resolver cache with system authorization",
           "cmds": [
-            "flush dns",
-            "flushdns",
-            "clear dns"
+            "clear dns",
+            "flush hosts cache"
           ]
         },
         "hosts-new-profile": {
@@ -121,13 +119,13 @@
     }
   ],
   "keywords": [
+    "Hosts切换",
     "hosts",
     "域名映射",
     "改hosts",
     "切换hosts",
     "本地域名",
     "屏蔽域名",
-    "刷新dns",
     "hosts管理"
   ]
 }

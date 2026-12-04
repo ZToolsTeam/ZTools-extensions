@@ -131,12 +131,18 @@ function normalizeMethodParams(method: string, params: Record<string, unknown>):
   if (!params || typeof params !== 'object') return {}
   const next = { ...params }
   if (method === 'system_get_disk_usage') {
-    const rawDrive = String(next.drive || next.path || 'C:\\').trim()
-    if (rawDrive.startsWith('/')) {
-      next.drive = rawDrive
+    const rawValue = next.drive ?? next.path
+    if (typeof rawValue === 'string' && rawValue.trim()) {
+      const rawDrive = rawValue.trim()
+      if (rawDrive.startsWith('/')) {
+        next.drive = rawDrive
+      } else {
+        const match = rawDrive.match(/^([A-Za-z]):/)
+        next.drive = match ? `${match[1].toUpperCase()}:\\` : rawDrive.replace(/\//g, '\\')
+      }
     } else {
-      const match = rawDrive.match(/^([A-Za-z]):/)
-      next.drive = match ? `${match[1].toUpperCase()}:\\` : rawDrive.replace(/\//g, '\\')
+      // 省略 drive 时交给主进程按当前平台自动解析默认系统卷（Windows 为 SystemDrive，POSIX 为 '/'）
+      delete next.drive
     }
     delete next.path
   }
@@ -324,78 +330,74 @@ export async function callHostTransport<T = DynamicBridge>(
 
 export interface RealDiskDriveInfo {
   drive: string
+  label?: string
+  fileSystem?: string
+  capacityGroup?: string
   totalBytes: number
   usedBytes: number
   availableBytes: number
   usagePercent: number
 }
 
+function normalizeDriveFilterKey(value: string): string {
+  const raw = String(value || '').trim()
+  if (!raw) return ''
+  if (raw.startsWith('/')) return raw.replace(/\/+$/, '') || '/'
+  const match = raw.match(/^([A-Za-z]):?[\\/]?$/)
+  return match ? `${match[1].toUpperCase()}:` : raw.toUpperCase()
+}
+
 /**
- * 探测本机全部真实挂载磁盘分区 (C:\ ~ Z:\ 或 macOS/POSIX 挂载点 '/')
+ * 通过宿主 `system_list_volumes` 枚举本机真实已挂载卷，严禁盲猜盘符调用 `system_get_disk_usage`。
+ * 若传入非空 `candidateLetters`，仅对宿主返回的真实卷做过滤，绝不向不存在的盘符发起探测。
  */
 export async function probeRealDiskDrives(
-  candidateLetters: string[] = ['C', 'D', 'E', 'F', 'G'],
+  candidateLetters?: string[],
   hostOverride?: DynamicBridge
 ): Promise<RealDiskDriveInfo[]> {
-  const drives: RealDiskDriveInfo[] = []
-  const results = await Promise.all(
-    candidateLetters.map(async (letter) => {
-      const raw = String(letter || '').trim()
-      const isPosix = raw.startsWith('/')
-      const drivePath = isPosix ? raw : `${raw.replace(/:\\?$/, '').toUpperCase()}:\\`
-      const res = await callHostTransport<{
-        total: number
-        used: number
-        available: number
-        free?: number
-        percent: number
-      }>('system_get_disk_usage', { drive: drivePath }, hostOverride)
-      if (res.ok && res.data && typeof res.data.total === 'number' && res.data.total > 0) {
-        const availableBytes =
-          typeof res.data.available === 'number'
-            ? res.data.available
-            : typeof res.data.free === 'number'
-            ? res.data.free
-            : Math.max(0, res.data.total - res.data.used)
-        return {
-          drive: isPosix ? raw : `${raw.replace(/:\\?$/, '').toUpperCase()}:`,
-          totalBytes: res.data.total,
-          usedBytes: res.data.used,
-          availableBytes,
-          usagePercent: res.data.percent
-        }
-      }
-      return null
-    })
-  )
-
-  for (const item of results) {
-    if (item) drives.push(item)
+  const res = await callHostTransport<{ volumes?: unknown[] }>('system_list_volumes', {}, hostOverride)
+  if (!res.ok || !Array.isArray(res.data?.volumes)) {
+    return []
   }
 
-  if (drives.length === 0 && !candidateLetters.includes('/')) {
-    const posixRes = await callHostTransport<{
-      total: number
-      used: number
-      available: number
-      free?: number
-      percent: number
-    }>('system_get_disk_usage', { drive: '/' }, hostOverride)
-    if (posixRes.ok && posixRes.data && typeof posixRes.data.total === 'number' && posixRes.data.total > 0) {
-      const availableBytes =
-        typeof posixRes.data.available === 'number'
-          ? posixRes.data.available
-          : typeof posixRes.data.free === 'number'
-          ? posixRes.data.free
-          : Math.max(0, posixRes.data.total - posixRes.data.used)
-      drives.push({
-        drive: '/',
-        totalBytes: posixRes.data.total,
-        usedBytes: posixRes.data.used,
-        availableBytes,
-        usagePercent: posixRes.data.percent
-      })
+  const filterSet =
+    Array.isArray(candidateLetters) && candidateLetters.length > 0
+      ? new Set(candidateLetters.map(normalizeDriveFilterKey).filter(Boolean))
+      : null
+
+  const drives: RealDiskDriveInfo[] = []
+  for (const item of res.data.volumes) {
+    if (!item || typeof item !== 'object') continue
+    const v = item as Record<string, unknown>
+    const volumePath = typeof v.path === 'string' ? v.path.trim() : ''
+    const total = Number(v.totalBytes)
+    const used = Number(v.usedBytes)
+    const available = Number(v.availableBytes)
+    if (
+      !volumePath ||
+      !Number.isFinite(total) ||
+      total <= 0 ||
+      !Number.isFinite(used) ||
+      used < 0 ||
+      !Number.isFinite(available) ||
+      available < 0
+    ) {
+      continue
     }
+    const normalizedDrive = volumePath.replace(/^([A-Za-z]:)[\\/]$/, '$1')
+    if (filterSet && !filterSet.has(normalizeDriveFilterKey(normalizedDrive))) {
+      continue
+    }
+    drives.push({
+      drive: normalizedDrive,
+      label: typeof v.label === 'string' && v.label.trim() ? v.label.trim() : volumePath,
+      fileSystem: typeof v.fileSystem === 'string' ? v.fileSystem.trim() : '',
+      capacityGroup: typeof v.capacityGroup === 'string' && v.capacityGroup.trim() ? v.capacityGroup.trim() : volumePath,
+      totalBytes: total,
+      usedBytes: used,
+      availableBytes: available,
+      usagePercent: Math.round((used / total) * 100)
+    })
   }
 
   return drives
@@ -513,6 +515,8 @@ export interface ScanDirectoryTreeOptions {
   ignoreMissing?: boolean
   /** Top-N 保留与排序方式：默认按体积降序，下载/录屏等时效场景可传 mtime-desc */
   sortBy?: 'size-desc' | 'mtime-desc'
+  /** 仅当调用方确认目标目录已通过系统对话框获得宿主授权时，才允许在 dir: 扫描不可用后回落至 filesystem_get_directory_contents */
+  allowAuthorizedFsFallback?: boolean
   hostOverride?: DynamicBridge
 }
 
@@ -643,19 +647,26 @@ function isMissingDirectoryError(res: { error?: string; errorCode?: string; erro
   return /Directory does not exist|ENOENT/i.test(msg)
 }
 
-/** 一次界面扫描的错误汇总；多个目录并行扫描时保留可读目录的结果。 */
+/** 一次界面扫描的错误与抽样截断汇总；多个目录并行扫描时保留可读目录的结果。 */
 export function createDirectoryScanner(hostOverride?: DynamicBridge) {
   const failures = new Map<string, string>()
+  const truncatedDirs = new Set<string>()
   return {
     async scan(dir: string, options: number | ScanDirectoryTreeOptions = 160) {
       const result = await scanRealDirectoryTree(dir, options, hostOverride)
       const ignoreMissing = typeof options === 'object' && options !== null && options.ignoreMissing === true
-      const error =
-        result.missing && ignoreMissing
-          ? ''
-          : result.error || (result.truncated || result.approximate ? ipcStrings().scanIncomplete : '')
-      if (error) failures.set(dir, error)
-      else failures.delete(dir)
+      const error = result.missing && ignoreMissing ? '' : (result.error || '')
+      if (error) {
+        failures.set(dir, error)
+        truncatedDirs.delete(dir)
+      } else {
+        failures.delete(dir)
+        if (result.truncated || result.approximate) {
+          truncatedDirs.add(dir)
+        } else {
+          truncatedDirs.delete(dir)
+        }
+      }
       return result
     },
     get error(): string | undefined {
@@ -663,6 +674,10 @@ export function createDirectoryScanner(hostOverride?: DynamicBridge) {
       const s = ipcStrings()
       const details = [...failures].slice(0, 3).map(([dir, error]) => `${dir}${s.dirErrorColon}${error}`).join(s.dirEntrySep)
       return s.dirReadFailed(details, Math.max(0, failures.size - 3))
+    },
+    /** 仅因大目录条目上限抽样截断（且无真实读取错误）的目录数量 */
+    get truncatedCount(): number {
+      return truncatedDirs.size
     }
   }
 }
@@ -782,25 +797,29 @@ async function scanDirectoryTreeWithError(
       }
     }
 
-    // 深度扫描失败或回执无效时，仅以一级目录读取补回可见结果；不冒充完整目录树。
-    const listing = await listDirectoryViaFilesystem(targetDir, hostOverride, { withSizes: true, limit: safeLimit })
-    if (listing.ok && listing.entries.length > 0) {
-      const files: RealIndexedFileEntry[] = []
-      let totalBytes = 0
-      for (const entry of listing.entries) {
-        if (filterExt instanceof RegExp && !filterExt.test(entry.name) && !filterExt.test(entry.ext)) {
-          continue
+    // 默认禁止自动回落至 filesystem_get_directory_contents，避免对未获对话框授权的系统/业务目录刷出 PERMISSION_DENIED；
+    // 仅当调用方显式声明目标目录已授权（allowAuthorizedFsFallback: true）时才回落。
+    if (opts.allowAuthorizedFsFallback === true) {
+      const listing = await listDirectoryViaFilesystem(targetDir, hostOverride, { withSizes: true, limit: safeLimit })
+      if (listing.ok && listing.entries.length > 0) {
+        const files: RealIndexedFileEntry[] = []
+        let totalBytes = 0
+        for (const entry of listing.entries) {
+          if (filterExt instanceof RegExp && !filterExt.test(entry.name) && !filterExt.test(entry.ext)) {
+            continue
+          }
+          files.push(entry)
+          totalBytes += entry.isDir ? 0 : entry.size
         }
-        files.push(entry)
-        totalBytes += entry.isDir ? 0 : entry.size
+        const incomplete = listing.entries.some(entry => entry.isDir) || listing.entries.length >= safeLimit
+        return {
+          scan: makeScanResult(files, files.filter(file => !file.isDir).length, totalBytes, [], { approximate: incomplete }),
+          ...(incomplete ? { error: res.error || ipcStrings().deepScanUnavailable } : {})
+        }
       }
-      const incomplete = listing.entries.some(entry => entry.isDir) || listing.entries.length >= safeLimit
-      return {
-        scan: makeScanResult(files, files.filter(file => !file.isDir).length, totalBytes, [], { approximate: incomplete }),
-        ...(incomplete ? { error: res.error || ipcStrings().deepScanUnavailable } : {})
-      }
+      return listing.ok ? { scan: empty } : { scan: empty, error: listing.error || 'DIRECTORY_READ_FAILED' }
     }
-    return listing.ok ? { scan: empty } : { scan: empty, error: listing.error || 'DIRECTORY_READ_FAILED' }
+    return { scan: empty, error: res.error || ipcStrings().deepScanUnavailable }
   } catch (error) {
     return { scan: empty, error: error instanceof Error ? error.message : String(error) }
   }
@@ -822,6 +841,8 @@ export interface RealDirectChildrenResult {
   entries: RealIndexedFileEntry[]
   /** 宿主扫描达到条目上限，可能只返回了部分直接子项 */
   partial: boolean
+  /** 宿主已确认该目录为空（无需再二次调用 filesystem_get_directory_contents 探测） */
+  empty?: boolean
   error?: string
 }
 
@@ -924,27 +945,34 @@ async function listDirectoryViaFilesystem(
  */
 export async function listRealDirectoryContentsResult(
   dirPath: string,
-  hostOverride?: DynamicBridge
+  hostOverride?: DynamicBridge,
+  options: { allowAuthorizedFsFallback?: boolean } = {}
 ): Promise<RealDirectoryListingResult> {
   if (!dirPath || !dirPath.trim()) return { entries: [], error: 'EMPTY_DIRECTORY_PATH' }
   const targetDir = dirPath.trim()
 
-  if (!hostOverride && isRealElectronHost()) {
-    const tree = await scanRealDirectoryTree(targetDir, 60)
-    const paths: string[] = []
-    for (const s of tree.subdirs) {
-      if (s.path) paths.push(s.path)
-    }
-    for (const f of tree.files) {
-      if (f.path) paths.push(f.path)
-    }
-    if (paths.length > 0) return { entries: Array.from(new Set(paths)) }
+  const { scan: tree, error } = await scanDirectoryTreeWithError(targetDir, {
+    maxFiles: 60,
+    hostOverride,
+    ...(options.allowAuthorizedFsFallback ? { allowAuthorizedFsFallback: true } : {})
+  })
+  const paths: string[] = []
+  for (const s of tree.subdirs) {
+    if (s.path) paths.push(s.path)
   }
+  for (const f of tree.files) {
+    if (f.path) paths.push(f.path)
+  }
+  if (paths.length > 0) return { entries: Array.from(new Set(paths)) }
+  if (!error) return { entries: [], error: DIRECTORY_EMPTY_OR_UNREADABLE }
 
-  const listing = await listDirectoryViaFilesystem(targetDir, hostOverride)
-  if (!listing.ok) return { entries: [], error: listing.error }
-  if (listing.entries.length === 0) return { entries: [], error: DIRECTORY_EMPTY_OR_UNREADABLE }
-  return { entries: listing.entries.map(e => e.path) }
+  if (options.allowAuthorizedFsFallback === true) {
+    const listing = await listDirectoryViaFilesystem(targetDir, hostOverride)
+    if (!listing.ok) return { entries: [], error: listing.error }
+    if (listing.entries.length === 0) return { entries: [], error: DIRECTORY_EMPTY_OR_UNREADABLE }
+    return { entries: listing.entries.map(e => e.path) }
+  }
+  return { entries: [], error }
 }
 
 /**
@@ -1011,7 +1039,11 @@ export async function listDirectChildren(
     // dir: 扫描只返回了深层文件（直接子文件被 Top-N 截掉），如实标注部分结果
     return { entries: [], partial: true, error: DIRECTORY_EMPTY_OR_UNREADABLE }
   }
-  return { entries: [], partial: false, error: error || DIRECTORY_EMPTY_OR_UNREADABLE }
+  if (!error) {
+    // 宿主明确返回空目录且无错误：直接标注 empty: true，避免调用方再二次调用 filesystem_get_directory_contents
+    return { entries: [], partial: false, empty: true }
+  }
+  return { entries: [], partial: false, error }
 }
 
 /**
@@ -1523,7 +1555,7 @@ export async function invokeHostCapability<T = DynamicBridge>(
   }
 
   if (capability === 'system.info') {
-    const drives = await probeRealDiskDrives(['C', 'D', 'E', 'F'], hostOverride)
+    const drives = await probeRealDiskDrives(undefined, hostOverride)
     return {
       ok: true,
       code: 0,

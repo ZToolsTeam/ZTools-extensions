@@ -339,3 +339,44 @@ test('PIN 保护开关与刷新：透传 requirePin / pin 参数并校验宿主�
   const noHost = await updateLanSharePin(true, '1357')
   assert.equal(noHost.ok, false)
 })
+
+test('回归 [SYS-04]：未手动选网卡时跳过 198.18.* / 169.254.* / 虚拟代理网卡，优先选用真实私网物理网卡', () => {
+  // 场景 1：宿主默认 lanIp 落在 Mihomo 代理网卡 (198.18.0.1)，但列表中有真实 WLAN 物理网卡
+  const proxyFirst = parseLanShareStatus(
+    status({
+      lanIp: '198.18.0.1',
+      primaryIp: '198.18.0.1',
+      interfaces: [
+        { name: 'Mihomo', address: '198.18.0.1', family: 'IPv4', internal: false },
+        { name: 'vEthernet (Default Switch)', address: '172.25.0.1', family: 'IPv4', internal: false },
+        { name: 'WLAN', address: '192.168.1.20', family: 'IPv4', internal: false }
+      ]
+    })
+  )
+  assert.equal(resolveActiveLanIp(proxyFirst), '192.168.1.20', '应自动优先选用真实物理局域网网卡')
+  assert.equal(resolveActiveLanIp(proxyFirst, '198.18.0.1'), '198.18.0.1', '用户主动选择虚拟网卡时应尊重用户选择')
+
+  // 场景 2：宿主默认 lanIp 落在 APIPA (169.254.*) 或 Clash 虚拟网卡，列表中有 10.x 以太网
+  const apipaFirst = parseLanShareStatus(
+    status({
+      lanIp: '169.254.12.34',
+      primaryIp: '169.254.12.34',
+      interfaces: [
+        { name: '以太网 2', address: '169.254.12.34', family: 'IPv4', internal: false },
+        { name: 'Clash', address: '10.0.0.2', family: 'IPv4', internal: false },
+        { name: '以太网', address: '10.10.20.88', family: 'IPv4', internal: false }
+      ]
+    })
+  )
+  assert.equal(resolveActiveLanIp(apipaFirst), '10.10.20.88')
+
+  // 场景 3：仅有虚拟网卡时安全回退到宿主默认地址
+  const onlyVirtual = parseLanShareStatus(
+    status({
+      lanIp: '198.18.0.1',
+      primaryIp: '198.18.0.1',
+      interfaces: [{ name: 'Mihomo', address: '198.18.0.1', family: 'IPv4', internal: false }]
+    })
+  )
+  assert.equal(resolveActiveLanIp(onlyVirtual), '198.18.0.1')
+})

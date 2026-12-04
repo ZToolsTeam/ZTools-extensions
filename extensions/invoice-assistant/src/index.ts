@@ -239,6 +239,10 @@ export function InvoiceAssistantCommand() {
     setIsBusy(true)
     try {
       const res = await exportInvoicesCsv(targets, templateId)
+      if (res.canceled) {
+        showToast({ style: Toast.Style.Success, title: t('toastExportCsvCanceled') })
+        return
+      }
       showToast({
         style: res.ok ? Toast.Style.Success : Toast.Style.Failure,
         title: res.ok ? t('toastExportCsvOk') : t('toastExportCsvFail'),

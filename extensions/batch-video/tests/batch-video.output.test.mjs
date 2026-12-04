@@ -78,3 +78,104 @@ test('batch-video UI: 新宿主上报 geometry/speed 时动态展示字段，nee
     view.unmount()
   }
 })
+
+test('batch-video: PERMISSION_DENIED 立即短路停止探测，未授权父目录跳过预探测，自定义输出目录正常探测与 UI 引导', async () => {
+  // 1. 同目录命中 PERMISSION_DENIED 后立即短路（不进时间戳探测，也不再对同目录第二个文件发探测）
+  const deniedCalls = []
+  const deniedHost = {
+    filesystem_file_exists: async ({ path: p }) => {
+      deniedCalls.push(p)
+      return { success: false, errorCode: 'PERMISSION_DENIED', error: 'Path is not authorized' }
+    },
+    tool_media_transcode_run: async (params) => ({
+      taskId: params.taskId,
+      outputBytes: 4096,
+      durationMs: 200,
+      container: params.container
+    })
+  }
+  const outcomes = await batchVideo.processVideoBatch(
+    [
+      { id: 'v1', path: 'D:\\UnauthVid\\a.mp4' },
+      { id: 'v2', path: 'D:\\UnauthVid\\b.mp4' }
+    ],
+    { taskId: 'convert-video', format: 'mp4' },
+    { geometry: false, speed: false },
+    { hostOverride: deniedHost, batchTag: '20261204120000' }
+  )
+  assert.equal(outcomes.get('v1').status, 'done')
+  assert.equal(outcomes.get('v2').status, 'done')
+  assert.equal(deniedCalls.length, 1, '命中 PERMISSION_DENIED 后应立即短路同目录所有后续探测')
+
+  // 2. 传入 authorizedOutputDirs: [] 且无自定义 outputDir 时零探测
+  const skipHost = {
+    filesystem_file_exists: async () => {
+      throw new Error('不应探测未授权父目录')
+    },
+    tool_media_transcode_run: async (params) => ({
+      taskId: params.taskId,
+      outputBytes: 4096,
+      durationMs: 200,
+      container: params.container
+    })
+  }
+  const skipOutcomes = await batchVideo.processVideoBatch(
+    [{ id: 'v3', path: 'D:\\SingleVid\\c.mp4' }],
+    { taskId: 'convert-video', format: 'mp4' },
+    { geometry: false, speed: false },
+    { hostOverride: skipHost, batchTag: '20261204120000', authorizedOutputDirs: [] }
+  )
+  assert.equal(skipOutcomes.get('v3').status, 'done')
+
+  // 3. UI 端单选文件执行前引导选择输出目录
+  const host = createHost()
+  setupVideoHost(host, { status: 'ready', extensions: [] })
+  host.ipc.window_show_open_dialog = async () => ({
+    canceled: false,
+    filePaths: ['D:\\SingleVid\\demo.mp4']
+  })
+  host.ipc.tool_media_probe = async () => ({
+    items: [{ displayName: 'demo.mp4', durationSec: 10, sizeBytes: 10000, streams: [] }]
+  })
+  const existsPaths = []
+  host.ipc.filesystem_file_exists = async ({ path: p }) => {
+    existsPaths.push(p)
+    return false
+  }
+  const transcodeOutputs = []
+  host.ipc.tool_media_transcode_run = async (params) => {
+    transcodeOutputs.push(params.output.path)
+    return { taskId: params.taskId, outputBytes: 8888, durationMs: 300, container: params.container }
+  }
+
+  const view = await mount(BatchVideoCommand, host)
+  await tick(25)
+  try {
+    await view.run(undefined, '选择文件…')
+    await tick(25)
+
+    const dialogParams = []
+    host.ipc.window_show_select_folder_dialog = async (params) => {
+      dialogParams.push(params)
+      return { canceled: true }
+    }
+    await view.tree().props.filterBar.actions.find((a) => a.id === 'run-batch').onAction()
+    await tick(25)
+    assert.equal(dialogParams.length, 1)
+    assert.equal(dialogParams[0].defaultPath, 'D:\\SingleVid')
+    assert.equal(transcodeOutputs.length, 0)
+    assert.equal(existsPaths.length, 0)
+
+    host.ipc.window_show_select_folder_dialog = async () => ({
+      canceled: false,
+      folderPath: 'D:\\VideoOut'
+    })
+    await view.tree().props.filterBar.actions.find((a) => a.id === 'run-batch').onAction()
+    await tick(25)
+    assert.equal(transcodeOutputs.length, 1)
+    assert.equal(transcodeOutputs[0], 'D:\\VideoOut\\demo_ztools.mp4')
+    assert.ok(existsPaths.every((p) => p.startsWith('D:\\VideoOut\\')))
+  } finally {
+    view.unmount()
+  }
+})

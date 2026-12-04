@@ -4,7 +4,7 @@ const rawT = createTranslator(
   {
     'zh-CN': {
       // index.tsx
-      errPlatformUnsupported: '当前平台不支持域名映射',
+      errPlatformUnsupported: '当前平台不支持 Hosts 切换',
       checkingPlatform: '正在确认系统平台',
       retryAction: '重试',
       // hosts-service.ts
@@ -80,7 +80,7 @@ const rawT = createTranslator(
       errRuleConflict: '{domain} 与现有映射冲突，请先编辑方案；原系统规则不会被覆盖',
       errCombinedTooLarge: '合并后的 Hosts 超过 1 MiB',
       // mac-service.ts
-      errUpgradeForMacHosts: '请升级客户端后使用 Mac 域名映射',
+      errUpgradeForMacHosts: '请升级客户端后使用 Mac Hosts 切换',
       errHostsOpUnconfirmed: 'Hosts 操作未确认成功',
       errHostsReadIncomplete: '系统 Hosts 读取结果不完整',
       errHostsPreviewIncomplete: 'Hosts 修改预览不完整',
@@ -127,7 +127,7 @@ const rawT = createTranslator(
       macPreviewRestoreAction: '预览恢复',
       macNoBackupsTitle: '没有备份',
       macNoBackupsSub: '每次系统写入前会自动保存原内容',
-      macNavTitle: '域名映射',
+      macNavTitle: 'Hosts 切换',
       macSearchPlaceholder: '搜索本地方案或映射内容',
       macSummaryText: '{localCount} 个本地方案 · 系统管理区包含 {activeCount} 个方案',
       macLoadingSummary: '正在读取系统 Hosts 和本地方案',

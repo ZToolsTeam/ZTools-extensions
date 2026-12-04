@@ -529,3 +529,97 @@ test('单条改名、文件管理器定位、确认框取消、前缀/后缀空�
     globalThis.__ztoolsElectron = saved
   }
 })
+
+test('搜索框过滤：受控 searchText，无文件时严格过滤左侧规则；有文件时搜文件名不清空左栏规则，参数模式不过滤规则', async () => {
+  const dir = makeWorkspace({ 'report_alpha.txt': '1', 'photo_beta.jpg': '2' })
+  const { host } = setupRenameHost({ folderDialog: [dir] })
+  const view = await mount(BatchRenameCommand, host)
+  try {
+    const ruleIds = () => view.items().filter((i) => String(i.props.id).startsWith('nav-rule-')).map((i) => i.props.id)
+    const fileIds = () => view.items().filter((i) => String(i.props.id).startsWith('rename-item-')).map((i) => i.props.title)
+
+    assert.equal(view.tree().props.searchText, '')
+    const totalRules = ruleIds().length
+    assert.ok(totalRules >= 8)
+
+    // 1. 无文件时严格过滤左侧规则
+    await view.search('罗马')
+    assert.equal(view.tree().props.searchText, '罗马')
+    assert.deepEqual(ruleIds(), ['nav-rule-number_roman'])
+
+    await view.search('绝不匹配的规则xyz')
+    assert.equal(ruleIds().length, 0)
+
+    // 2. 清空搜索并导入文件
+    await view.search('')
+    await view.run(null, '选择文件夹…')
+    await tick(10)
+    assert.equal(fileIds().length, 2)
+
+    // 有文件时搜文件名（未匹配任何规则）应保留左侧全部规则，只过滤右侧文件队列
+    await view.search('alpha')
+    assert.equal(ruleIds().length, totalRules)
+    assert.deepEqual(fileIds(), ['report_alpha.txt'])
+
+    // 有文件时搜规则名应过滤左侧规则
+    await view.search('罗马')
+    assert.deepEqual(ruleIds(), ['nav-rule-number_roman'])
+
+    // 替换参数模式（含 ->）不过滤左侧规则
+    await view.search('alpha->gamma')
+    assert.equal(ruleIds().length, totalRules)
+    assert.equal(fileIds().length, 2)
+  } finally {
+    view.unmount()
+  }
+})
+
+test('单选/拖入文件不主动探测未授权父目录（零 PERMISSION_DENIED），点击授权所在目录后再列目录并重命名', async () => {
+  const root = makeWorkspace({ 'Solo/a.txt': 'A', 'Solo/b.txt': 'B', 'DropFile/c.txt': 'C' })
+  const soloDir = path.join(root, 'Solo')
+  const dropFileDir = path.join(root, 'DropFile')
+  const ctx = setupRenameHost({
+    openDialog: [[path.join(soloDir, 'a.txt')]]
+  })
+
+  const view = await mount(BatchRenameCommand, ctx.host)
+  try {
+    // 1. 单选文件导入：严禁主动调用 filesystem_get_directory_contents
+    await pickFilesViaTop(view)
+    assert.deepEqual(tagValues(subItem(view, 'a.txt')), ['待改名', '只读预览'])
+    assert.equal(
+      ctx.host.ipcCalls.filter(([m]) => m === 'filesystem_get_directory_contents').length,
+      0,
+      '单选文件导入后不应主动探测未授权父目录'
+    )
+
+    // 2. 拖入单个文件（模拟真实宿主只签发该单文件只读授权，不授权其父目录）：同样严禁主动调用 filesystem_get_directory_contents
+    const dropFilePath = path.join(dropFileDir, 'c.txt')
+    ctx.grants.push({ path: dropFilePath, recursive: false, write: false })
+    await view.dropFiles([dropFilePath], { directories: [] })
+    await tick(20)
+    assert.deepEqual(tagValues(subItem(view, 'c.txt')), ['待改名', '只读预览'])
+    assert.equal(
+      ctx.host.ipcCalls.filter(([m]) => m === 'filesystem_get_directory_contents').length,
+      0,
+      '拖入单文件后不应主动探测未授权父目录'
+    )
+
+    // 3. 点击「授权所在目录」通过 select_folder_dialog 授权后，再列目录更新状态为「已授权」
+    ctx.queueFolderDialog(soloDir)
+    await runAction(view, subItem(view, 'a.txt'), '授权所在目录')
+    assert.deepEqual(tagValues(subItem(view, 'a.txt')), ['待改名', '已授权'])
+    assert.equal(
+      ctx.host.ipcCalls.filter(([m]) => m === 'filesystem_get_directory_contents').length,
+      1,
+      '用户主动授权所在目录后才应列目录获取占用名与写权限状态'
+    )
+
+    // 4. 直接单测 inspectDirectoryState 遇到 PERMISSION_DENIED 时正确识别 permissionDenied
+    const deniedState = await logic.inspectDirectoryState(dropFileDir)
+    assert.equal(deniedState.writeAuthorized, false)
+    assert.equal(deniedState.permissionDenied, true)
+  } finally {
+    view.unmount()
+  }
+})

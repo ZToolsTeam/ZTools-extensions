@@ -865,7 +865,319 @@ export function describeProcessProfile(
   return fields
 }
 
-export interface ProcessPort { pid: number; localPort: number; protocol: string; localAddress: string; processName: string; state: string }
+export interface ProcessPort {
+  pid: number
+  localPort: number
+  protocol: string
+  localAddress: string
+  remoteAddress?: string
+  remotePort?: number
+  processName: string
+  state: string
+}
+
+export type RemoteIpScope = 'public' | 'lan' | 'loopback' | 'listening'
+
+export interface PortEndpointItem {
+  protocol: string
+  localAddress: string
+  localPort: number
+  remoteAddress: string
+  remotePort: number
+  state: string
+  pid: number
+  processName: string
+  remoteScope: RemoteIpScope
+}
+
+export interface ProcessNetworkGroup {
+  pid: number
+  processName: string
+  processPath: string
+  tcpCount: number
+  udpCount: number
+  establishedCount: number
+  listeningCount: number
+  publicCount: number
+  activePublicCount: number
+  timeWaitCount: number
+  lanCount: number
+  loopbackCount: number
+  endpoints: PortEndpointItem[]
+  isProtected: boolean
+}
+
+export interface NetworkConnectionsSnapshot {
+  groups: ProcessNetworkGroup[]
+  activeProcessCount: number
+  totalEndpoints: number
+  totalEstablished: number
+  totalListening: number
+  totalUdp: number
+  totalPublic: number
+  totalLan: number
+  totalLoopback: number
+  partial: boolean
+}
+
+const CLOSED_OR_WAIT_STATES = new Set(['TIME_WAIT', 'CLOSED', 'DELETE_TCB'])
+const ACTIVE_CLOSING_STATES = new Set(['CLOSE_WAIT', 'FIN_WAIT_1', 'FIN_WAIT_2', 'CLOSING', 'LAST_ACK'])
+const KERNEL_IDLE_RAW_NAMES = new Set(['[system process]', 'system idle process', 'idle'])
+const PROTECTED_NET_PROCESS_PATTERN = /^(?:System|svchost\.exe|lsass\.exe|dns\.exe|csrss\.exe|services\.exe)$/i
+
+function isClosedOrWaitState(state: string): boolean {
+  return CLOSED_OR_WAIT_STATES.has(state.toUpperCase())
+}
+
+function getEndpointStateRank(state: string): number {
+  const st = state.toUpperCase()
+  if (st === 'ESTABLISHED') return 0
+  if (st === 'SYN_SENT' || st === 'SYN_RECV') return 1
+  if (ACTIVE_CLOSING_STATES.has(st)) return 2
+  if (st === 'LISTENING' || st === 'LISTEN') return 3
+  if (st === 'BOUND') return 4
+  if (CLOSED_OR_WAIT_STATES.has(st)) return 6
+  return 5
+}
+
+function getScopeRank(scope?: RemoteIpScope): number {
+  if (scope === 'public') return 0
+  if (scope === 'lan') return 1
+  if (scope === 'loopback') return 2
+  return 3
+}
+
+function extractPathBasename(filePath: string): string {
+  const trimmed = String(filePath || '').trim()
+  if (!trimmed) return ''
+  const parts = trimmed.split(/[\\/]/)
+  return parts[parts.length - 1]?.trim() || ''
+}
+
+/**
+ * 识别远端地址所属网络域（公网外联 / 局域网 / 本机回环 / 监听）
+ */
+export function classifyRemoteIpScope(remoteAddress: string, state: string, protocol: string): RemoteIpScope {
+  const addr = String(remoteAddress || '').trim().toLowerCase()
+  const st = String(state || '').trim().toUpperCase()
+  if (
+    st === 'LISTENING' ||
+    st === 'LISTEN' ||
+    !addr ||
+    addr === '*' ||
+    addr === '0.0.0.0' ||
+    addr === '::' ||
+    addr === '[::]'
+  ) {
+    return 'listening'
+  }
+  if (
+    addr === '127.0.0.1' ||
+    addr.startsWith('127.') ||
+    addr === '::1' ||
+    addr === '[::1]' ||
+    addr === 'localhost'
+  ) {
+    return 'loopback'
+  }
+  if (
+    addr.startsWith('10.') ||
+    addr.startsWith('192.168.') ||
+    addr.startsWith('169.254.') ||
+    addr.startsWith('fe80:') ||
+    addr.startsWith('[fe80:') ||
+    addr.startsWith('fc00:') ||
+    addr.startsWith('fd00:') ||
+    /^172\.(1[6-9]|2\d|3[0-1])\./.test(addr)
+  ) {
+    return 'lan'
+  }
+  if (protocol.toUpperCase() === 'UDP' && (addr === '*:*' || addr === '0.0.0.0')) {
+    return 'listening'
+  }
+  return 'public'
+}
+
+/**
+ * 规范化联网连接归属进程名：
+ * - PID 0（Windows 内核接管的 TIME_WAIT 待回收连接）统一显示为 System Idle Process
+ * - PID 4 兜底显示为 System
+ */
+export function resolveNetworkProcessName(
+  pid: number,
+  endpointName?: string,
+  procInfo?: { name: string; path: string }
+): string {
+  const epName = String(endpointName || '').trim()
+  const snapName = String(procInfo?.name || '').trim()
+  const pathName = extractPathBasename(procInfo?.path || '')
+  const candidate = epName || snapName || pathName
+
+  if (pid === 0) {
+    if (!candidate || KERNEL_IDLE_RAW_NAMES.has(candidate.toLowerCase())) {
+      return 'System Idle Process'
+    }
+    return candidate
+  }
+  if (pid === 4) {
+    return candidate || 'System'
+  }
+  if (candidate) {
+    return candidate
+  }
+  return `PID-${pid}`
+}
+
+/**
+ * 按进程聚合 TCP / UDP 联网连接并计算公网 / 局域网 / 回环 / 监听统计与排序
+ */
+export function buildProcessNetworkGroups(
+  ports: readonly ProcessPort[],
+  processes: readonly ProcessItem[] = [],
+  partial = false
+): NetworkConnectionsSnapshot {
+  const procMap = new Map<number, { name: string; path: string }>()
+  for (const p of Array.isArray(processes) ? processes : []) {
+    if (!p || !Number.isInteger(p.pid) || p.pid < 0) continue
+    procMap.set(p.pid, { name: p.name || '', path: p.path || '' })
+  }
+
+  const groupMap = new Map<number, ProcessNetworkGroup>()
+  let totalEstablished = 0
+  let totalListening = 0
+  let totalUdp = 0
+  let totalPublic = 0
+  let totalLan = 0
+  let totalLoopback = 0
+
+  const safePorts = Array.isArray(ports) ? ports : []
+  for (const ep of safePorts) {
+    if (!ep) continue
+    const rawPid = Number(ep.pid ?? 0)
+    const pid = Number.isInteger(rawPid) && rawPid >= 0 ? rawPid : 0
+    const procInfo = procMap.get(pid)
+    const processName = resolveNetworkProcessName(pid, ep.processName, procInfo)
+    const proto = String(ep.protocol || 'TCP').toUpperCase()
+    const state = String(ep.state || '').toUpperCase()
+    const remoteAddress = String(ep.remoteAddress || '*')
+    const remotePort = Number.isInteger(ep.remotePort) && (ep.remotePort ?? 0) >= 0 ? Number(ep.remotePort) : 0
+    const remoteScope = classifyRemoteIpScope(remoteAddress, state, proto)
+    const closedOrWait = isClosedOrWaitState(state)
+
+    if (proto === 'UDP') totalUdp += 1
+    if (state === 'ESTABLISHED') totalEstablished += 1
+    if (state === 'LISTENING' || state === 'LISTEN') totalListening += 1
+    if (remoteScope === 'public') totalPublic += 1
+    else if (remoteScope === 'lan') totalLan += 1
+    else if (remoteScope === 'loopback') totalLoopback += 1
+
+    let group = groupMap.get(pid)
+    if (!group) {
+      group = {
+        pid,
+        processName,
+        processPath: procInfo?.path || '',
+        tcpCount: 0,
+        udpCount: 0,
+        establishedCount: 0,
+        listeningCount: 0,
+        publicCount: 0,
+        activePublicCount: 0,
+        timeWaitCount: 0,
+        lanCount: 0,
+        loopbackCount: 0,
+        endpoints: [],
+        isProtected:
+          pid <= 4 ||
+          getTerminationRisk(pid, processName) === 'forbidden' ||
+          PROTECTED_NET_PROCESS_PATTERN.test(processName)
+      }
+      groupMap.set(pid, group)
+    }
+
+    if (proto === 'UDP') {
+      group.udpCount += 1
+    } else {
+      group.tcpCount += 1
+    }
+    if (state === 'ESTABLISHED') group.establishedCount += 1
+    if (state === 'LISTENING' || state === 'LISTEN') group.listeningCount += 1
+    if (closedOrWait) group.timeWaitCount += 1
+    if (remoteScope === 'public') {
+      group.publicCount += 1
+      if (!closedOrWait) group.activePublicCount += 1
+    } else if (remoteScope === 'lan') {
+      group.lanCount += 1
+    } else if (remoteScope === 'loopback') {
+      group.loopbackCount += 1
+    }
+
+    group.endpoints.push({
+      protocol: proto,
+      localAddress: String(ep.localAddress || '0.0.0.0'),
+      localPort: Number(ep.localPort || 0),
+      remoteAddress,
+      remotePort,
+      state: state || (proto === 'UDP' ? 'BOUND' : 'ACTIVE'),
+      pid,
+      processName,
+      remoteScope
+    })
+  }
+
+  for (const group of groupMap.values()) {
+    group.endpoints.sort((a, b) => {
+      const stateDiff = getEndpointStateRank(a.state) - getEndpointStateRank(b.state)
+      if (stateDiff !== 0) return stateDiff
+      const scopeDiff = getScopeRank(a.remoteScope) - getScopeRank(b.remoteScope)
+      if (scopeDiff !== 0) return scopeDiff
+      return a.localPort - b.localPort
+    })
+  }
+
+  const groups = Array.from(groupMap.values()).sort((a, b) => {
+    // PID 0（Windows 内核接管的 TIME_WAIT 待回收连接）始终沉底，避免挤占真实联网进程首屏展示
+    const aIsKernelZero = a.pid === 0 ? 1 : 0
+    const bIsKernelZero = b.pid === 0 ? 1 : 0
+    if (aIsKernelZero !== bIsKernelZero) return aIsKernelZero - bIsKernelZero
+    if (b.activePublicCount !== a.activePublicCount) return b.activePublicCount - a.activePublicCount
+    if (b.establishedCount !== a.establishedCount) return b.establishedCount - a.establishedCount
+    if (b.publicCount !== a.publicCount) return b.publicCount - a.publicCount
+    if (b.listeningCount !== a.listeningCount) return b.listeningCount - a.listeningCount
+    if (b.endpoints.length !== a.endpoints.length) return b.endpoints.length - a.endpoints.length
+    return a.pid - b.pid
+  })
+
+  const activeProcessCount = groups.filter((g) => g.pid > 0).length
+
+  return {
+    groups,
+    activeProcessCount,
+    totalEndpoints: safePorts.length,
+    totalEstablished,
+    totalListening,
+    totalUdp,
+    totalPublic,
+    totalLan,
+    totalLoopback,
+    partial
+  }
+}
+
+/** 格式化单条连接四元组与状态（用于复制审计） */
+export function formatEndpointTuple(ep: PortEndpointItem): string {
+  return `${ep.processName} (PID:${ep.pid}) ${ep.protocol} ${ep.localAddress}:${ep.localPort} -> ${ep.remoteAddress}:${ep.remotePort} [${ep.state}]`
+}
+
+/** 格式化指定进程的全部连接审计清单 */
+export function formatGroupAuditList(group: ProcessNetworkGroup): string {
+  return group.endpoints
+    .map(
+      (e) =>
+        `${e.protocol} ${e.localAddress}:${e.localPort} -> ${e.remoteAddress}:${e.remotePort} (${e.state})`
+    )
+    .join('\n')
+}
 
 /** 端口快照：visibility 为 visible-processes 时只列出了当前用户可见进程的套接字（macOS lsof 兜底） */
 export interface ProcessPortSnapshot { rows: ProcessPort[]; partial: boolean }
@@ -918,8 +1230,19 @@ export async function fetchProcessPortSnapshot(host?: unknown): Promise<ProcessP
     rows: rows.flatMap((value: unknown) => {
       if (!value || typeof value !== 'object') return []
       const row = value as Record<string, unknown>
-      if (typeof row.pid !== 'number' || !Number.isInteger(row.pid) || row.pid <= 0 || typeof row.localPort !== 'number' || !Number.isInteger(row.localPort) || row.localPort <= 0 || row.localPort > 65535) return []
-      return [{ pid: row.pid, localPort: row.localPort, protocol: String(row.protocol || ''), localAddress: String(row.localAddress || ''), processName: String(row.processName || ''), state: String(row.state || '') }]
+      if (typeof row.pid !== 'number' || !Number.isInteger(row.pid) || row.pid < 0 || typeof row.localPort !== 'number' || !Number.isInteger(row.localPort) || row.localPort < 0 || row.localPort > 65535) return []
+      const rawRemotePort = Number(row.remotePort)
+      const remotePort = Number.isInteger(rawRemotePort) && rawRemotePort >= 0 && rawRemotePort <= 65535 ? rawRemotePort : 0
+      return [{
+        pid: row.pid,
+        localPort: row.localPort,
+        protocol: String(row.protocol || ''),
+        localAddress: String(row.localAddress || ''),
+        remoteAddress: String(row.remoteAddress || ''),
+        remotePort,
+        processName: String(row.processName || ''),
+        state: String(row.state || '')
+      }]
     })
   }
 }
@@ -982,14 +1305,15 @@ export function extractCommandSummary(commandLine: string, processName: string):
 /** 查询具体端口时匹配该本地端口的全部套接字（支持 :3000 与 port:3000）；未输入端口时只列出监听 / 绑定端口的进程 */
 export function matchPortRows(ports: ProcessPort[], query: string): ProcessPort[] {
   const value = stripPortQueryPrefix(query)
-  if (!value) return ports.filter((p) => isOccupyingPort(p))
+  const validPorts = ports.filter((p) => p.pid > 0 && p.localPort > 0)
+  if (!value) return validPorts.filter((p) => isOccupyingPort(p))
   if (/^\d{1,5}$/.test(value)) {
-    const exact = ports.filter((p) => p.localPort === Number(value))
+    const exact = validPorts.filter((p) => p.localPort === Number(value))
     if (exact.length > 0) return exact
-    return ports.filter((p) => isOccupyingPort(p) && String(p.localPort).startsWith(value))
+    return validPorts.filter((p) => isOccupyingPort(p) && String(p.localPort).startsWith(value))
   }
   // 在端口视图下输入非数字关键词（如 node）时，保留全部占用端口以便按进程名/PID/命令行过滤
-  return ports.filter((p) => isOccupyingPort(p))
+  return validPorts.filter((p) => isOccupyingPort(p))
 }
 
 export function filterProcessesByPort(processes: ProcessItem[], ports: ProcessPort[], query: string): ProcessItem[] {

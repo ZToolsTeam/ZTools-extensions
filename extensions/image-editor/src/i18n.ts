@@ -2,7 +2,7 @@ import { createTranslator } from '@ztools/declarative-ui'
 
 const MESSAGES = {
   'zh-CN': {
-    navTitle: '图片轻量编辑与美化工作台',
+    navTitle: '图片编辑与美化',
     searchPlaceholder: '筛选队列中的图片文件名或路径…',
     workbenchTitle: '修图参数配置',
     workbenchSubtitle: '参数实时联动右侧预览摘要与批量导出队列',
@@ -49,7 +49,7 @@ const MESSAGES = {
     themeForest: '松林青灰',
     themeSunset: '暖阳柔沙',
     previewEmptyTitle: '等待导入图片',
-    previewEmptySubtitle: '导入后将通过 image.inspect 读取真实分辨率并计算目标参数',
+    previewEmptySubtitle: '导入图片后自动读取分辨率并预览输出参数',
     previewTargetMetric: '预计输出尺寸',
     previewPipelineMetric: '已启用步骤',
     previewFormatMetric: '输出格式',
@@ -79,6 +79,7 @@ const MESSAGES = {
     dropSubtitle: '支持 PNG / JPG / WebP / BMP / GIF / TIFF',
     toastEngineReady: '图像引擎已准备就绪',
     toastEngineFailed: '准备图像引擎失败',
+    toastPickImagesFailed: '选择图片失败',
     toastClipboardEmpty: '剪贴板中没有可用图片或图片文件路径',
     toastClipboardLoaded: '已从剪贴板导入图片',
     toastSingleExported: '导出成功：{name}',
@@ -89,6 +90,7 @@ const MESSAGES = {
     toastUnsupportedEngine: '当前宿主不支持图像原语能力，请升级客户端',
     errUpgradeClient: '当前客户端版本暂不支持图像原语接口，请升级 ZTools 客户端后重试',
     errInvalidHostResult: '客户端返回的图像处理结果无效',
+    errPickImagesFailed: '无法打开图片选择对话框',
     errProcessFailed: '图像处理失败',
     stepResize: '缩放',
     stepCrop: '裁剪',
@@ -99,7 +101,7 @@ const MESSAGES = {
     stepFrame: '背景框'
   },
   'en-US': {
-    navTitle: 'Image Editor & Beautify Workbench',
+    navTitle: 'Image Editor & Beautifier',
     searchPlaceholder: 'Filter queued images by name or path…',
     workbenchTitle: 'Edit Parameters',
     workbenchSubtitle: 'Parameters sync live with the preview summary and export queue',
@@ -146,7 +148,7 @@ const MESSAGES = {
     themeForest: 'Forest Mist',
     themeSunset: 'Warm Sand',
     previewEmptyTitle: 'No Image Loaded',
-    previewEmptySubtitle: 'Import images to inspect real dimensions via image.inspect',
+    previewEmptySubtitle: 'Import images to inspect dimensions and preview output',
     previewTargetMetric: 'Estimated Output',
     previewPipelineMetric: 'Active Steps',
     previewFormatMetric: 'Format',
@@ -176,6 +178,7 @@ const MESSAGES = {
     dropSubtitle: 'Supports PNG / JPG / WebP / BMP / GIF / TIFF',
     toastEngineReady: 'Image engine is ready',
     toastEngineFailed: 'Failed to prepare image engine',
+    toastPickImagesFailed: 'Failed to select images',
     toastClipboardEmpty: 'No image or image file path found in clipboard',
     toastClipboardLoaded: 'Imported image from clipboard',
     toastSingleExported: 'Exported: {name}',
@@ -186,6 +189,7 @@ const MESSAGES = {
     toastUnsupportedEngine: 'Image capabilities are unavailable in this client; please update ZTools',
     errUpgradeClient: 'Your ZTools client does not support image primitives yet. Please update ZTools.',
     errInvalidHostResult: 'Invalid image processing result returned by host',
+    errPickImagesFailed: 'Failed to open image picker dialog',
     errProcessFailed: 'Image processing failed',
     stepResize: 'Resize',
     stepCrop: 'Crop',

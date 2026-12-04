@@ -56,6 +56,7 @@ const rawT = createTranslator(
       macUnavailable: 'MAC 地址不可用',
       responseLocalhost: '本机',
       portsOpenText: '端口 {ports}',
+      portsOpenOverflowText: '端口 {ports} +{extra}',
       portsNoneText: '未发现常见开放端口',
       actionCopyIp: '复制 IP 地址',
       actionViewDetails: '查看服务与探测详情',
@@ -72,6 +73,10 @@ const rawT = createTranslator(
       emptyNoDevice: '未发现有响应的设备',
       emptySubtitle: '防火墙、休眠或网络隔离可能导致漏检',
       warningPartialTitle: '部分设备信息不可用',
+      warningNoPingOrTcp: '除本机外未收到任何 ping 回复，也没有设备的 TCP 端口响应：可能网段内没有其他在线设备、被防火墙拦截或系统 ping 失败',
+      warningNoPingOnlyTcp: '未收到任何 ping 回复：可能被防火墙拦截或系统 ping 失败，结果只包含 TCP 端口有响应的设备',
+      warningNoNeighborMac: '系统未提供邻居 MAC 地址；已正常列出有响应的设备与端口，远程唤醒时可手动输入 MAC 地址',
+      warningReadMacFailed: '读取邻居 MAC 地址失败：{detail}',
       errStopScanFailed: '停止局域网扫描失败',
       errStopWakeFailed: '停止唤醒操作失败',
       vendorUnknown: '未知厂商',
@@ -161,6 +166,7 @@ const rawT = createTranslator(
       macUnavailable: 'MAC unavailable',
       responseLocalhost: 'Localhost',
       portsOpenText: 'Ports {ports}',
+      portsOpenOverflowText: 'Ports {ports} +{extra}',
       portsNoneText: 'No common open ports',
       actionCopyIp: 'Copy IP Address',
       actionViewDetails: 'View Services & Probe Details',
@@ -177,6 +183,10 @@ const rawT = createTranslator(
       emptyNoDevice: 'No responding devices found',
       emptySubtitle: 'Firewalls, sleep mode, or client isolation may hide hosts',
       warningPartialTitle: 'Some device info unavailable',
+      warningNoPingOrTcp: 'No ping replies or TCP port responses were received from other hosts: there may be no other online devices on the subnet, traffic may be blocked by a firewall, or system ping failed',
+      warningNoPingOnlyTcp: 'No ping replies were received: traffic may be blocked by a firewall or system ping failed; results only include devices with responding TCP ports',
+      warningNoNeighborMac: 'System did not provide neighbor MAC addresses; responding devices and ports are still listed, and you can enter the MAC address manually for Wake-on-LAN',
+      warningReadMacFailed: 'Failed to read MAC addresses: {detail}',
       errStopScanFailed: 'Failed to stop LAN scan',
       errStopWakeFailed: 'Failed to stop Wake-on-LAN operation',
       vendorUnknown: 'Unknown vendor',
@@ -223,4 +233,24 @@ export const t: typeof rawT = (key, params) => {
     const n = typeof v === 'number' ? v : Number(String(v ?? '').replace(/,/g, ''))
     return n === 1 ? one : other
   })
+}
+
+/** 将宿主 lan_network 返回的英文告警映射为当前界面语言，已本地化的中文原文透传 */
+export function localizeScanWarning(warning: string, translate: typeof t = t): string {
+  const trimmed = typeof warning === 'string' ? warning.trim() : ''
+  if (!trimmed) return ''
+  if (/^No ping replies or TCP port responses/i.test(trimmed)) {
+    return translate('warningNoPingOrTcp')
+  }
+  if (/^No ping replies\b/i.test(trimmed)) {
+    return translate('warningNoPingOnlyTcp')
+  }
+  if (/^System did not provide neighbor MAC addresses/i.test(trimmed)) {
+    return translate('warningNoNeighborMac')
+  }
+  const macErrMatch = trimmed.match(/^Failed to read MAC addresses:\s*(.*)$/i)
+  if (macErrMatch) {
+    return translate('warningReadMacFailed', { detail: macErrMatch[1].trim() })
+  }
+  return trimmed
 }

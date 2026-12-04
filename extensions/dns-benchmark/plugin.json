@@ -1,7 +1,7 @@
 {
   "id": "dns-benchmark",
-  "name": "DNS测速",
-  "version": "1.0.10",
+  "name": "DNS 测速",
+  "version": "1.0.11",
   "minAppVersion": "1.1.8.0",
   "description": "测试公共 DNS 地址的响应情况，切换当前网络 DNS；Mac 支持真实域名解析、配置备份与恢复",
   "author": "ZTools Team",
@@ -39,9 +39,8 @@
       "code": "dns-flush-cache",
       "explain": "刷新系统 DNS 解析缓存，需要系统授权",
       "cmds": [
-        "刷新DNS",
         "清空DNS缓存",
-        "flushdns"
+        "dns测速清缓存"
       ]
     },
     {
@@ -77,7 +76,6 @@
         "dns",
         "benchmark",
         "latency",
-        "flush dns",
         "network",
         "resolver",
         "dns benchmark",
@@ -100,8 +98,6 @@
         "dns-flush-cache": {
           "explain": "Flush the local system DNS resolver cache (requires authorization)",
           "cmds": [
-            "flush dns",
-            "flushdns",
             "clear dns cache"
           ]
         },

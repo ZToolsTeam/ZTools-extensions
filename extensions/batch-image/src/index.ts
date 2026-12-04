@@ -36,8 +36,10 @@ import {
   getQualityOptions,
   getResizeOptions,
   inspectImageMetadata,
+  isImageDirAuthorized,
   mergeImagesToPdf,
   openImageFileLocation,
+  pickImageOutputDir,
   processImageBatch,
   queryRuntimeCapabilities,
   stripImageExif,
@@ -92,8 +94,10 @@ export function BatchImageCommand() {
   const [isBusy, setIsBusy] = useState(false)
   const [isRunning, setIsRunning] = useState(false)
   const [processingId, setProcessingId] = useState<string | null>(null)
+  const [outputDir, setOutputDir] = useState('')
 
   const mountedRef = useRef(true)
+  const authorizedDirsRef = useRef<string[]>([])
   const filesRef = useRef<RealImageFileItem[]>(files)
   filesRef.current = files
 
@@ -185,6 +189,10 @@ export function BatchImageCommand() {
         })
         if (!ok) return { files: [], ignored: 0, truncated: false, failedDirs: [], canceled: true }
       }
+      // 经 window_show_select_folder_dialog 选中的目录已具备递归读写授权，记录供后续输出复用
+      if (!authorizedDirsRef.current.includes(picked.folderPath)) {
+        authorizedDirsRef.current = [...authorizedDirsRef.current, picked.folderPath]
+      }
       return collectFolderFiles(transport, picked.folderPath, IMAGE_IMPORT_RULES)
     })
   }
@@ -212,11 +220,67 @@ export function BatchImageCommand() {
   const processCap = findCapability(capabilities, 'image.process')
   const needsProvision = processCap?.status === 'needs_provisioning'
 
+  async function handleSelectOutputDir(defaultPath?: string) {
+    const picked = await pickImageOutputDir(defaultPath || outputDir || filesRef.current[0]?.parentDir)
+    if (!mountedRef.current) return
+    if (picked.canceled || picked.methodUnavailable) return
+    if (picked.error || !picked.directoryPath) {
+      showToast({
+        style: Toast.Style.Failure,
+        title: t('selectOutputDirFailedTitle'),
+        message: resolveErrorMessage(picked, t('errNoFolderPicked'))
+      })
+      return
+    }
+    setOutputDir(picked.directoryPath)
+    if (!authorizedDirsRef.current.includes(picked.directoryPath)) {
+      authorizedDirsRef.current = [...authorizedDirsRef.current, picked.directoryPath]
+    }
+    showToast({ style: Toast.Style.Success, title: t('outputDirSelectedTitle'), message: picked.directoryPath })
+  }
+
+  /** 若输出目标目录为未通过目录选择框授权的原文件父目录，先一次性引导用户选定输出目录 */
+  async function ensureOutputDirForTargets(
+    targets: readonly RealImageFileItem[]
+  ): Promise<{ ok: boolean; outputDir: string }> {
+    let effectiveOutputDir = outputDir.trim()
+    const needsOutputAuth =
+      !effectiveOutputDir && targets.some((item) => !isImageDirAuthorized(item.parentDir, authorizedDirsRef.current))
+    if (!needsOutputAuth) {
+      return { ok: true, outputDir: effectiveOutputDir }
+    }
+    const picked = await pickImageOutputDir(targets[0]?.parentDir)
+    if (!mountedRef.current) return { ok: false, outputDir: '' }
+    if (picked.canceled) {
+      showToast({ style: Toast.Style.Success, title: t('outputDirCanceledTitle') })
+      return { ok: false, outputDir: '' }
+    }
+    if (picked.directoryPath) {
+      effectiveOutputDir = picked.directoryPath
+      setOutputDir(picked.directoryPath)
+      if (!authorizedDirsRef.current.includes(picked.directoryPath)) {
+        authorizedDirsRef.current = [...authorizedDirsRef.current, picked.directoryPath]
+      }
+      return { ok: true, outputDir: effectiveOutputDir }
+    }
+    if (picked.methodUnavailable) {
+      return { ok: true, outputDir: '' }
+    }
+    showToast({
+      style: Toast.Style.Failure,
+      title: t('selectOutputDirFailedTitle'),
+      message: resolveErrorMessage(picked, t('errNoFolderPicked'))
+    })
+    return { ok: false, outputDir: '' }
+  }
+
   async function handleBatchProcess(targets: RealImageFileItem[]) {
     if (targets.length === 0) {
       showToast({ style: Toast.Style.Failure, title: t('errSelectAtLeastOne') })
       return
     }
+    const dirChoice = await ensureOutputDirForTargets(targets)
+    if (!dirChoice.ok) return
     const settings: ImageProcessSettings = {
       outputFormat,
       qualityTier,
@@ -224,12 +288,14 @@ export function BatchImageCommand() {
       stripExif,
       rotate,
       flip,
-      sizeLimitBytes: activePreset.sizeLimitBytes
+      sizeLimitBytes: activePreset.sizeLimitBytes,
+      ...(dirChoice.outputDir ? { outputDir: dirChoice.outputDir } : {})
     }
     setIsBusy(true)
     setIsRunning(true)
     try {
       const outcomes = await processImageBatch(targets, settings, {
+        authorizedOutputDirs: authorizedDirsRef.current,
         onStart: (id) => {
           if (mountedRef.current) setProcessingId(id)
         },
@@ -269,10 +335,15 @@ export function BatchImageCommand() {
   }
 
   async function handleStripExif(target: RealImageFileItem) {
+    const dirChoice = await ensureOutputDirForTargets([target])
+    if (!dirChoice.ok) return
     setIsBusy(true)
     setProcessingId(target.id)
     try {
-      const outcome = await stripImageExif(target)
+      const outcome = await stripImageExif(target, undefined, {
+        ...(dirChoice.outputDir ? { outputDir: dirChoice.outputDir } : {}),
+        authorizedOutputDirs: authorizedDirsRef.current
+      })
       if (!mountedRef.current) return
       setFiles((prev) => prev.map((item) => (item.id === target.id ? { ...item, result: outcome } : item)))
       showToast({
@@ -289,9 +360,14 @@ export function BatchImageCommand() {
   }
 
   async function handleCopyBase64(target: RealImageFileItem) {
+    const dirChoice = await ensureOutputDirForTargets([target])
+    if (!dirChoice.ok) return
     setIsBusy(true)
     try {
-      const res = await convertImageToBase64(target)
+      const res = await convertImageToBase64(target, undefined, {
+        ...(dirChoice.outputDir ? { outputDir: dirChoice.outputDir } : {}),
+        authorizedOutputDirs: authorizedDirsRef.current
+      })
       if (!mountedRef.current) return
       if (!res.ok || !res.dataUrl) {
         showToast({ style: Toast.Style.Failure, title: t('toastBase64Fail'), message: res.error })
@@ -305,10 +381,15 @@ export function BatchImageCommand() {
   }
 
   async function handleGenerateIco(target: RealImageFileItem) {
+    const dirChoice = await ensureOutputDirForTargets([target])
+    if (!dirChoice.ok) return
     setIsBusy(true)
     setProcessingId(target.id)
     try {
-      const outcome = await generateImageIco(target)
+      const outcome = await generateImageIco(target, undefined, {
+        ...(dirChoice.outputDir ? { outputDir: dirChoice.outputDir } : {}),
+        authorizedOutputDirs: authorizedDirsRef.current
+      })
       if (!mountedRef.current) return
       setFiles((prev) => prev.map((item) => (item.id === target.id ? { ...item, result: outcome } : item)))
       showToast({
@@ -329,9 +410,13 @@ export function BatchImageCommand() {
       showToast({ style: Toast.Style.Failure, title: t('errSelectAtLeastOne') })
       return
     }
+    const dirChoice = await ensureOutputDirForTargets(targets)
+    if (!dirChoice.ok) return
     setIsBusy(true)
     try {
-      const res = await mergeImagesToPdf(targets)
+      const res = await mergeImagesToPdf(targets, {
+        ...(dirChoice.outputDir ? { outputDir: dirChoice.outputDir } : {})
+      })
       if (!mountedRef.current) return
       showToast({
         style: res.ok ? Toast.Style.Success : Toast.Style.Failure,
@@ -679,6 +764,13 @@ export function BatchImageCommand() {
         Action({ title: t('actionCancelTask'), icon: Icon.XMarkCircle, onAction: handleCancel }),
         Action({ title: t('actionPickFiles'), icon: Icon.Plus, onAction: handlePickFiles }),
         Action({ title: t('actionPickFolder'), icon: Icon.Folder, onAction: handlePickFolder }),
+        Action({
+          title: t('actionSelectOutputDir'),
+          icon: Icon.Folder,
+          onAction: () => {
+            void handleSelectOutputDir()
+          }
+        }),
         Action({ title: t('actionToggleAll'), icon: Icon.CheckCircle, onAction: toggleAllVisible }),
         Action({
           title: t('actionClearList'),

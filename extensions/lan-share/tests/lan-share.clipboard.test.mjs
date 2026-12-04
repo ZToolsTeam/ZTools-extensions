@@ -4,7 +4,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { getDeclarativeBridge, Toast } from '@ztools/declarative-ui'
 import { createRealHost, mount, REAL_HOST_SKIP_REASON, tick } from '../../shared/real-host-harness.mjs'
-import LanShareCommand from '../dist/index.js'
+import LanShareCommand, { parseLanShareStatus, resolveActiveLanIp } from '../dist/index.js'
 
 const rejections = []
 process.on('unhandledRejection', (reason) => rejections.push(reason))
@@ -54,7 +54,7 @@ async function cleanupRealView(host, view) {
   }
 }
 
-test('空态引导：未启动且无文件时展示诚实空态引导项，不提供复制地址', { skip: REAL_HOST_SKIP_REASON }, async () => {
+test('空态引导：未启动且无文件时不渲染空文件分组与占位项，保留服务项与顶栏操作引导，不提供复制地址', { skip: REAL_HOST_SKIP_REASON }, async () => {
   rejections.length = 0
   const host = createRealHost({ pluginId: 'lan-share', locale: 'zh-CN' })
   const view = await mount(LanShareCommand)
@@ -64,7 +64,9 @@ test('空态引导：未启动且无文件时展示诚实空态引导项，不�
     const titles = view.actions(service).map((a) => a.props.title)
     assert.equal(titles[0], '启动共享服务')
     assert.equal(titles.includes('复制访问地址'), false)
-    assert.ok(view.item('lan-empty-files'), '无共享文件时应展示诚实空态引导项')
+    assert.equal(view.items().some((i) => i.props.id === 'lan-empty-files'), false, '无共享文件时不再渲染 lan-empty-files 占位项')
+    assert.equal(view.items().length, 1, '无共享文件时仅渲染共享服务项')
+    assert.equal(/已共享 \(0\)/.test(view.text()), false, '无共享文件时不渲染空分组标题')
     assert.equal(/http:\/\//.test(view.tree().props.filterBar.summaryText), false)
     assert.deepEqual(rejections, [])
   } finally {
@@ -80,15 +82,16 @@ test('复制访问地址与下载地址：真实宿主写入成功后才提示�
     copied.push(String(text))
   })
   try {
+    const expectedIp = resolveActiveLanIp(parseLanShareStatus(status))
     await view.run(view.item('lan-service'), '复制访问地址')
     await tick(15)
-    assert.equal(copied[0], `http://${status.primaryIp}:${status.port}`)
+    assert.equal(copied[0], `http://${expectedIp}:${status.port}`)
     assert.equal(host.lastToast().style, Toast.Style.Success)
     assert.equal(host.lastToast().title, '已复制访问地址')
 
     await view.run(view.item(`lan-file-${fileId}`), '复制下载地址')
     await tick(15)
-    assert.equal(copied[1], `http://${status.primaryIp}:${status.port}/download/${fileId}/hello.txt`)
+    assert.equal(copied[1], `http://${expectedIp}:${status.port}/download/${fileId}/hello.txt`)
     assert.equal(host.lastToast().title, '已复制下载地址')
     assert.deepEqual(rejections, [])
   } finally {

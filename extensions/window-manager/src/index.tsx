@@ -368,7 +368,7 @@ export default function WindowManagementCommand(props: WindowManagementCommandPr
                   <Action
                     title={t("preferencesTitle")}
                     icon={Icon.Gear}
-                    shortcut={{ modifiers: ["ctrl"], key: "," }}
+                    shortcut={{ modifiers: ["ctrl", "shift"], key: "," }}
                     onAction={openPreferences}
                   />
                 </ActionPanel>

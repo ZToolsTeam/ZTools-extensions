@@ -52,6 +52,7 @@ export default function CleanerCommand() {
   const [isCleaning, setIsCleaning] = useState(false)
   const cleaningRef = useRef(false)
   const [scanError, setScanError] = useState('')
+  const [truncatedDirCount, setTruncatedDirCount] = useState(0)
 
   /**
    * 重新扫描。keepSelection 为 true 时（清理之后）只保留仍然存在的已勾选文件，不再自动勾选新出现的样本；
@@ -68,6 +69,13 @@ export default function CleanerCommand() {
       setGroups(res.groups)
       setSummary(res.summary)
       setScanError(res.error || '')
+      setTruncatedDirCount(res.truncatedDirCount || 0)
+      if (classIdFilter !== 0) {
+        const stillHasClass = res.groups.some(
+          g => g.classId === classIdFilter && (g.fileCount > 0 || g.totalSizeBytes > 0)
+        )
+        if (!stillHasClass) setClassIdFilter(0)
+      }
       if (options.keepSelection) {
         const existing = new Set(res.groups.flatMap(g => g.sampleFiles.map(f => f.path)))
         setCheckedFilePaths(prev => prev.filter(p => existing.has(p)))
@@ -86,6 +94,7 @@ export default function CleanerCommand() {
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       setScanError(message)
+      setTruncatedDirCount(0)
       showToast({ style: Toast.Style.Failure, title: t('scanFailedTitle'), message })
     } finally {
       setIsLoading(false)
@@ -96,8 +105,20 @@ export default function CleanerCommand() {
     refreshData()
   }, [])
 
+  const visibleClasses = cleanClasses.filter(cls =>
+    groups.some(g => g.classId === cls.classId && (g.fileCount > 0 || g.totalSizeBytes > 0))
+  )
+  const effectiveClassIdFilter =
+    classIdFilter !== 0 && visibleClasses.some(cls => cls.classId === classIdFilter) ? classIdFilter : 0
+
+  useEffect(() => {
+    if (classIdFilter !== 0 && effectiveClassIdFilter === 0) {
+      setClassIdFilter(0)
+    }
+  }, [classIdFilter, effectiveClassIdFilter])
+
   const checkedFileSet = new Set(checkedFilePaths)
-  const filtered = filterCleanGroups(groups, searchText, 'all', classIdFilter, riskFilter)
+  const filtered = filterCleanGroups(groups, searchText, 'all', effectiveClassIdFilter, riskFilter)
     .slice()
     .sort((a, b) => b.totalSizeBytes - a.totalSizeBytes)
 
@@ -403,7 +424,7 @@ export default function CleanerCommand() {
           })
         })
 
-  const activeClassMeta = cleanClasses.find(c => c.classId === classIdFilter)
+  const activeClassMeta = cleanClasses.find(c => c.classId === effectiveClassIdFilter)
   const rightTitle =
     viewMode === 'files'
       ? drillGroup
@@ -449,12 +470,12 @@ export default function CleanerCommand() {
     filterBar: {
       summaryText: scanError
         ? t('summaryScanError', { label: groups.length ? t('scanIncompleteTitle') : t('scanFailedTitle'), error: scanError })
-        : t('summaryNormal', {
+        : `${t('summaryNormal', {
             total: formatBytes(summary.totalSizeBytes),
             count: targetFiles.length,
             selected: formatBytes(targetBytes),
             disk: diskText
-          }),
+          })}${truncatedDirCount > 0 ? t('sampledNotice') : ''}`,
       actions: [
         {
           id: 'clean-selected',
@@ -519,25 +540,29 @@ export default function CleanerCommand() {
           })
         ]
       }),
-      List.Section({
-        title: t('sectionClasses'),
-        children: cleanClasses.map(cls => {
-          const clsGroups = groups.filter(g => g.classId === cls.classId)
-          const clsBytes = clsGroups.reduce((s, g) => s + g.totalSizeBytes, 0)
-          return List.Item({
-            id: `nav-clean-class-${cls.classId}`,
-            title: cls.name,
-            subtitle: t('classRuleCountSub', { count: clsGroups.length }),
-            icon: { source: Icon.Folder },
-            accessories: [{ text: formatBytes(clsBytes) }],
-            onSelect: () => {
-              setClassIdFilter(cls.classId)
-              setDrillGroupId(null)
-              setViewMode('groups')
-            }
-          })
-        })
-      })
+      ...(visibleClasses.length > 0
+        ? [
+            List.Section({
+              title: t('sectionClasses'),
+              children: visibleClasses.map(cls => {
+                const clsGroups = groups.filter(g => g.classId === cls.classId && (g.fileCount > 0 || g.totalSizeBytes > 0))
+                const clsBytes = clsGroups.reduce((s, g) => s + g.totalSizeBytes, 0)
+                return List.Item({
+                  id: `nav-clean-class-${cls.classId}`,
+                  title: cls.name,
+                  subtitle: t('classRuleCountSub', { count: clsGroups.length }),
+                  icon: { source: Icon.Folder },
+                  accessories: [{ text: formatBytes(clsBytes) }],
+                  onSelect: () => {
+                    setClassIdFilter(cls.classId)
+                    setDrillGroupId(null)
+                    setViewMode('groups')
+                  }
+                })
+              })
+            })
+          ]
+        : [])
     ]
   })
 }

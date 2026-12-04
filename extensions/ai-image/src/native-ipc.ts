@@ -643,19 +643,26 @@ function isMissingDirectoryError(res: { error?: string; errorCode?: string; erro
   return /Directory does not exist|ENOENT/i.test(msg)
 }
 
-/** 一次界面扫描的错误汇总；多个目录并行扫描时保留可读目录的结果。 */
+/** 一次界面扫描的错误与抽样截断汇总；多个目录并行扫描时保留可读目录的结果。 */
 export function createDirectoryScanner(hostOverride?: DynamicBridge) {
   const failures = new Map<string, string>()
+  const truncatedDirs = new Set<string>()
   return {
     async scan(dir: string, options: number | ScanDirectoryTreeOptions = 160) {
       const result = await scanRealDirectoryTree(dir, options, hostOverride)
       const ignoreMissing = typeof options === 'object' && options !== null && options.ignoreMissing === true
-      const error =
-        result.missing && ignoreMissing
-          ? ''
-          : result.error || (result.truncated || result.approximate ? ipcStrings().scanIncomplete : '')
-      if (error) failures.set(dir, error)
-      else failures.delete(dir)
+      const error = result.missing && ignoreMissing ? '' : (result.error || '')
+      if (error) {
+        failures.set(dir, error)
+        truncatedDirs.delete(dir)
+      } else {
+        failures.delete(dir)
+        if (result.truncated || result.approximate) {
+          truncatedDirs.add(dir)
+        } else {
+          truncatedDirs.delete(dir)
+        }
+      }
       return result
     },
     get error(): string | undefined {
@@ -663,6 +670,10 @@ export function createDirectoryScanner(hostOverride?: DynamicBridge) {
       const s = ipcStrings()
       const details = [...failures].slice(0, 3).map(([dir, error]) => `${dir}${s.dirErrorColon}${error}`).join(s.dirEntrySep)
       return s.dirReadFailed(details, Math.max(0, failures.size - 3))
+    },
+    /** 仅因大目录条目上限抽样截断（且无真实读取错误）的目录数量 */
+    get truncatedCount(): number {
+      return truncatedDirs.size
     }
   }
 }

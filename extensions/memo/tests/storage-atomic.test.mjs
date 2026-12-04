@@ -66,7 +66,7 @@ test('旧损坏页面重置时发现另一窗口已恢复，拒绝清空且不�
   try {
     seed([memo('new', '另一窗口恢复后新增')])
     const before = host.storage.get(key)
-    await view.run(view.item('load-error'), '备份原数据并重新开始')
+    await view.run(null, '备份原数据并重新开始')
     assert.equal(host.storage.get(key), before)
     assert.equal(host.storage.size, 1)
     assert.match(host.lastToast().message, /数据已变化/)
@@ -79,7 +79,7 @@ test('备份读回不一致时保留损坏原值，不执行重置', async () =>
   const bridge = getDeclarativeBridge(), get = bridge.storageGetItem
   bridge.storageGetItem = async value => value.startsWith(`${key}.backup-`) ? '错误备份' : get(value)
   try {
-    await view.run(view.item('load-error'), '备份原数据并重新开始')
+    await view.run(null, '备份原数据并重新开始')
     assert.equal(host.storage.get(key), before)
     assert.match(host.lastToast().message, /备份读回核验失败/)
   } finally { bridge.storageGetItem = get; view.unmount() }
@@ -93,7 +93,7 @@ test('备份完成后另一窗口写入：重置 CAS 冲突保留新数据，旧
     return compare(value, expected, next)
   }
   try {
-    await view.run(view.item('load-error'), '备份原数据并重新开始')
+    await view.run(null, '备份原数据并重新开始')
     assert.deepEqual(stored(), [memo('new', '备份期间写入')])
     const backups = [...host.storage.entries()].filter(([value]) => value.startsWith(`${key}.backup-`))
     assert.equal(backups.length, 1)

@@ -93,3 +93,27 @@ test('macOS 与 Windows 各自展示平台对应的紧急解除快捷键与安�
   assert.match(winView.item('active').props.subtitle, /Ctrl\+Alt\+Shift\+U/)
   assert.match(winView.item('active').props.subtitle, /Ctrl\+Alt\+Del/)
 })
+
+test('搜索框实时过滤 5 个时长预设（支持标题、格式化时长与秒数），锁定态始终保留立即解除项', async () => {
+  const view = await open()
+  assert.equal(view.tree().props.searchText, '')
+  assert.equal(view.items().length, 5)
+
+  await view.search('60')
+  assert.deepEqual(view.items().map(i => i.props.id), ['duration-60'])
+
+  await view.search('2 分钟')
+  assert.deepEqual(view.items().map(i => i.props.id), ['duration-120'])
+
+  await view.search('不存在的时长xyz')
+  assert.equal(view.items().length, 0)
+  assert.ok(view.emptyView())
+
+  // 清空搜索并进入锁定态：即使输入任意关键词仍保留立即解除项
+  await view.search('')
+  assert.equal(view.items().length, 5)
+  await view.run(view.item('duration-15'), '开始清洁')
+  await view.search('任意过滤词')
+  assert.equal(view.items().length, 1)
+  assert.equal(view.item('active').props.id, 'active')
+})

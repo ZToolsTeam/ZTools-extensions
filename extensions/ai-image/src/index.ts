@@ -37,9 +37,11 @@ import {
   formatBytes,
   getAiImageEngines,
   importedFileToAiImageItem,
+  isAiImageDirAuthorized,
   isAiImageHostReady,
   openAiImageLocation,
   pickAiImageFolder,
+  pickAiImageOutputDir,
   selectAiImageFiles
 } from './logic.js'
 import { resolveErrorMessage } from './error-i18n.js'
@@ -101,8 +103,10 @@ export function AiImageCommand() {
   const [processingIds, setProcessingIds] = useState<string[]>([])
   const [outcomes, setOutcomes] = useState<Record<string, ItemOutcome>>({})
   const [lastRunText, setLastRunText] = useState('')
+  const [outputDir, setOutputDir] = useState('')
 
   const filesRef = useRef<AiImageFileItem[]>([])
+  const authorizedDirsRef = useRef<string[]>([])
   const processingRef = useRef(false)
   const processingIdsRef = useRef<Set<string>>(new Set())
   const mountedRef = useRef(true)
@@ -189,6 +193,10 @@ export function AiImageCommand() {
           primaryAction: { title: t('confirmRootAction'), style: 'default' }
         })
         if (!confirmed || !mountedRef.current || batchId !== importBatchRef.current) return
+      }
+      // 经 window_show_select_folder_dialog 选中的目录已具备递归读写授权，记录供后续输出复用
+      if (!authorizedDirsRef.current.includes(picked.folderPath)) {
+        authorizedDirsRef.current = [...authorizedDirsRef.current, picked.folderPath]
       }
       setIsImporting(true)
       setImportProgress({ visitedDirs: 0, matchedFiles: 0 })
@@ -326,6 +334,21 @@ export function AiImageCommand() {
     }
   }
 
+  async function handleSelectOutputDir(defaultPath?: string) {
+    const picked = await pickAiImageOutputDir(defaultPath || outputDir || filesRef.current[0]?.parentDir)
+    if (!mountedRef.current) return
+    if (picked.canceled || picked.methodUnavailable) return
+    if (picked.error || !picked.directoryPath) {
+      showToast({ style: Toast.Style.Failure, title: t('processFailedTitle'), message: resolveErrorMessage(picked, t('noFolderSelected')) })
+      return
+    }
+    setOutputDir(picked.directoryPath)
+    if (!authorizedDirsRef.current.includes(picked.directoryPath)) {
+      authorizedDirsRef.current = [...authorizedDirsRef.current, picked.directoryPath]
+    }
+    showToast({ style: Toast.Style.Success, title: t('outputDirSelectedTitle'), message: picked.directoryPath })
+  }
+
   async function runBatch(targets: AiImageFileItem[], askConfirm: boolean) {
     if (processingRef.current) {
       showToast({ style: Toast.Style.Failure, title: t('processingWait') })
@@ -348,6 +371,33 @@ export function AiImageCommand() {
       if (!confirmed) return
     }
 
+    // 单选文件导入的源文件父目录不具备递归写授权：若未选定输出目录且目标父目录未获授权，先通过目录选择框获取读写授权
+    let effectiveOutputDir = outputDir.trim()
+    const needsOutputAuth =
+      !effectiveOutputDir && targets.some(item => !isAiImageDirAuthorized(item.parentDir, authorizedDirsRef.current))
+    if (needsOutputAuth) {
+      const picked = await pickAiImageOutputDir(targets[0]?.parentDir)
+      if (!mountedRef.current) return
+      if (picked.canceled) {
+        showToast({ style: Toast.Style.Success, title: t('outputDirCanceledTitle') })
+        return
+      }
+      if (picked.directoryPath) {
+        effectiveOutputDir = picked.directoryPath
+        setOutputDir(picked.directoryPath)
+        if (!authorizedDirsRef.current.includes(picked.directoryPath)) {
+          authorizedDirsRef.current = [...authorizedDirsRef.current, picked.directoryPath]
+        }
+      } else if (!picked.methodUnavailable) {
+        showToast({
+          style: Toast.Style.Failure,
+          title: t('cannotStartTitle'),
+          message: resolveErrorMessage(picked, t('noFolderSelected'))
+        })
+        return
+      }
+    }
+
     const targetIds = targets.map(t => t.id)
     processingRef.current = true
     processingIdsRef.current = new Set(targetIds)
@@ -358,11 +408,17 @@ export function AiImageCommand() {
     try {
       res = await executeAiImageBatch(
         targets,
-        { engineId: activeEngine.id, scaleFactor, outputFormat },
+        {
+          engineId: activeEngine.id,
+          scaleFactor,
+          outputFormat,
+          ...(effectiveOutputDir ? { outputDir: effectiveOutputDir } : {})
+        },
         undefined,
         new Date(),
         {
-          shouldProcess: item => mountedRef.current && filesRef.current.some(cur => cur.id === item.id)
+          shouldProcess: item => mountedRef.current && filesRef.current.some(cur => cur.id === item.id),
+          authorizedOutputDirs: authorizedDirsRef.current
         }
       )
     } catch (err) {
@@ -520,6 +576,13 @@ export function AiImageCommand() {
         shortcut: { modifiers: ['ctrl', 'shift'], key: 'o' },
         onAction: () => {
           void handlePickFolder()
+        }
+      }),
+      Action({
+        title: t('actionSelectOutputDir'),
+        icon: Icon.Folder,
+        onAction: () => {
+          void handleSelectOutputDir(f.parentDir)
         }
       }),
       Action({
@@ -707,7 +770,7 @@ export function AiImageCommand() {
           id: 'wb-outdir',
           label: t('wbOutdirLabel'),
           type: 'info',
-          value: t('wbOutdirValue')
+          value: outputDir || t('wbOutdirValue')
         }
       ],
       previewCard: {

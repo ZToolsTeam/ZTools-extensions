@@ -4,6 +4,7 @@ import { WakeForm } from './mac-forms.js'
 import { lanInvoke } from './mac-service.js'
 import { t } from './i18n.js'
 export * from './mac-service.js'
+export { localizeScanWarning, formatOpenPortsSummary } from './mac-command.js'
 export interface LanScannerCommandProps { featureCode?: string }
 export default function LanScannerCommand(props: LanScannerCommandProps = {}) {
   useLocale()

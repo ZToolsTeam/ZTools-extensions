@@ -32,10 +32,12 @@ test('RFC 6238 附录 B 全部 18 组标准向量', () => {
   }
 })
 
-test('首次打开没有示例账号，口令不显示 ERR', async () => {
+test('首次打开没有示例账号，口令不显示 ERR，且使用 EmptyView 不包空分组', async () => {
   const view = await mount(GoogleAuthCommand)
   assert.ok(!view.text().includes('octocat'))
-  assert.equal(view.items()[0].props.title, '还没有 2FA 账号')
+  assert.equal(view.items().length, 0)
+  assert.equal(view.emptyView().props.title, '还没有 2FA 账号')
+  assert.ok(!view.text().includes('List.Section'))
   view.unmount()
 })
 
@@ -69,7 +71,8 @@ test('[故障注入] 保存失败时不关闭表单、不显示新账号', async
   await form.fill('secret', 'JBSWY3DPEHPK3PXP')
   await form.run(null, '保存账号')
   assert.equal(host.pushed.length, 1, '表单仍然打开')
-  assert.equal(view.items()[0].props.id, 'empty-auth')
+  assert.equal(view.items().length, 0)
+  assert.ok(view.emptyView())
   view.unmount()
 })
 
@@ -82,16 +85,15 @@ test('[数据损坏] 存储里的坏条目被丢弃，非法密钥报错而不�
   assert.throws(() => generateTOTP(''), /不能为空/)
 })
 
-test('空列表的主动作与全局动作不重复：添加账号只出现一次，次动作是从剪贴板导入', async () => {
+test('空列表不渲染占位项，List 级主次动作依次为添加账号与从剪贴板导入', async () => {
   const view = await mount(GoogleAuthCommand)
   try {
     await tick()
-    const itemTitles = view.actions(view.item('empty-auth')).map(a => a.props.title)
+    assert.equal(view.items().length, 0)
+    assert.ok(view.emptyView())
     const globalTitles = view.actions(null).map(a => a.props.title)
-    assert.deepEqual(itemTitles, ['添加 2FA 账号', '从剪贴板导入 otpauth 链接'])
+    assert.deepEqual(globalTitles.slice(0, 2), ['添加 2FA 账号', '从剪贴板导入 otpauth 链接'])
     assert.ok(!view.text().includes('立即添加'))
-    // 宿主按「类型 + 标题」合并列表级动作，标题一致才不会在底栏出现两次
-    for (const title of itemTitles) assert.ok(globalTitles.includes(title), title)
   } finally { view.unmount() }
 })
 
@@ -100,17 +102,17 @@ test('从剪贴板导入 otpauth 链接：成功写入加密存储；非链接�
   try {
     await tick()
     host.clipboard.text = '只是普通文字'
-    await view.run(view.item('empty-auth'), '从剪贴板导入 otpauth 链接')
+    await view.run(null, '从剪贴板导入 otpauth 链接')
     assert.equal(host.lastToast().title, '剪贴板里没有 otpauth:// 链接')
     assert.equal(ss.read(ACCOUNTS_STORAGE_KEY), undefined)
 
     host.clipboard.text = 'otpauth://hotp/X:y?secret=JBSWY3DPEHPK3PXP&counter=1'
-    await view.run(view.item('empty-auth'), '从剪贴板导入 otpauth 链接')
+    await view.run(null, '从剪贴板导入 otpauth 链接')
     assert.equal(host.lastToast().title, '无法解析剪贴板里的链接')
     assert.equal(ss.read(ACCOUNTS_STORAGE_KEY), undefined)
 
     host.clipboard.text = '  otpauth://totp/GitHub:me%40x.com?secret=JBSWY3DPEHPK3PXP&issuer=GitHub  '
-    await view.run(view.item('empty-auth'), '从剪贴板导入 otpauth 链接')
+    await view.run(null, '从剪贴板导入 otpauth 链接')
     const stored = ss.read(ACCOUNTS_STORAGE_KEY)
     assert.equal(stored.length, 1)
     assert.equal(stored[0].issuer, 'GitHub')

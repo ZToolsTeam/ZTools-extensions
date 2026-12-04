@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import {
+  CUSTOM_FOLDERS_STORAGE_KEY,
   getDefaultFolders,
   expandEnvironmentVariables,
   buildFolders,
@@ -8,7 +9,7 @@ import {
   addCustomFolder,
   updateCustomFolder
 } from '../dist/logic.js'
-import { mount, mountPushed, tick } from '../../shared/test-harness.mjs'
+import { createHost, mount, mountPushed, tick } from '../../shared/test-harness.mjs'
 import { createRealHost, REAL_HOST_SKIP_REASON } from '../../shared/real-host-harness.mjs'
 import QuickFoldersCommand from '../dist/index.js'
 
@@ -178,4 +179,54 @@ test('buildTerminalCdCommand 跨平台终端切换命令转义边界测试', () 
   assert.equal(buildTerminalCdCommand('/Users/bob/My Dir'), "cd '/Users/bob/My Dir'")
   assert.equal(buildTerminalCdCommand("/Users/bob/O'Brien"), "cd '/Users/bob/O'\\''Brien'")
   assert.equal(buildTerminalCdCommand('   '), '')
+})
+
+test('QuickFolders 权限不足时引导重新选择目录授权并在授权后重试打开', async () => {
+  const host = createHost()
+  host.ipc.system_list_common_folders = async () => ({
+    folders: [{ id: 'desktop', name: '桌面', path: 'D:\\Desktop', category: 'personal', exists: true }]
+  })
+  host.storage.set(
+    CUSTOM_FOLDERS_STORAGE_KEY,
+    JSON.stringify([{ id: 'custom-manual-1', name: '手填目录', path: 'D:\\ManualProj', pinned: false, createdAt: 1 }])
+  )
+
+  let authorized = false
+  const openedPaths = []
+  host.ipc.shell_open_path = async ({ fullPath }) => {
+    if (!authorized) {
+      throw Object.assign(new Error('Path is not authorized'), { code: 'PERMISSION_DENIED' })
+    }
+    openedPaths.push(fullPath)
+    return { success: true }
+  }
+  host.ipc.window_show_select_folder_dialog = async (params) => {
+    assert.equal(params.defaultPath, 'D:\\ManualProj')
+    authorized = true
+    return { canceled: false, folderPath: 'D:\\ManualProj' }
+  }
+
+  const view = await mount(QuickFoldersCommand, host)
+  try {
+    await tick(10)
+    const item = view.item('custom-manual-1')
+    assert.ok(item)
+    assert.ok(view.actions(item).some((a) => a.props.title === '重新选择目录授权'))
+
+    // 1. 权限不足且用户取消重新授权：给出清晰引导提示
+    host.setConfirm(false)
+    await view.run(item, '打开目录')
+    await tick(10)
+    assert.equal(openedPaths.length, 0)
+    assert.match(String(host.lastToast()?.message), /重新选择目录授权/)
+
+    // 2. 权限不足且用户确认重新授权：调用目录选择框授权并自动重试打开成功
+    host.setConfirm(true)
+    await view.run(item, '打开目录')
+    await tick(15)
+    assert.deepEqual(openedPaths, ['D:\\ManualProj'])
+    assert.equal(host.lastToast()?.title, '已打开目录')
+  } finally {
+    view.unmount()
+  }
 })

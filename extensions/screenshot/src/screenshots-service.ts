@@ -1,4 +1,4 @@
-import { LocalStorage, getLocale } from "@ztools/declarative-ui";
+import { Icon, LocalStorage, Screen, getDeclarativeBridge, getLocale } from "@ztools/declarative-ui";
 import { t } from "./i18n.js";
 import {
   ScreenshotItem,
@@ -15,14 +15,110 @@ import {
 import { extractErrorCode, extractHostCode, resolveErrorMessage } from './error-i18n.js'
 
 const PINNED_STORAGE_KEY = "@ztools/screenshots/pinned";
+export const CAPTURE_PREFS_STORAGE_KEY = "screenshot_capture_prefs_v1";
 /** 旧版宿主的截图 id 只编码了路径前 12 字节，同目录所有截图 id 相同；读到这种置顶记录直接丢弃 */
 const LEGACY_COLLIDING_ID_RE = /^screenshot-[A-Za-z0-9_-]{16}$/;
+
+export type ScreenshotToolbarMode = "toolbar" | "quick";
+export type ScreenshotCopyAfterCapture = "copy" | "none";
+
+export interface ScreenshotCapturePrefs {
+  toolbarMode: ScreenshotToolbarMode;
+  copyAfterCapture: ScreenshotCopyAfterCapture;
+}
+
+export const DEFAULT_SCREENSHOT_CAPTURE_PREFS: Readonly<ScreenshotCapturePrefs> = {
+  toolbarMode: "toolbar",
+  copyAfterCapture: "copy"
+};
+
+export interface CaptureRegionScreenOptions {
+  copyToClipboard?: boolean;
+  restoreWindow?: boolean;
+  showToolbar?: boolean;
+  autoFinishOnSelect?: boolean;
+  allowResize?: boolean;
+  allowAnnotate?: boolean;
+  allowPin?: boolean;
+  allowOcr?: boolean;
+}
+
+function normalizeScreenshotCapturePrefs(raw: unknown): ScreenshotCapturePrefs {
+  let candidate = raw;
+  if (typeof candidate === "string") {
+    try {
+      candidate = JSON.parse(candidate);
+    } catch {
+      return { ...DEFAULT_SCREENSHOT_CAPTURE_PREFS };
+    }
+  }
+  if (!candidate || typeof candidate !== "object" || Array.isArray(candidate)) {
+    return { ...DEFAULT_SCREENSHOT_CAPTURE_PREFS };
+  }
+  const rec = candidate as Record<string, unknown>;
+  const toolbarMode: ScreenshotToolbarMode = rec.toolbarMode === "quick" ? "quick" : "toolbar";
+  const copyAfterCapture: ScreenshotCopyAfterCapture = rec.copyAfterCapture === "none" ? "none" : "copy";
+  return { toolbarMode, copyAfterCapture };
+}
+
+/** 读取持久化的区域截图偏好；读取失败或内容异常时安全回退默认值 */
+export async function loadScreenshotCapturePrefs(): Promise<ScreenshotCapturePrefs> {
+  try {
+    const stored = await LocalStorage.getItem<unknown>(CAPTURE_PREFS_STORAGE_KEY);
+    return normalizeScreenshotCapturePrefs(stored);
+  } catch {
+    return { ...DEFAULT_SCREENSHOT_CAPTURE_PREFS };
+  }
+}
+
+/** 持久化区域截图偏好（支持局部更新），写入失败时容错返回规范化后的偏好对象 */
+export async function saveScreenshotCapturePrefs(
+  patch: Partial<ScreenshotCapturePrefs>
+): Promise<ScreenshotCapturePrefs> {
+  const current =
+    patch.toolbarMode !== undefined && patch.copyAfterCapture !== undefined
+      ? DEFAULT_SCREENSHOT_CAPTURE_PREFS
+      : await loadScreenshotCapturePrefs();
+  const next = normalizeScreenshotCapturePrefs({
+    ...current,
+    ...patch
+  });
+  try {
+    await LocalStorage.setItem(CAPTURE_PREFS_STORAGE_KEY, next);
+  } catch {
+    // 本地存储暂不可用时不阻断交互
+  }
+  return next;
+}
 
 /** 取异常对象上的 message（没有或为空时返回 undefined），catch 参数是 unknown，不能直接读 .message */
 function errorMessageOf(err: unknown): string | undefined {
   if (typeof err !== "object" || err === null) return undefined;
   const message = (err as { message?: unknown }).message;
   return message ? String(message) : undefined;
+}
+
+/** 宿主全屏/区域截图返回的原始载荷（兼容新老宿主字段） */
+interface RawCapturedScreenshotPayload {
+  canceled?: unknown;
+  cancelled?: unknown;
+  tempFile?: unknown;
+  path?: unknown;
+  filePath?: unknown;
+  savedAsPath?: unknown;
+  fileSize?: unknown;
+  width?: unknown;
+  height?: unknown;
+  rect?: { width?: unknown; height?: unknown };
+  copied?: unknown;
+  clipboardError?: unknown;
+  annotated?: unknown;
+  action?: unknown;
+  pinned?: unknown;
+  pinId?: unknown;
+  ocrText?: unknown;
+  ocrEmpty?: unknown;
+  ocrError?: unknown;
 }
 
 /** 宿主或本地扫描得到的单条截图原始记录（字段由宿主决定，逐个按需转换） */
@@ -214,9 +310,9 @@ function hostPlatform(): "mac" | "windows" | "other" {
   return "other";
 }
 
-/** 截图文字识别目前只有 Windows 实现（Windows 系统文字识别）；其他平台隐藏 OCR 入口 */
+/** Windows & macOS 宿主均已接入统一 image_ocr 能力，双端开放截图文字识别 */
 export function isOcrSupported(): boolean {
-  return hostPlatform() === "windows";
+  return true;
 }
 
 /** 系统回收位置名称：Windows 为回收站，其余（macOS）为废纸篓 */
@@ -284,6 +380,44 @@ async function probeImageDimensions(
 
 /** 详情页预览图的大小上限：图片以 data URL 写进视图描述，过大的文件不内联，只显示真实元数据 */
 export const SCREENSHOT_PREVIEW_MAX_BYTES = 8 * 1024 * 1024;
+/** 列表缩略图长边像素上限（兼顾 2x 屏幕清晰度与低内存占用） */
+export const SCREENSHOT_THUMBNAIL_MAX_SIZE = 128;
+/** 单次向宿主批量请求缩略图的条数上限 */
+export const SCREENSHOT_THUMBNAIL_BATCH_SIZE = 16;
+const MAX_THUMBNAIL_CACHE_ENTRIES = 300;
+const VALID_THUMBNAIL_DATA_URL_RE = /^data:image\/(?:png|jpeg|jpg|webp|gif|bmp);base64,[A-Za-z0-9+/=\s]+$/i;
+
+/** 校验宿主返回的缩略图 DataURL 是否为真实位图，拒绝 SVG 或异常内容 */
+export function normalizeThumbnailDataUrl(value: unknown): string | null {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  if (!trimmed || !VALID_THUMBNAIL_DATA_URL_RE.test(trimmed)) return null;
+  return trimmed;
+}
+
+/**
+ * 构造截图列表项图标描述符：
+ * - 有效缩略图：显示缩略图并配置 fallback 为默认图片图标（<img> 解码失败时渲染层自动兜底）
+ * - 截图不存在 / 缩略图失败 / 尚未加载：直接显示默认图标，并保持相同缩略图容器尺寸避免行跳动
+ */
+export function resolveScreenshotRowIcon(thumbnailDataUrl: string | null | undefined): {
+  source: string;
+  fallback?: Icon;
+  variant: "thumbnail";
+} {
+  const valid = normalizeThumbnailDataUrl(thumbnailDataUrl);
+  if (valid) {
+    return {
+      source: valid,
+      fallback: Icon.Image,
+      variant: "thumbnail"
+    };
+  }
+  return {
+    source: Icon.Image,
+    variant: "thumbnail"
+  };
+}
 
 /** 按文件头魔数识别真实图片类型（不信任扩展名）；不是可识别的图片返回 null */
 export function sniffImageMime(bytes: Uint8Array): string | null {
@@ -481,6 +615,123 @@ export class ScreenshotsManager {
   private captures: ScreenshotItem[] = [];
   private scanned = false;
   private scanFailures: ScreenshotScanFailure[] = [];
+  private thumbnailCache = new Map<string, string | null>();
+
+  private thumbnailCacheKey(item: Pick<ScreenshotItem, "path" | "modifiedAt" | "sizeBytes">): string {
+    return `${item.path}|${item.modifiedAt}|${item.sizeBytes ?? "unknown"}`;
+  }
+
+  public clearThumbnailCache(): void {
+    this.thumbnailCache.clear();
+  }
+
+  public getCachedThumbnail(item: Pick<ScreenshotItem, "path" | "modifiedAt" | "sizeBytes">): string | null | undefined {
+    const key = this.thumbnailCacheKey(item);
+    return this.thumbnailCache.has(key) ? this.thumbnailCache.get(key) : undefined;
+  }
+
+  private setCachedThumbnail(item: Pick<ScreenshotItem, "path" | "modifiedAt" | "sizeBytes">, value: string | null): void {
+    const key = this.thumbnailCacheKey(item);
+    if (this.thumbnailCache.has(key)) {
+      this.thumbnailCache.delete(key);
+    } else if (this.thumbnailCache.size >= MAX_THUMBNAIL_CACHE_ENTRIES) {
+      const oldest = this.thumbnailCache.keys().next().value;
+      if (oldest !== undefined) this.thumbnailCache.delete(oldest);
+    }
+    this.thumbnailCache.set(key, value);
+  }
+
+  /**
+   * 批量向宿主请求截图列表缩略图（screenshots_thumbnail）：
+   * - 文件不存在、无权限、损坏或宿主不支持该通道时，对应条目静默返回 null，由列表回退默认图标
+   * - 按批次请求并做内存缓存，避免筛选/勾选时重复 IPC 与大图内存占用
+   */
+  public async loadThumbnails(
+    items: readonly ScreenshotItem[],
+    options: { maxSize?: number; forceRefresh?: boolean } = {},
+    hostOverride?: unknown
+  ): Promise<Record<string, string | null>> {
+    const result: Record<string, string | null> = {};
+    if (!Array.isArray(items) || items.length === 0) return result;
+
+    const maxSize = Math.min(256, Math.max(32, Math.round(Number(options.maxSize) || SCREENSHOT_THUMBNAIL_MAX_SIZE)));
+    const forceRefresh = options.forceRefresh === true;
+    const pending: ScreenshotItem[] = [];
+
+    for (const item of items) {
+      if (!item || !item.id || !item.path) {
+        if (item?.id) result[item.id] = null;
+        continue;
+      }
+      if (!forceRefresh) {
+        const cached = this.getCachedThumbnail(item);
+        if (cached !== undefined) {
+          result[item.id] = cached;
+          continue;
+        }
+      }
+      pending.push(item);
+    }
+
+    if (pending.length === 0) return result;
+
+    if (!isStrictRealHost(hostOverride)) {
+      for (const item of pending) {
+        result[item.id] = null;
+        this.setCachedThumbnail(item, null);
+      }
+      return result;
+    }
+
+    let channelUnavailable = false;
+    for (let i = 0; i < pending.length; i += SCREENSHOT_THUMBNAIL_BATCH_SIZE) {
+      const batch = pending.slice(i, i + SCREENSHOT_THUMBNAIL_BATCH_SIZE);
+      if (channelUnavailable) {
+        for (const item of batch) {
+          result[item.id] = null;
+          this.setCachedThumbnail(item, null);
+        }
+        continue;
+      }
+
+      const filePaths = Array.from(new Set(batch.map((item) => item.path)));
+      const res = await callHostTransport<
+        { thumbnails?: Record<string, unknown> } | Record<string, unknown> | null
+      >("screenshots_thumbnail", { filePaths, maxSize }, hostOverride);
+
+      if (!res.ok || !res.data || typeof res.data !== "object") {
+        const code = extractErrorCode(res).toUpperCase();
+        const hostCode = extractHostCode(res).toUpperCase();
+        if (
+          code === "METHOD_NOT_AVAILABLE" ||
+          code === "METHOD_NOT_FOUND" ||
+          hostCode === "METHOD_NOT_AVAILABLE" ||
+          hostCode === "METHOD_NOT_FOUND"
+        ) {
+          channelUnavailable = true;
+        }
+        for (const item of batch) {
+          result[item.id] = null;
+          this.setCachedThumbnail(item, null);
+        }
+        continue;
+      }
+
+      const rawMap = (
+        "thumbnails" in res.data && res.data.thumbnails && typeof res.data.thumbnails === "object"
+          ? res.data.thumbnails
+          : res.data
+      ) as Record<string, unknown>;
+
+      for (const item of batch) {
+        const thumb = normalizeThumbnailDataUrl(rawMap[item.path]);
+        result[item.id] = thumb;
+        this.setCachedThumbnail(item, thumb);
+      }
+    }
+
+    return result;
+  }
 
   public getScanFailures(): ScreenshotScanFailure[] {
     return this.scanFailures.map((failure) => ({ ...failure }));
@@ -524,13 +775,39 @@ export class ScreenshotsManager {
   }
 
   /** 读取图片文件的 base64 内容（宿主 filesystem_read_file，需路径已授权；ZTools 缓存目录始终可读） */
-  private async readImageBase64(filePath: string, hostOverride?: unknown): Promise<{ ok: boolean; base64?: string; error?: string }> {
+  private async readImageBase64(
+    filePath: string,
+    hostOverride?: unknown
+  ): Promise<{ ok: boolean; base64?: string; error?: string; errorCode?: string; errorDetails?: Record<string, unknown> }> {
     const res = await callHostTransport<string | { content?: unknown } | null>("filesystem_read_file", { path: filePath, encoding: "base64" }, hostOverride);
-    if (!res.ok) return { ok: false, error: res.error };
+    if (!res.ok) return { ok: false, error: res.error, errorCode: res.errorCode, errorDetails: res.errorDetails };
     const data = res.data;
     const content = typeof data === "string" ? data : typeof data?.content === "string" ? data.content : "";
     if (!content) return { ok: false, error: t("readImageEmpty") };
     return { ok: true, base64: content };
+  }
+
+  /**
+   * 读取图片内容并在遇到 30 分钟只读结果授权过期（PERMISSION_DENIED）时，
+   * 尝试静默触发一次 screenshots_scan 续签后再重试读取一次。
+   */
+  private async readImageBase64WithRenew(
+    filePath: string,
+    hostOverride?: unknown
+  ): Promise<{ ok: boolean; base64?: string; error?: string; errorCode?: string; errorDetails?: Record<string, unknown>; permissionDenied?: boolean }> {
+    const first = await this.readImageBase64(filePath, hostOverride);
+    if (first.ok) return first;
+    if (!isPermissionError(first)) return first;
+
+    if (isStrictRealHost(hostOverride)) {
+      const renewRes = await callHostTransport<unknown>("screenshots_scan", { forceRefresh: false }, hostOverride);
+      if (renewRes.ok) {
+        const retry = await this.readImageBase64(filePath, hostOverride);
+        if (retry.ok) return retry;
+        return { ...retry, permissionDenied: isPermissionError(retry) };
+      }
+    }
+    return { ...first, permissionDenied: true };
   }
 
   /**
@@ -542,8 +819,11 @@ export class ScreenshotsManager {
     if (item.sizeBytes !== null && item.sizeBytes > SCREENSHOT_PREVIEW_MAX_BYTES) {
       return { ok: false, reason: t("fileTooLargePreview", { size: formatScreenshotSize(item.sizeBytes), limit: formatScreenshotSize(SCREENSHOT_PREVIEW_MAX_BYTES) }) };
     }
-    const read = await this.readImageBase64(item.path, hostOverride);
+    const read = await this.readImageBase64WithRenew(item.path, hostOverride);
     if (!read.ok || !read.base64) {
+      if (read.permissionDenied || isPermissionError(read)) {
+        return { ok: false, reason: t("readImageFailed", { reason: t("permExpiredOrDeniedHint", { mod: modKey() }) }) };
+      }
       return { ok: false, reason: t("readImageFailed", { reason: describeHostError(read.error, t("hostNoResponse")) }) };
     }
     const base64 = read.base64.replace(/\s+/g, "");
@@ -560,20 +840,321 @@ export class ScreenshotsManager {
   /**
    * 把图片本身写入剪贴板：优先以图片格式写入（可直接粘贴进聊天/文档），宿主不支持该图片格式时退回复制文件引用
    */
-  private async copyImageFile(filePath: string, hostOverride?: unknown): Promise<{ ok: boolean; error?: string }> {
-    const read = await this.readImageBase64(filePath, hostOverride);
+  private async copyImageFile(filePath: string, hostOverride?: unknown): Promise<{ ok: boolean; error?: string; permissionDenied?: boolean }> {
+    const read = await this.readImageBase64WithRenew(filePath, hostOverride);
     let imageError = "";
     if (read.ok && read.base64) {
       const img = await callHostTransport<unknown>("clipboard_copy_image", { image: read.base64 }, hostOverride);
       if (img.ok) return { ok: true };
       imageError = String(img.error || "");
-    } else if (isPermissionError(read.error)) {
-      return { ok: false, error: read.error };
+    } else if (read.permissionDenied || isPermissionError(read)) {
+      return { ok: false, error: read.error, permissionDenied: true };
     }
     const file = await callHostTransport<unknown>("clipboard_copy_file", { filePath }, hostOverride);
     if (file.ok) return { ok: true };
     // 两条路都失败时优先报告图片本身的问题（如文件损坏、格式不受支持）
     return { ok: false, error: imageError || file.error || read.error };
+  }
+
+  /** Phase 2 工具栏「贴图到屏幕」结束动作的结果封装（不额外二次复制剪贴板） */
+  private finalizePinCaptureResult(
+    raw: RawCapturedScreenshotPayload,
+    item: ScreenshotItem,
+    annotatedNote: string,
+    sizeNotice: string
+  ): ScreenshotActionResult {
+    if (raw.pinned === true) {
+      return {
+        ok: true,
+        success: true,
+        message: t("captureRegionPinned", {
+          dims: item.dimensions,
+          annotated: annotatedNote,
+          notice: sizeNotice
+        }),
+        screenshot: item
+      };
+    }
+    return {
+      ok: false,
+      success: false,
+      message: t("captureRegionPinFailed", {
+        dims: item.dimensions,
+        annotated: annotatedNote,
+        reason: t("pinToScreenNoResponse"),
+        notice: sizeNotice
+      }),
+      error: "CAPTURE_PIN_FAILED",
+      screenshot: item
+    };
+  }
+
+  /** Phase 2 工具栏「OCR 识别文字」结束动作的结果封装 */
+  private async finalizeOcrCaptureResult(
+    raw: RawCapturedScreenshotPayload,
+    item: ScreenshotItem,
+    trimmedOcrText: string,
+    ocrErrorText: string,
+    hostOverride?: unknown
+  ): Promise<ScreenshotActionResult> {
+    if (ocrErrorText) {
+      return {
+        ok: false,
+        success: false,
+        message: t("captureRegionOcrFailed", {
+          reason: describeHostError(ocrErrorText, t("ocrTextFailedFallback"))
+        }),
+        error: "CAPTURE_OCR_FAILED",
+        screenshot: item
+      };
+    }
+    if (raw.ocrEmpty === true || !trimmedOcrText) {
+      return {
+        ok: false,
+        success: false,
+        message: t("captureRegionOcrEmpty"),
+        error: "OCR_EMPTY",
+        screenshot: item
+      };
+    }
+    if (raw.copied === true) {
+      return {
+        ok: true,
+        success: true,
+        message: t("captureRegionOcrCopied", { count: trimmedOcrText.length }),
+        screenshot: item,
+        ocrText: trimmedOcrText
+      };
+    }
+    if (raw.copied === false) {
+      const clipReason =
+        typeof raw.clipboardError === "string" && raw.clipboardError.trim()
+          ? raw.clipboardError.trim()
+          : t("clipboardUnavailable");
+      return {
+        ok: false,
+        success: false,
+        message: t("captureRegionOcrCopyFailed", {
+          count: trimmedOcrText.length,
+          reason: describeHostError(clipReason, t("clipboardUnavailable"))
+        }),
+        error: "CAPTURE_COPY_FAILED",
+        screenshot: item,
+        ocrText: trimmedOcrText
+      };
+    }
+    try {
+      await writeRealClipboardText(trimmedOcrText, hostOverride);
+      return {
+        ok: true,
+        success: true,
+        message: t("captureRegionOcrCopied", { count: trimmedOcrText.length }),
+        screenshot: item,
+        ocrText: trimmedOcrText
+      };
+    } catch (err: unknown) {
+      return {
+        ok: false,
+        success: false,
+        message: t("captureRegionOcrCopyFailed", {
+          count: trimmedOcrText.length,
+          reason: describeHostError(resolveErrorMessage(err, t("clipboardUnavailable")), t("clipboardUnavailable"))
+        }),
+        error: "CAPTURE_COPY_FAILED",
+        screenshot: item,
+        ocrText: trimmedOcrText
+      };
+    }
+  }
+
+  /** 将宿主刚生成的截图文件入列并按需复制到剪贴板（全屏截取与区域截取共用） */
+  private async finalizeCapturedScreenshot(
+    raw: RawCapturedScreenshotPayload,
+    options: { copyToClipboard: boolean; isRegion: boolean },
+    hostOverride?: unknown
+  ): Promise<ScreenshotActionResult> {
+    const rawAction = typeof raw.action === "string" ? raw.action : undefined;
+    const trimmedOcrText = typeof raw.ocrText === "string" ? raw.ocrText.trim() : "";
+    const ocrErrorText = typeof raw.ocrError === "string" ? raw.ocrError.trim() : "";
+
+    const filePath = String(raw.tempFile || raw.path || raw.filePath || "");
+    if (!filePath) {
+      if (rawAction === "ocr") {
+        if (ocrErrorText) {
+          return {
+            ok: false,
+            success: false,
+            message: t("captureRegionOcrFailed", { reason: describeHostError(ocrErrorText, t("ocrTextFailedFallback")) }),
+            error: "CAPTURE_OCR_FAILED"
+          };
+        }
+        if (raw.ocrEmpty === true) {
+          return {
+            ok: false,
+            success: false,
+            message: t("captureRegionOcrEmpty"),
+            error: "OCR_EMPTY"
+          };
+        }
+      }
+      return { ok: false, success: false, message: t("captureNoFile"), error: "CAPTURE_NO_FILE" };
+    }
+
+    // 宿主已直接返回有效 fileSize 时直接复用，避免多余的 filesystem_get_file_size IPC
+    const hostFileSize =
+      typeof raw.fileSize === "number" && Number.isSafeInteger(raw.fileSize) && raw.fileSize >= 0
+        ? raw.fileSize
+        : undefined;
+    let bytes: number | undefined = hostFileSize;
+    let sizeNotice = "";
+    if (bytes === undefined) {
+      const fileSize = await callHostTransport<{ size: number }>("filesystem_get_file_size", { path: filePath }, hostOverride);
+      bytes = fileSize.ok ? fileSize.data?.size : undefined;
+      const sizeKnown = typeof bytes === "number" && Number.isSafeInteger(bytes) && bytes >= 0;
+      sizeNotice = sizeKnown ? "" : t("sizeUnknownNotice", { reason: resolveErrorMessage(fileSize, t("hostNoValidSize")) });
+    }
+
+    const now = new Date();
+    const filename = `${t("captureFilenamePrefix")} ${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())} ${pad2(now.getHours())}.${pad2(now.getMinutes())}.${pad2(now.getSeconds())}.png`;
+    const ocrItemFields =
+      rawAction === "ocr"
+        ? trimmedOcrText
+          ? { ocrText: trimmedOcrText, ocrStatus: "ready" as const }
+          : ocrErrorText
+            ? { ocrStatus: "failed" as const }
+            : raw.ocrEmpty === true
+              ? { ocrStatus: "empty" as const }
+              : {}
+        : {};
+    const item = this.mapHostScreenshot({
+      id: `capture:${filePath}`,
+      filename,
+      path: filePath,
+      width: raw.width ?? raw.rect?.width,
+      height: raw.height ?? raw.rect?.height,
+      sizeBytes: bytes,
+      modifiedAt: now.getTime(),
+      source: "capture",
+      ...ocrItemFields
+    });
+    this.captures = [item, ...this.captures.filter((c) => c.path !== item.path)];
+    this.items = sortScreenshots([item, ...this.items.filter((i) => i.path !== item.path)]);
+
+    const annotatedNote = raw.annotated === true ? t("captureAnnotatedSuffix") : "";
+    const savedAsPath = typeof raw.savedAsPath === "string" ? raw.savedAsPath.trim() : "";
+    const savedAsNote = savedAsPath ? t("captureSavedAsSuffix", { path: savedAsPath }) : "";
+
+    if (rawAction === "pin") {
+      return this.finalizePinCaptureResult(raw, item, annotatedNote, sizeNotice);
+    }
+    if (rawAction === "ocr") {
+      return this.finalizeOcrCaptureResult(raw, item, trimmedOcrText, ocrErrorText, hostOverride);
+    }
+
+    if (!options.copyToClipboard) {
+      return {
+        ok: true,
+        success: true,
+        message: options.isRegion
+          ? t("captureRegionSavedOnly", {
+              dims: item.dimensions,
+              annotated: annotatedNote,
+              savedAs: savedAsNote,
+              notice: sizeNotice
+            })
+          : t("captureSavedOnly", { dims: item.dimensions, notice: sizeNotice }),
+        screenshot: item
+      };
+    }
+
+    // 新宿主若明确返回 copied 布尔值，直接采用宿主结果（零冗余读文件+写剪贴板 IPC；失败则 Fail-Fast）
+    if (typeof raw.copied === "boolean") {
+      if (raw.copied) {
+        return {
+          ok: true,
+          success: true,
+          message: options.isRegion
+            ? t("captureRegionCopied", {
+                dims: item.dimensions,
+                annotated: annotatedNote,
+                mod: modKey(),
+                savedAs: savedAsNote,
+                notice: sizeNotice
+              })
+            : t("captureCopied", {
+                dims: item.dimensions,
+                mod: modKey(),
+                notice: sizeNotice
+              }),
+          screenshot: item
+        };
+      }
+      const clipReason =
+        typeof raw.clipboardError === "string" && raw.clipboardError.trim()
+          ? raw.clipboardError.trim()
+          : t("clipboardUnavailable");
+      return {
+        ok: false,
+        success: false,
+        message: options.isRegion
+          ? t("captureRegionCopyFailed", {
+              dims: item.dimensions,
+              annotated: annotatedNote,
+              reason: describeHostError(clipReason, t("clipboardUnavailable")),
+              savedAs: savedAsNote,
+              notice: sizeNotice
+            })
+          : t("captureCopyFailed", {
+              dims: item.dimensions,
+              reason: describeHostError(clipReason, t("clipboardUnavailable")),
+              notice: sizeNotice
+            }),
+        error: "CAPTURE_COPY_FAILED",
+        screenshot: item
+      };
+    }
+
+    // 兼容老宿主（未返回 copied 布尔字段）：回退由插件侧读取图片并写入剪贴板
+    const copied = await this.copyImageFile(filePath, hostOverride);
+    if (!copied.ok) {
+      return {
+        ok: false,
+        success: false,
+        message: options.isRegion
+          ? t("captureRegionCopyFailed", {
+              dims: item.dimensions,
+              annotated: annotatedNote,
+              reason: describeHostError(copied.error, t("clipboardUnavailable")),
+              savedAs: savedAsNote,
+              notice: sizeNotice
+            })
+          : t("captureCopyFailed", {
+              dims: item.dimensions,
+              reason: describeHostError(copied.error, t("clipboardUnavailable")),
+              notice: sizeNotice
+            }),
+        error: "CAPTURE_COPY_FAILED",
+        screenshot: item
+      };
+    }
+    return {
+      ok: true,
+      success: true,
+      message: options.isRegion
+        ? t("captureRegionCopied", {
+            dims: item.dimensions,
+            annotated: annotatedNote,
+            mod: modKey(),
+            savedAs: savedAsNote,
+            notice: sizeNotice
+          })
+        : t("captureCopied", {
+            dims: item.dimensions,
+            mod: modKey(),
+            notice: sizeNotice
+          }),
+      screenshot: item
+    };
   }
 
   /**
@@ -596,51 +1177,152 @@ export class ScreenshotsManager {
 
     if (!capRes.ok) {
       return {
+        ok: false,
         success: false,
         message: t("captureFailedPrefix", { reason: resolveErrorMessage(capRes, t("captureNoResponse")) }),
         error: capRes.error || "CAPTURE_FAILED"
       };
     }
-    const raw = (capRes.data && typeof capRes.data === "object" ? capRes.data : {}) as { tempFile?: unknown; path?: unknown; width?: unknown; height?: unknown };
-    const filePath = String(raw.tempFile || raw.path || "");
-    if (!filePath) {
-      return { success: false, message: t("captureNoFile"), error: "CAPTURE_NO_FILE" };
-    }
+    const raw = (capRes.data && typeof capRes.data === "object" ? capRes.data : {}) as RawCapturedScreenshotPayload;
+    return this.finalizeCapturedScreenshot(raw, { copyToClipboard, isRegion: false }, hostOverride);
+  }
 
-    const fileSize = await callHostTransport<{ size: number }>("filesystem_get_file_size", { path: filePath }, hostOverride);
-    const bytes = fileSize.ok ? fileSize.data?.size : undefined;
-    const sizeKnown = typeof bytes === "number" && Number.isSafeInteger(bytes) && bytes >= 0;
-    const sizeNotice = sizeKnown ? "" : t("sizeUnknownNotice", { reason: resolveErrorMessage(fileSize, t("hostNoValidSize")) });
-    const now = new Date();
-    const filename = `${t("captureFilenamePrefix")} ${now.getFullYear()}-${pad2(now.getMonth() + 1)}-${pad2(now.getDate())} ${pad2(now.getHours())}.${pad2(now.getMinutes())}.${pad2(now.getSeconds())}.png`;
-    const item = this.mapHostScreenshot({
-      id: `capture:${filePath}`,
-      filename,
-      path: filePath,
-      width: raw.width,
-      height: raw.height,
-      sizeBytes: bytes,
-      modifiedAt: now.getTime(),
-      source: "capture"
-    });
-    this.captures = [item, ...this.captures.filter((c) => c.path !== item.path)];
-    this.items = sortScreenshots([item, ...this.items.filter((i) => i.path !== item.path)]);
+  /**
+   * 唤起宿主跨平台交互式框选区域截图（screen_capture_region）
+   * 用户取消时返回 { ok: false, success: false, canceled: true }，不作为错误处理
+   */
+  public async captureRegionScreen(
+    optionsOrHost?: CaptureRegionScreenOptions | unknown,
+    maybeHost?: unknown
+  ): Promise<ScreenshotActionResult> {
+    const isOptionsObj = (v: unknown): v is CaptureRegionScreenOptions => {
+      if (!v || typeof v !== "object" || Array.isArray(v)) return false;
+      const rec = v as Record<string, unknown>;
+      if (typeof rec.screen_capture_region === "function" || typeof rec.transport === "object") return false;
+      return (
+        "copyToClipboard" in rec ||
+        "restoreWindow" in rec ||
+        "showToolbar" in rec ||
+        "autoFinishOnSelect" in rec ||
+        "allowResize" in rec ||
+        "allowAnnotate" in rec ||
+        "allowPin" in rec ||
+        "allowOcr" in rec ||
+        Object.keys(rec).length === 0
+      );
+    };
+    const opts = maybeHost !== undefined
+      ? ((optionsOrHost && typeof optionsOrHost === "object" ? optionsOrHost : {}) as CaptureRegionScreenOptions)
+      : isOptionsObj(optionsOrHost)
+        ? optionsOrHost
+        : {};
+    const hostOverride = maybeHost !== undefined ? maybeHost : isOptionsObj(optionsOrHost) ? undefined : optionsOrHost;
+    const copyToClipboard = opts.copyToClipboard !== false;
+    const restoreWindow = opts.restoreWindow !== false;
 
-    if (!copyToClipboard) {
-      return { success: true, message: t("captureSavedOnly", { dims: item.dimensions, notice: sizeNotice }), screenshot: item };
-    }
-    const copied = await this.copyImageFile(filePath, hostOverride);
-    if (!copied.ok) {
+    const captureParams: Record<string, unknown> = {
+      restoreWindow,
+      saveToFile: true,
+      copyToClipboard,
+      ...(opts.showToolbar !== undefined ? { showToolbar: opts.showToolbar } : {}),
+      ...(opts.autoFinishOnSelect !== undefined ? { autoFinishOnSelect: opts.autoFinishOnSelect } : {}),
+      ...(opts.allowResize !== undefined ? { allowResize: opts.allowResize } : {}),
+      ...(opts.allowAnnotate !== undefined ? { allowAnnotate: opts.allowAnnotate } : {}),
+      ...(opts.allowPin !== undefined ? { allowPin: opts.allowPin } : {}),
+      ...(opts.allowOcr !== undefined ? { allowOcr: opts.allowOcr } : {}),
+      returnDataUrl: false
+    };
+
+    const capRes = await callHostTransport<unknown>(
+      "screen_capture_region",
+      captureParams,
+      hostOverride
+    );
+
+    if (!capRes.ok) {
+      const code = String(capRes.errorCode || "").toUpperCase();
+      if (code === "CANCELED" || code === "CANCELLED") {
+        return { ok: false, success: false, canceled: true, message: t("captureRegionCanceled") };
+      }
       return {
+        ok: false,
         success: false,
-        message: t("captureCopyFailed", { dims: item.dimensions, reason: describeHostError(copied.error, t("clipboardUnavailable")), notice: sizeNotice }),
-        error: "CAPTURE_COPY_FAILED",
+        message: t("captureRegionFailedPrefix", { reason: resolveErrorMessage(capRes, t("captureRegionNoResponse")) }),
+        error: capRes.error || "CAPTURE_REGION_FAILED"
+      };
+    }
+
+    const raw = (capRes.data && typeof capRes.data === "object" ? capRes.data : {}) as RawCapturedScreenshotPayload;
+    if (raw.canceled === true || raw.cancelled === true) {
+      return { ok: false, success: false, canceled: true, message: t("captureRegionCanceled") };
+    }
+
+    return this.finalizeCapturedScreenshot(raw, { copyToClipboard, isRegion: true }, hostOverride);
+  }
+
+  /**
+   * 将指定历史截图贴图（置顶悬浮窗）到屏幕。
+   * 兼容无 hostOverride 时优先走 SDK Screen.pinImage，否则走 callHostTransport("screen_pin_image")；
+   * 失败时如实返回权限或错误原因（未授权目录时提示用户先授权），绝不伪造成功。
+   */
+  public async pinScreenshotToScreen(
+    item: ScreenshotItem,
+    hostOverride?: unknown
+  ): Promise<ScreenshotActionResult> {
+    if (!item || !item.path) {
+      return { ok: false, success: false, message: t("nullItemMsg"), error: "NULL_ITEM" };
+    }
+
+    if (!hostOverride && typeof getDeclarativeBridge()?.pinScreenImage === "function") {
+      try {
+        await Screen.pinImage({ path: item.path });
+        return {
+          ok: true,
+          success: true,
+          message: t("pinToScreenSuccess", { name: item.filename }),
+          screenshot: item
+        };
+      } catch (err: unknown) {
+        const resolved = resolveErrorMessage(err, t("pinToScreenNoResponse"));
+        const permErr = isPermissionError(err) || isPermissionError(resolved);
+        const reason = permErr && !isPermissionError(resolved)
+          ? t("permErrorHint", { msg: resolved, mod: modKey() })
+          : describeHostError(resolved, t("pinToScreenNoResponse"));
+        return {
+          ok: false,
+          success: false,
+          message: t("pinToScreenFailedPrefix", { reason }),
+          error: extractErrorCode(err) || (permErr ? "PERMISSION_DENIED" : "PIN_TO_SCREEN_FAILED"),
+          screenshot: item
+        };
+      }
+    }
+
+    const res = await callHostTransport<{ ok?: boolean; pinId?: string; width?: number; height?: number; error?: string } | null>(
+      "screen_pin_image",
+      { path: item.path },
+      hostOverride
+    );
+    if (!res.ok || res.data?.ok === false) {
+      const errorSource = !res.ok ? res : res.data;
+      const resolved = resolveErrorMessage(errorSource, t("pinToScreenNoResponse"));
+      const permErr = isPermissionError(res) || isPermissionError(res.error) || isPermissionError(res.data?.error);
+      const reason = permErr && !isPermissionError(resolved)
+        ? t("permErrorHint", { msg: resolved, mod: modKey() })
+        : describeHostError(resolved, t("pinToScreenNoResponse"));
+      return {
+        ok: false,
+        success: false,
+        message: t("pinToScreenFailedPrefix", { reason }),
+        error: extractErrorCode(errorSource) || (permErr ? "PERMISSION_DENIED" : "PIN_TO_SCREEN_FAILED"),
         screenshot: item
       };
     }
+
     return {
+      ok: true,
       success: true,
-      message: t("captureCopied", { dims: item.dimensions, mod: modKey(), notice: sizeNotice }),
+      message: t("pinToScreenSuccess", { name: item.filename }),
       screenshot: item
     };
   }
@@ -698,6 +1380,9 @@ export class ScreenshotsManager {
    */
   public async loadScreenshots(forceRefresh = false, hostOverride?: unknown): Promise<ScreenshotItem[]> {
     const strictReal = isStrictRealHost(hostOverride);
+    if (forceRefresh) {
+      this.clearThumbnailCache();
+    }
     if (this.scanned && !forceRefresh && !hostOverride) {
       return [...this.items];
     }
@@ -961,17 +1646,17 @@ export class ScreenshotsManager {
     }
 
     let pasteError = "";
-    const read = await this.readImageBase64(item.path, hostOverride);
+    const read = await this.readImageBase64WithRenew(item.path, hostOverride);
     if (read.ok && read.base64) {
       const pasteRes = await callHostTransport<unknown>("clipboard_hide_and_paste_image", { image: read.base64 }, hostOverride);
       if (pasteRes.ok) {
         return { success: true, message: t("pastedToActiveMsg", { name: item.filename }), screenshot: item };
       }
       pasteError = String(pasteRes.error || "");
-    } else if (isPermissionError(read.error)) {
+    } else if (read.permissionDenied || isPermissionError(read)) {
       return {
         success: false,
-        message: t("pasteFailedPrefix", { reason: describeHostError(read.error, t("cannotReadShot")) }),
+        message: t("pasteFailedPrefix", { reason: t("permExpiredOrDeniedHint", { mod: modKey() }) }),
         error: "PERMISSION_DENIED",
         screenshot: item
       };
@@ -1128,17 +1813,48 @@ export class ScreenshotsManager {
   }
 
   /**
-   * 删除截图文件：扫描到的截图走宿主 screenshots_delete（只允许操作扫描结果，移入废纸篓 / 回收站）；
-   * 本次立即截取的缓存文件直接删除。宿主失败时保留列表行并返回失败原因
+   * 判断截图路径是否位于宿主临时缓存截屏目录（如 Cache/main/screenshots）。
+   * 区域截图现落盘至 DataV2/Screenshots 并已纳入 ScreenshotsService 默认扫描目录，
+   * 仅有只读结果授权，必须走 screenshots_delete（移入回收站 / 废纸篓），不能走 filesystem_delete_file。
+   */
+  private isTemporaryCaptureCachePath(filePath: string): boolean {
+    const normalized = String(filePath || "").replace(/\\/g, "/").toLowerCase();
+    if (!normalized) return false;
+    if (/(?:^|\/)datav2\/screenshots(?:\/|$)/.test(normalized)) return false;
+    return /(?:^|\/)(?:cache|temp|tmp)(?:\/|$)/.test(normalized);
+  }
+
+  /**
+   * 删除截图文件：
+   * - 仅当目标确认位于当前缓存/临时目录内（且为本次截取）时，才允许调用 filesystem_delete_file；
+   * - 非缓存目录截图优先经宿主 screenshots_delete 移入回收站/废纸篓，若不在扫描索引或接口不可用，
+   *   仅允许兜底走 shell_trash_item，严禁对只读结果授权路径调用 filesystem_delete_file。
+   * 宿主失败时保留列表行并返回失败原因。
    */
   public async deleteScreenshot(item: ScreenshotItem, hostOverride?: unknown): Promise<ScreenshotActionResult> {
     if (!item || !item.path) return { success: false, message: t("nullItemMsg"), error: "NULL_ITEM" };
 
     if (isStrictRealHost(hostOverride)) {
-      const res =
-        item.source === "capture"
-          ? await callHostTransport<unknown>("filesystem_delete_file", { path: item.path }, hostOverride)
-          : await callHostTransport<unknown>("screenshots_delete", { filePath: item.path }, hostOverride);
+      const useTempDelete = item.source === "capture" && this.isTemporaryCaptureCachePath(item.path);
+      let res = useTempDelete
+        ? await callHostTransport<unknown>("filesystem_delete_file", { path: item.path }, hostOverride)
+        : await callHostTransport<unknown>("screenshots_delete", { filePath: item.path }, hostOverride);
+
+      // 非缓存目录截图严禁兜底调用 filesystem_delete_file（只读结果授权路径会触发 PERMISSION_DENIED），
+      // 仅允许通过 shell_trash_item 移入回收站 / 废纸篓
+      if (
+        !res.ok &&
+        !useTempDelete &&
+        !isPermissionError(res)
+      ) {
+        const errText = `${res.errorCode || ""} ${res.error || ""}`;
+        const notInScan = /NOT_IN_SCAN|不在扫描|not scanned|METHOD_NOT_AVAILABLE|METHOD_NOT_FOUND/i.test(errText);
+        const captureNotFound = item.source === "capture" && /NOT_FOUND|未找到/i.test(errText);
+        if (notInScan || captureNotFound) {
+          res = await callHostTransport<unknown>("shell_trash_item", { fullPath: item.path }, hostOverride);
+        }
+      }
+
       if (!res.ok) {
         return {
           success: false,
@@ -1160,6 +1876,11 @@ export class ScreenshotsManager {
 
     this.items = this.items.filter((s) => s.id !== item.id);
     this.captures = this.captures.filter((s) => s.id !== item.id);
+    for (const key of this.thumbnailCache.keys()) {
+      if (key.startsWith(`${item.path}|`)) {
+        this.thumbnailCache.delete(key);
+      }
+    }
     if (this.pinnedSet.delete(item.id)) {
       try {
         await LocalStorage.setItem(PINNED_STORAGE_KEY, Array.from(this.pinnedSet));
@@ -1224,4 +1945,18 @@ export async function copyImageToClipboard(
   hostOverride?: unknown
 ): Promise<ScreenshotActionResult> {
   return defaultScreenshotsManager.copyImageToClipboard(item, hostOverride);
+}
+
+export async function captureRegionScreen(
+  optionsOrHost?: CaptureRegionScreenOptions | unknown,
+  hostOverride?: unknown
+): Promise<ScreenshotActionResult> {
+  return defaultScreenshotsManager.captureRegionScreen(optionsOrHost, hostOverride);
+}
+
+export async function pinScreenshotToScreen(
+  item: ScreenshotItem,
+  hostOverride?: unknown
+): Promise<ScreenshotActionResult> {
+  return defaultScreenshotsManager.pinScreenshotToScreen(item, hostOverride);
 }

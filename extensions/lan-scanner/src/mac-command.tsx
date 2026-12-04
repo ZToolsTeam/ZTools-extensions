@@ -17,8 +17,23 @@ import {
   type SavedWolDevice
 } from './mac-service.js'
 import { DeviceNoteForm, RangeForm, WakeForm, WolManagerView } from './mac-forms.js'
-import { t } from './i18n.js'
+import { localizeScanWarning, t } from './i18n.js'
 import { MAC_RESPONSE_LOCAL } from './mac-protocol.zh-data.js'
+
+export { localizeScanWarning }
+
+/** 生成列表右侧端口摘要：超过 3 个开放端口时折叠为前 3 个 + "+N"，完整列表放入 tooltip 防裁切 */
+export function formatOpenPortsSummary(openPorts: readonly number[]): { text: string; tooltip?: string } {
+  if (!openPorts.length) return { text: t('portsNoneText') }
+  if (openPorts.length <= 3) return { text: t('portsOpenText', { ports: openPorts.join(', ') }) }
+  return {
+    text: t('portsOpenOverflowText', {
+      ports: openPorts.slice(0, 3).join(', '),
+      extra: openPorts.length - 3
+    }),
+    tooltip: t('portsOpenText', { ports: openPorts.join(', ') })
+  }
+}
 
 export default function MacLanCommand() {
   useLocale()
@@ -131,6 +146,8 @@ export default function MacLanCommand() {
         help: t('helpMarkdown')
       })}`
 
+      const portSummary = formatOpenPortsSummary(d.openPorts)
+
       return <List.Item
         key={d.ip}
         id={`device-${d.ip}`}
@@ -139,7 +156,7 @@ export default function MacLanCommand() {
         icon={Icon.Desktop}
         accessories={[
           { tag: responseLabel(d.response) },
-          { text: d.openPorts.length ? t('portsOpenText', { ports: d.openPorts.join(', ') }) : t('portsNoneText') }
+          portSummary.tooltip ? { text: portSummary.text, tooltip: portSummary.tooltip } : { text: portSummary.text }
         ]}
         actions={<ActionPanel>
           <Action.CopyToClipboard title={t('actionCopyIp')} content={d.ip} />
@@ -183,6 +200,6 @@ export default function MacLanCommand() {
         />
       })}
     </List.Section>}
-    {report?.warnings.map((w, index) => <List.Item key={index} id={`warning-${index}`} title={t('warningPartialTitle')} subtitle={w} />)}
+    {report?.warnings.map((w, index) => <List.Item key={index} id={`warning-${index}`} title={t('warningPartialTitle')} subtitle={localizeScanWarning(w, t)} />)}
   </List>
 }

@@ -652,7 +652,7 @@ export default function CalculatorCommand(props?: CalculatorProps) {
                     <Action
                       title={t("actionToRmb")}
                       icon={Icon.Text}
-                      shortcut={{ modifiers: ["ctrl"], key: "u" }}
+                      shortcut={{ modifiers: ["ctrl", "shift"], key: "u" }}
                       onAction={() => openRmb(rmbCandidate)}
                     />
                   )}

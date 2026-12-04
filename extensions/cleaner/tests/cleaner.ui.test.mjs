@@ -189,19 +189,41 @@ test('不在客户端中运行时只显示空状态，不显示示例数据', as
   }
 })
 
-test('目录读取兜底结果里的子目录不会成为样本文件', async () => {
-  const hostOverride = {
+test('扫描结果里混入的子目录不会成为样本文件，且深度扫描不可用时不自动回落未授权目录读取', async () => {
+  const dirResultHost = {
     system_list_common_folders: async () => ({ folders: [{ id: 'temp', path: TEMP, exists: true }] }),
     system_get_path: async ({ name }) => ({ path: name === 'home' ? HOME : name === 'temp' ? TEMP : `${HOME}\\${name}` }),
-    system_search_files: async () => { throw new Error('深度扫描不可用') },
-    filesystem_get_directory_contents: async ({ path }) =>
-      path === TEMP
-        ? { success: true, files: [{ name: 'sub', size: 0, isDirectory: true }, { name: 'x.tmp', size: 10, isDirectory: false }] }
-        : { success: true, files: [] }
+    system_get_disk_usage: async () => ({ total: 500e9, used: 400e9, available: 100e9, percent: 80 }),
+    system_search_files: async ({ query }) =>
+      String(query).slice(4) === TEMP
+        ? {
+            files: [
+              { name: 'sub', path: `${TEMP}\\sub`, size: 4096, is_dir: true, mtime: 1725000000 },
+              { name: 'x.tmp', path: `${TEMP}\\x.tmp`, size: 10, is_dir: false, mtime: 1725000000 }
+            ],
+            subdirs: [],
+            total_matches: 2,
+            total_bytes: 4106
+          }
+        : { files: [], subdirs: [], total_matches: 0, total_bytes: 0 }
   }
-  const { groups } = await logic.fetchCleanRulesAndScan(hostOverride)
+  const { groups } = await logic.fetchCleanRulesAndScan(dirResultHost)
   const temp = groups.find(g => g.id === 'group-sys-temp')
   assert.deepEqual(temp.sampleFiles.map(f => f.path), [`${TEMP}\\x.tmp`])
+
+  // 深度扫描不可用时不自动回落 filesystem_get_directory_contents，如实透出扫描错误
+  let fsFallbackCalls = 0
+  const unavailableHost = {
+    ...dirResultHost,
+    system_search_files: async () => { throw new Error('深度扫描不可用') },
+    filesystem_get_directory_contents: async () => {
+      fsFallbackCalls++
+      return { success: true, files: [] }
+    }
+  }
+  const failed = await logic.fetchCleanRulesAndScan(unavailableHost)
+  assert.equal(fsFallbackCalls, 0)
+  assert.match(failed.error || '', /深度扫描不可用/)
 })
 
 
@@ -322,4 +344,59 @@ test('回归：无样本文件的规则点击定位失败时弹出明确失败 T
   assert.equal(toast.style, Toast.Style.Failure)
   assert.equal(toast.title, '无法在资源管理器中定位')
   assert.match(toast.message, /Microsoft\\Edge\\User Data\\Default\\Cache/)
+})
+
+test('回归 [SYS-05]：大目录抽样截断不弹 Failure Toast，在顶栏温和展示；左栏隐藏空分类且重扫变空自动回退', async () => {
+  const host = createHost()
+  installCleanerHost(host)
+  let wpsExists = true
+  host.ipc.system_search_files = async ({ query }) => {
+    const dir = String(query).slice(4)
+    if (dir === TEMP) {
+      return {
+        files: [entry(`${TEMP}\\a.tmp`, 3000)],
+        subdirs: [],
+        total_matches: 50000,
+        total_bytes: 3000,
+        truncated: true,
+        approximate: true
+      }
+    }
+    if (dir === WPS && wpsExists) {
+      return {
+        files: [entry(`${WPS}\\report.docx.bak`, 5000)],
+        subdirs: [],
+        total_matches: 1,
+        total_bytes: 5000
+      }
+    }
+    return { files: [], subdirs: [], total_matches: 0, total_bytes: 0 }
+  }
+
+  const scanRes = await logic.fetchCleanRulesAndScan()
+  assert.equal(scanRes.error, undefined, '大目录正常抽样截断不应设置 error')
+  assert.equal(scanRes.truncatedDirCount, 1)
+
+  const view = await mount(CleanerCommand)
+  await waitFor(view, loaded)
+  assert.equal(host.toasts.some(t => t.style === Toast.Style.Failure), false, '抽样截断绝不能弹红色 Failure Toast')
+  assert.match(view.tree().props.filterBar.summaryText, /部分大目录已抽样/)
+
+  // 左栏仅显示有文件的分类（1: 系统临时缓存、5: 社交办公垃圾），隐藏空分类（如 2: 浏览器缓存、6: 大文件残留）
+  const classIds = view.items().map(i => i.props.id).filter(id => id.startsWith('nav-clean-class-'))
+  assert.deepEqual(classIds, ['nav-clean-class-1', 'nav-clean-class-5'])
+
+  // 选中分类 5 后重扫且分类 5 变空，应自动回退到全部视图
+  view.item('nav-clean-class-5').props.onSelect()
+  await tick(5)
+  assert.match(view.tree().props.subList.title, /社交办公垃圾/)
+
+  wpsExists = false
+  const rescanBtn = view.tree().props.filterBar.actions.find(a => a.id === 'rescan')
+  await rescanBtn.onAction()
+  await waitFor(view, t => t.props.isLoading === false)
+  await tick(5)
+  assert.match(view.tree().props.subList.title, /全部清理项/, '当前分类变空后应自动回退到全部')
+  const nextClassIds = view.items().map(i => i.props.id).filter(id => id.startsWith('nav-clean-class-'))
+  assert.deepEqual(nextClassIds, ['nav-clean-class-1'])
 })

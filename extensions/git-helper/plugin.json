@@ -1,7 +1,7 @@
 {
   "id": "git-helper",
-  "name": "Git救命锦囊",
-  "version": "1.0.7",
+  "name": "Git 效率助手",
+  "version": "1.0.8",
   "minAppVersion": "1.1.8.0",
   "description": "大白话场景检索Git回滚自救命令、交互式规范提交(Conventional Commits)生成器与多语言.gitignore模板合成",
   "author": "ZTools Team",
@@ -70,7 +70,7 @@
   "defaultLocale": "zh-CN",
   "i18n": {
     "en-US": {
-      "name": "Git Rescue & Helper",
+      "name": "Git Helper",
       "description": "Search plain-language Git recovery commands, build Conventional Commits interactively, and compose multi-stack .gitignore templates.",
       "keywords": [
         "git",
@@ -131,6 +131,8 @@
     }
   ],
   "keywords": [
+    "Git效率助手",
+    "Git助手",
     "git",
     "git救命",
     "撤销提交",

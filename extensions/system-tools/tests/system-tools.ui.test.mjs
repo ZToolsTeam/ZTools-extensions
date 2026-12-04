@@ -121,8 +121,35 @@ test('sys-shutdown-timer 入口默认定位到定时关机分类，动作面板�
   assert.deepEqual(presetActions[1].props.shortcut, { modifiers: ['ctrl'], key: 'return' })
 
   const cancelItem = view.item('cancel-shutdown')
-  assert.deepEqual(cancelItem.props.accessories, [{ tag: { value: '复制命令' } }])
-  assert.deepEqual(view.actions(cancelItem).map((a) => a.props.title), ['复制取消命令'])
+  assert.deepEqual(cancelItem.props.accessories, [])
+  assert.deepEqual(view.actions(cancelItem).map((a) => a.props.title), ['取消已设定的关机计划', '复制取消命令'])
+  view.unmount()
+})
+
+test('界面触发取消关机计划与切换深浅色模式真实调用宿主接口并展示反馈', async () => {
+  let cancelCalled = 0
+  let darkCalled = 0
+  host.ipc.system_cancel_shutdown = async () => {
+    cancelCalled++
+    return { success: true }
+  }
+  host.ipc.system_toggle_dark_mode = async () => {
+    darkCalled++
+    return { success: true, darkMode: true }
+  }
+
+  const view = await mount(SystemCommand)
+  await view.run(view.item('cancel-shutdown'), '取消已设定的关机计划')
+  await tick(10)
+  assert.equal(cancelCalled, 1)
+  assert.equal(host.lastToast().style, Toast.Style.Success)
+  assert.equal(host.lastToast().title, '已取消设定的关机计划')
+
+  await view.run(view.item('toggle-dark-mode'), '切换深浅色模式')
+  await tick(10)
+  assert.equal(darkCalled, 1)
+  assert.equal(host.lastToast().style, Toast.Style.Success)
+  assert.equal(host.lastToast().title, '已切换为深色模式')
   view.unmount()
 })
 

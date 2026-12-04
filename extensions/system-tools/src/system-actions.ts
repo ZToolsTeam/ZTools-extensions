@@ -25,6 +25,8 @@ export interface SystemActionItem {
   description: string;
   category: SystemCategory;
   icon: Icon | string;
+  /** 支持的平台列表；缺省时由宿主能力决定 */
+  readonly platforms?: readonly ("windows" | "macos")[];
   /** 会结束会话、关闭程序或永久删除数据的操作：执行前必须确认 */
   destructive?: boolean;
   confirmationMessage?: string;
@@ -255,7 +257,7 @@ export const SYSTEM_ACTIONS: readonly SystemActionItem[] = Object.freeze([
     icon: Icon.XMarkCircle,
     equivalentCommand: CANCEL_SHUTDOWN_COMMAND,
     keywords: ["cancel shutdown", "abort shutdown", "stop shutdown", "shutdown /a", CANCEL_SHUTDOWN_COMMAND],
-    invoke: { kind: "copy-command", command: CANCEL_SHUTDOWN_COMMAND }
+    invoke: { kind: "method", method: "system_cancel_shutdown", params: {} }
   }),
   createSystemAction({
     id: "toggle-mute",
@@ -312,6 +314,16 @@ export const SYSTEM_ACTIONS: readonly SystemActionItem[] = Object.freeze([
     icon: Icon.Bolt,
     keywords: ["caffeinate", "keep awake", "prevent sleep"],
     invoke: { kind: "execute-action", actionKey: "toggle-caffeinate" }
+  }),
+  createSystemAction({
+    id: "toggle-dark-mode",
+    titleKey: "itemTitleToggleDarkMode",
+    descKey: "itemDescToggleDarkMode",
+    category: "maintenance",
+    icon: Icon.Moon,
+    platforms: ["windows", "macos"],
+    keywords: ["dark mode", "light mode", "appearance", "theme", "toggle dark mode"],
+    invoke: { kind: "method", method: "system_toggle_dark_mode", params: {} }
   })
 ]);
 
@@ -355,6 +367,30 @@ function describeSuccess(item: SystemActionItem, data: Record<string, unknown>):
   switch (item.id) {
     case "hibernate":
       return t("successHibernate");
+    case "cancel-shutdown":
+      if (data.noPendingShutdown === true || data.alreadyCanceled === true) {
+        return t("successCancelShutdownNone");
+      }
+      return t("successCancelShutdown");
+    case "toggle-dark-mode": {
+      const darkFlag =
+        typeof data.darkMode === "boolean"
+          ? data.darkMode
+          : typeof data.isDark === "boolean"
+            ? data.isDark
+            : typeof data.dark === "boolean"
+              ? data.dark
+              : typeof data.theme === "string"
+                ? data.theme.toLowerCase() === "dark"
+                  ? true
+                  : data.theme.toLowerCase() === "light"
+                    ? false
+                    : undefined
+                : undefined;
+      if (darkFlag === true) return t("successDarkModeOn");
+      if (darkFlag === false) return t("successDarkModeOff");
+      return t("successDarkModeToggled");
+    }
     case "toggle-hidden-files":
       if (typeof data.showHiddenFiles !== "boolean") return t("successHiddenToggled");
       return data.showHiddenFiles ? t("successHiddenShown") : t("successHiddenHidden");

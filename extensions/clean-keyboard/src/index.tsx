@@ -19,6 +19,7 @@ export function CleanKeyboardCommand(props?: { platform?: LockClientPlatform }) 
   const isWindows = detectLockPlatform(props?.platform) === 'windows'
   const [state, setState] = useState<KeyboardLockState | null>(null), [error, setError] = useState('')
   const [busy, setBusy] = useState(false), [pointer, setPointer] = useState(false)
+  const [searchText, setSearchText] = useState('')
   const { push } = useNavigation()
   const id = useRef(createLockOperationId()), alive = useRef(true), changing = useRef(false)
   const revision = useRef(0), refreshing = useRef<number | null>(null)
@@ -64,7 +65,17 @@ export function CleanKeyboardCommand(props?: { platform?: LockClientPlatform }) 
     } finally { changing.current = false; if (alive.current) setBusy(false) }
   }
   const locked = state?.status === 'locked'
+  const query = searchText.trim().toLowerCase()
+  const presetSubtitle = pointer ? t('presetSubtitleBoth') : t('presetSubtitleKeyboard')
+  const visiblePresets = CLEAN_DURATION_PRESETS.filter(seconds => {
+    if (!query) return true
+    const durationText = formatCleanDuration(seconds)
+    const title = t('cleanPresetTitle', { duration: durationText })
+    return `${title} ${presetSubtitle} ${durationText} ${seconds}`.toLowerCase().includes(query)
+  })
   return <List navigationTitle={t('navTitle')} isShowingDetail={false} isLoading={busy}
+    searchText={searchText}
+    onSearchTextChange={setSearchText}
     searchBarPlaceholder={t(isWindows ? 'searchPlaceholderWin' : 'searchPlaceholder')}
     searchBarAccessory={!locked ? <List.Dropdown value={pointer ? 'all' : 'keyboard'} onChange={value => setPointer(value === 'all')}>
       <List.Dropdown.Item value="keyboard" title={t('modeKeyboardOnly')} /><List.Dropdown.Item value="all" title={t('modeKeyboardAndPointer')} />
@@ -83,11 +94,11 @@ export function CleanKeyboardCommand(props?: { platform?: LockClientPlatform }) 
     {locked ? <List.Item id="active" icon={Icon.Lock} title={error ? t('activeUnconfirmedTitle') : state.lockPointer ? t('activeBothLockedTitle') : t('activeKeyboardLockedTitle')}
       subtitle={t(isWindows ? 'activeSubtitleWin' : 'activeSubtitle')} accessories={error ? [] : [{ text: t('blockedEventsAcc', { count: state.blockedEvents }) }]}
       actions={<ActionPanel><Action title={t('unlockNowAction')} icon={Icon.Unlock} onAction={async () => { await change() }} /></ActionPanel>} /> :
-      state ? <>{CLEAN_DURATION_PRESETS.map(seconds => <List.Item key={seconds} id={`duration-${seconds}`} icon={Icon.Clock} title={t('cleanPresetTitle', { duration: formatCleanDuration(seconds) })}
-        subtitle={pointer ? t('presetSubtitleBoth') : t('presetSubtitleKeyboard')}
+      state ? (visiblePresets.length > 0 ? <>{visiblePresets.map(seconds => <List.Item key={seconds} id={`duration-${seconds}`} icon={Icon.Clock} title={t('cleanPresetTitle', { duration: formatCleanDuration(seconds) })}
+        subtitle={presetSubtitle}
         actions={<ActionPanel><Action title={t('startCleanAction')} icon={Icon.Lock} onAction={async () => { await change(seconds) }} />
           <Action.Push title={t('customDurationAction')} target={<CustomDurationForm start={change} />} shortcut={{ modifiers: ['ctrl'], key: 'enter' }} />
-        </ActionPanel>} />)}</> : <List.Item id="unavailable" icon={Icon.Info} title={error ? t('unavailableErrorTitle') : t('checkingTitle')} subtitle={error || t('connectingSubtitle')}
+        </ActionPanel>} />)}</> : <List.EmptyView title={t('emptySearchTitle')} description={t('emptySearchDesc')} icon={Icon.MagnifyingGlass} />) : <List.Item id="unavailable" icon={Icon.Info} title={error ? t('unavailableErrorTitle') : t('checkingTitle')} subtitle={error || t('connectingSubtitle')}
         actions={<ActionPanel><Action title={t('recheckAction')} onAction={refresh} /></ActionPanel>} />}
   </List>
 }

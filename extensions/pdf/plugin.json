@@ -1,8 +1,8 @@
 {
   "id": "pdf",
   "name": "PDF 工具箱",
-  "description": "通过宿主文档薄原语提供完整的纯 PDF 工具箱：检查元数据与提取文本、合并、按页码区间拆分、页面重排与旋转、压缩优化、密码加密与解密、文字水印、PDF 渲染转图片及多图合成 PDF，支持任务取消与引擎按需准备",
-  "version": "2.1.0",
+  "description": "一站式纯 PDF 工具箱：检查元数据与提取文本、合并、按页码区间拆分、页面重排与旋转、压缩优化、密码加密与解密、文字水印、PDF 渲染转图片及多图合成 PDF，支持任务取消与引擎按需准备",
+  "version": "2.1.1",
   "minAppVersion": "1.3.0.4",
   "author": "ZTools Team",
   "entry": "dist/index.js",
@@ -36,7 +36,7 @@
   "i18n": {
     "en-US": {
       "name": "PDF Toolbox",
-      "description": "Complete pure-PDF toolbox powered by host document primitives: inspect metadata & extract text, merge, split by page ranges, reorder, rotate, compress, encrypt/decrypt, add text watermark, render PDF pages to images, and combine images into PDF.",
+      "description": "All-in-one PDF toolbox: inspect metadata & extract text, merge, split by page ranges, reorder, rotate, compress, encrypt/decrypt, add text watermark, render PDF pages to images, and combine images into PDF.",
       "keywords": [
         "pdf",
         "merge",
@@ -50,5 +50,18 @@
         "images to pdf"
       ]
     }
-  }
+  },
+  "keywords": [
+    "PDF",
+    "PDF工具箱",
+    "PDF合并",
+    "PDF拆分",
+    "PDF压缩",
+    "PDF转图片",
+    "图片转PDF",
+    "PDF加密",
+    "PDF解密",
+    "PDF水印",
+    "PDF提取文本"
+  ]
 }

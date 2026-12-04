@@ -76,15 +76,14 @@ test('50-950 色阶生成、CSS 变量导出与 WCAG AA 合规色推荐', () => 
 })
 
 test('屏幕取色：真实宿主链路返回 native 色值；无宿主能力时诚实抛错绝不造假色值', async () => {
+  assert.equal(typeof commands['quick-pick-color'], 'function')
   assert.equal(typeof commands['pick-screen-color'], 'function')
 
-  // 1. 通过 hostOverride 走真实 transport 协议
+  // 1. 通过 hostOverride 走真实跨平台 screen_pick_color 协议
   const picked = await pickScreenColor({
-    screen_get_cursor_pos: async () => ({ x: 320, y: 240 }),
-    dllplugin_call: async (params) => {
-      assert.equal(params.plugin, 'ColorPickerPlugin')
-      assert.equal(params.func, 'pickScreenPixel')
-      return { r: 48, g: 209, b: 88, x: 320, y: 240 }
+    screen_pick_color: async (params) => {
+      assert.equal(params.restoreWindow, true)
+      return { ok: true, hex: '#30D158', rgb: { r: 48, g: 209, b: 88 }, x: 320, y: 240 }
     }
   })
   assert.equal(picked.source, 'native')
@@ -92,17 +91,25 @@ test('屏幕取色：真实宿主链路返回 native 色值；无宿主能力时
   assert.equal(picked.x, 320)
   assert.equal(picked.y, 240)
 
-  // 2. 宿主报 TCC 录屏权限错误时透传标准权限错误码
+  // 2. 用户取消取色时抛出 AbortError
   await assert.rejects(
     () =>
       pickScreenColor({
-        screen_get_cursor_pos: async () => ({ x: 10, y: 20 }),
-        dllplugin_call: async () => ({ ok: false, permissionDenied: true, error: 'SCREEN_RECORDING_PERMISSION_DENIED' })
+        screen_pick_color: async () => ({ ok: false, canceled: true })
+      }),
+    (err) => err?.name === 'AbortError'
+  )
+
+  // 3. 宿主报 TCC 录屏权限错误时透传标准权限错误码
+  await assert.rejects(
+    () =>
+      pickScreenColor({
+        screen_pick_color: async () => ({ ok: false, permissionDenied: true, error: 'SCREEN_RECORDING_PERMISSION_DENIED' })
       }),
     (err) => err?.code === 'SCREEN_RECORDING_PERMISSION_DENIED'
   )
 
-  // 3. 无屏幕取色接口时诚实抛出 SCREEN_PICKER_UNAVAILABLE，严禁模拟假色值
+  // 4. 无屏幕取色接口时诚实抛出 SCREEN_PICKER_UNAVAILABLE，严禁模拟假色值
   await assert.rejects(
     () => pickScreenColor({}),
     (err) => err?.code === 'SCREEN_PICKER_UNAVAILABLE'

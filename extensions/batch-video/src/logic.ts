@@ -13,9 +13,14 @@ import { t } from './i18n.js'
 import { resolveErrorMessage } from './error-i18n.js'
 import {
   collectFolderFiles,
+  isDirWithinAuthorizedDirs,
   isVolumeRoot,
+  joinOutputDirAndName,
+  normalizeDirForPrefix,
+  pickAuthorizedOutputDir,
   pickFiles,
-  pickFolder
+  pickFolder,
+  probeFileExistsState
 } from './file-import.js'
 import type {
   FileImportOptions,
@@ -132,6 +137,8 @@ export interface VideoProcessSettings {
   crop?: MediaCropOption
   /** 仅当 optionalExtensions 包含 'speed' 时发送 */
   speedFactor?: number
+  /** 已通过目录选择框获取读写授权的自定义输出目录；未传时默认写回源目录 */
+  outputDir?: string
 }
 
 export type VideoProcessOutcome =
@@ -469,9 +476,20 @@ export function buildVideoTranscodeRequest(
   return payload
 }
 
-export function buildOutputCandidate(sourcePath: string, ext: string, suffix: string): string {
+/** 判断目标目录是否位于已授权目录列表（自身或其子目录）内 */
+export function isVideoDirAuthorized(targetDir: string, authorizedDirs: readonly string[]): boolean {
+  return isDirWithinAuthorizedDirs(targetDir, authorizedDirs)
+}
+
+export function buildOutputCandidate(sourcePath: string, ext: string, suffix: string, outputDir?: string): string {
   const { dirWithSep, base } = splitPath(sourcePath)
-  return `${dirWithSep}${base}${suffix}.${ext}`
+  const fileName = `${base}${suffix}.${ext}`
+  const customOutDir = outputDir?.trim() || ''
+  if (customOutDir) {
+    const fallbackSep = sourcePath.includes('/') && !sourcePath.includes('\\') ? '/' : '\\'
+    return joinOutputDirAndName(customOutDir, fileName, fallbackSep)
+  }
+  return `${dirWithSep}${fileName}`
 }
 
 export function makeBatchTag(now: Date = new Date()): string {
@@ -479,14 +497,8 @@ export function makeBatchTag(now: Date = new Date()): string {
   return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
 }
 
-async function checkPathExists(filePath: string, hostOverride?: unknown): Promise<'exists' | 'missing' | 'unknown'> {
-  const res = await callHostTransport<unknown>('filesystem_file_exists', { path: filePath }, hostOverride)
-  if (res.ok) {
-    if (typeof res.data === 'boolean') return res.data ? 'exists' : 'missing'
-    const rec = asRecord(res.data)
-    if (typeof rec?.exists === 'boolean') return rec.exists ? 'exists' : 'missing'
-  }
-  return 'unknown'
+async function checkPathExists(filePath: string, hostOverride?: unknown): Promise<'exists' | 'missing' | 'denied' | 'unknown'> {
+  return probeFileExistsState((method, params) => callHostTransport<unknown>(method, params, hostOverride), filePath)
 }
 
 export async function chooseOutputPath(
@@ -494,8 +506,13 @@ export async function chooseOutputPath(
   ext: string,
   reserved: Set<string>,
   batchTag: string,
-  hostOverride?: unknown
+  hostOverride?: unknown,
+  options: { outputDir?: string; skipExistsProbe?: boolean; deniedDirs?: Set<string> } = {}
 ): Promise<string> {
+  const customOutDir = options.outputDir?.trim() || ''
+  const targetDir = customOutDir || splitPath(sourcePath).dir
+  const dirKey = normalizeDirForPrefix(targetDir)
+
   const key = (p: string) => p.replace(/\//g, '\\').toLowerCase()
   const sourceKey = key(sourcePath)
   const usable = (candidate: string) => !reserved.has(key(candidate)) && key(candidate) !== sourceKey
@@ -504,23 +521,62 @@ export async function chooseOutputPath(
     return candidate
   }
 
-  for (let n = 1; n <= 20; n++) {
-    const candidate = buildOutputCandidate(sourcePath, ext, n === 1 ? OUTPUT_SUFFIX : `${OUTPUT_SUFFIX}_${n}`)
-    if (!usable(candidate)) continue
-    const state = await checkPathExists(candidate, hostOverride)
-    if (state === 'missing') return take(candidate)
-    if (state === 'unknown') break
+  // 未授权目录或同批次已命中 PERMISSION_DENIED 的目录跳过存在性探测，避免刷权限错误日志
+  let canProbe = !options.skipExistsProbe && !(dirKey && options.deniedDirs?.has(dirKey))
+
+  if (canProbe) {
+    for (let n = 1; n <= 20; n++) {
+      const candidate = buildOutputCandidate(sourcePath, ext, n === 1 ? OUTPUT_SUFFIX : `${OUTPUT_SUFFIX}_${n}`, customOutDir)
+      if (!usable(candidate)) continue
+      const state = await checkPathExists(candidate, hostOverride)
+      if (state === 'missing') return take(candidate)
+      if (state === 'denied') {
+        if (dirKey) options.deniedDirs?.add(dirKey)
+        canProbe = false
+        break
+      }
+      if (state === 'unknown') {
+        canProbe = false
+        break
+      }
+    }
   }
 
   for (let n = 1; n <= 50; n++) {
     const suffix = n === 1 ? `${OUTPUT_SUFFIX}_${batchTag}` : `${OUTPUT_SUFFIX}_${batchTag}_${n}`
-    const candidate = buildOutputCandidate(sourcePath, ext, suffix)
+    const candidate = buildOutputCandidate(sourcePath, ext, suffix, customOutDir)
     if (!usable(candidate)) continue
-    const state = await checkPathExists(candidate, hostOverride)
-    if (state === 'exists') continue
+    if (canProbe) {
+      const state = await checkPathExists(candidate, hostOverride)
+      if (state === 'exists') continue
+      if (state === 'denied') {
+        if (dirKey) options.deniedDirs?.add(dirKey)
+        canProbe = false
+      } else if (state === 'unknown') {
+        canProbe = false
+      }
+    }
     return take(candidate)
   }
   throw new Error(t('errCannotGenUniqueName'))
+}
+
+/** 通过 window_show_select_folder_dialog 引导用户选择具备递归读写授权的视频输出目录 */
+export async function pickVideoOutputDir(
+  defaultPath?: string,
+  hostOverride?: unknown
+): Promise<{ canceled: boolean; directoryPath?: string; methodUnavailable?: boolean; error?: string }> {
+  return pickAuthorizedOutputDir(
+    (method, params) => callHostTransport<unknown>(method, params, hostOverride),
+    {
+      title: t('pickOutputDirDialogTitle'),
+      defaultPath,
+      forbiddenPattern: FORBIDDEN_TARGET_PATTERN,
+      forbiddenReason: t('forbiddenReason'),
+      fallbackError: t('noFolderSelected'),
+      formatError: (res, fallback) => resolveErrorMessage(res, fallback)
+    }
+  )
 }
 
 /** 取消正在运行的视频转码任务（tool_task_cancel） */
@@ -549,7 +605,12 @@ export async function processVideoFile(
   extensions: VideoExtensionsSupport,
   reserved: Set<string>,
   batchTag: string,
-  options: { taskId?: string; hostOverride?: unknown } = {}
+  options: {
+    taskId?: string
+    hostOverride?: unknown
+    authorizedOutputDirs?: readonly string[]
+    deniedDirs?: Set<string>
+  } = {}
 ): Promise<VideoProcessOutcome> {
   if (!isRealElectronHost(options.hostOverride)) {
     return { status: 'failed', error: t('errHostDisconnected') }
@@ -562,10 +623,24 @@ export async function processVideoFile(
   if (FORBIDDEN_TARGET_PATTERN.test(file.path)) {
     return { status: 'failed', error: t('forbiddenReason') }
   }
+  const customOutDir = settings.outputDir?.trim() || ''
+  if (customOutDir && FORBIDDEN_TARGET_PATTERN.test(customOutDir)) {
+    return { status: 'failed', error: t('forbiddenReason') }
+  }
+
+  const targetDir = customOutDir || splitPath(file.path).dir
+  const skipExistsProbe =
+    options.authorizedOutputDirs !== undefined &&
+    !customOutDir &&
+    !isVideoDirAuthorized(targetDir, options.authorizedOutputDirs)
 
   let outputPath: string
   try {
-    outputPath = await chooseOutputPath(file.path, ext, reserved, batchTag, options.hostOverride)
+    outputPath = await chooseOutputPath(file.path, ext, reserved, batchTag, options.hostOverride, {
+      ...(customOutDir ? { outputDir: customOutDir } : {}),
+      skipExistsProbe,
+      deniedDirs: options.deniedDirs
+    })
   } catch (err) {
     return { status: 'failed', error: err instanceof Error ? err.message : String(err) }
   }
@@ -589,6 +664,7 @@ export async function processVideoBatch(
   options: {
     hostOverride?: unknown
     batchTag?: string
+    authorizedOutputDirs?: readonly string[]
     onStart?: (id: string, taskId: string) => void
     onItem?: (id: string, outcome: VideoProcessOutcome) => void
     shouldSkip?: (id: string) => boolean
@@ -596,6 +672,7 @@ export async function processVideoBatch(
   } = {}
 ): Promise<Map<string, VideoProcessOutcome>> {
   const reserved = new Set<string>()
+  const deniedDirs = new Set<string>()
   const batchTag = options.batchTag || makeBatchTag()
   const outcomes = new Map<string, VideoProcessOutcome>()
 
@@ -606,7 +683,9 @@ export async function processVideoBatch(
     options.onStart?.(file.id, taskId)
     const outcome = await processVideoFile(file, settings, extensions, reserved, batchTag, {
       taskId,
-      hostOverride: options.hostOverride
+      hostOverride: options.hostOverride,
+      authorizedOutputDirs: options.authorizedOutputDirs,
+      deniedDirs
     })
     outcomes.set(file.id, outcome)
     options.onItem?.(file.id, outcome)
@@ -692,7 +771,7 @@ function emptyVideoImport(canceled: boolean, error?: string): FileImportResult {
 export async function pickVideoFolderWithConfirm(
   transport: FileImportTransport,
   confirmVolumeRoot: (folderPath: string) => Promise<boolean>,
-  options: FileImportOptions = {}
+  options: FileImportOptions & { onFolderAuthorized?: (folderPath: string) => void } = {}
 ): Promise<FileImportResult> {
   const picked = await pickFolder(transport, { title: t('pickFolderTitle') })
   if (options.signal?.aborted || picked.canceled) return emptyVideoImport(true)
@@ -702,6 +781,7 @@ export async function pickVideoFolderWithConfirm(
   if (isVolumeRoot(picked.folderPath) && (!(await confirmVolumeRoot(picked.folderPath)) || options.signal?.aborted)) {
     return emptyVideoImport(true)
   }
+  options.onFolderAuthorized?.(picked.folderPath)
   return collectFolderFiles(transport, picked.folderPath, VIDEO_IMPORT_RULES, options)
 }
 

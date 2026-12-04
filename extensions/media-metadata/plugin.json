@@ -1,7 +1,7 @@
 {
   "id": "media-metadata",
-  "name": "EXIF隐私抹除",
-  "version": "1.0.11",
+  "name": "媒体元数据与 EXIF 清理",
+  "version": "1.0.12",
   "description": "本地读取照片与音视频元数据，清理照片定位及拍摄信息，校验图像数据后另存新副本",
   "author": "ZTools Team",
   "category": [
@@ -43,7 +43,9 @@
         "删除gps定位",
         "照片信息",
         "exif",
-        "mediainfo"
+        "mediainfo",
+        "媒体元数据",
+        "视频信息"
       ]
     },
     {
@@ -70,7 +72,7 @@
   "defaultLocale": "zh-CN",
   "i18n": {
     "en-US": {
-      "name": "EXIF & Media Privacy Scrubber",
+      "name": "Media Metadata & EXIF Scrubber",
       "description": "Inspect photo, audio, and video metadata locally, strip GPS location and camera EXIF tags from photos, and save verified clean copies.",
       "keywords": [
         "exif",
@@ -133,6 +135,8 @@
     }
   ],
   "keywords": [
+    "媒体元数据",
+    "视频信息",
     "清除exif",
     "隐私抹除",
     "照片隐私",

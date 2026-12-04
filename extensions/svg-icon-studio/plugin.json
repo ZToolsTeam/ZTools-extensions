@@ -1,9 +1,9 @@
 {
   "id": "svg-icon-studio",
-  "name": "SVG预览与压缩",
-  "version": "1.0.12",
+  "name": "SVG 优化与转换",
+  "version": "1.0.13",
   "minAppVersion": "1.1.8.0",
-  "description": "静态 SVG 校验、清理与代码预览，保留文字和数值精度，导出 React TSX / Vue 3 SFC / Data URI",
+  "description": "静态 SVG 校验、清理、压缩优化与代码预览（可调数值精度），支持导出 React TSX / Vue 3 SFC / Data URI 及 1x/2x/3x PNG 图片",
   "author": "ZTools Team",
   "category": [
     "图像媒体"
@@ -41,15 +41,18 @@
         "icon",
         "svg压缩",
         "图标转换",
-        "SVG预览"
+        "SVG预览",
+        "svg转png",
+        "svg转react",
+        "svg转vue"
       ]
     }
   ],
   "defaultLocale": "zh-CN",
   "i18n": {
     "en-US": {
-      "name": "SVG Preview & Optimizer",
-      "description": "Validate, clean, and preview static SVG icons while preserving text and numeric precision, exporting React TSX, Vue 3 SFC, or Data URI.",
+      "name": "SVG Optimizer & Converter",
+      "description": "Validate, clean, optimize, and preview static SVGs with configurable numeric precision, exporting React TSX, Vue 3 SFC, Data URI, and 1x/2x/3x PNG images.",
       "keywords": [
         "svg",
         "svgo",
@@ -73,7 +76,9 @@
             "icon",
             "svg optimize",
             "svg preview",
-            "svg to react"
+            "svg to react",
+            "svg to png",
+            "svg to vue"
           ]
         }
       },

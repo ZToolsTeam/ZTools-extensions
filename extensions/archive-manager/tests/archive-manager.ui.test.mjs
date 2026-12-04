@@ -34,3 +34,40 @@ test('archive-manager UI: 挂载后探测能力，无 7z-family 时隐藏密码�
     view.unmount()
   }
 })
+
+test('archive-manager UI: openDialogSelectPaths 正确解析宿主多选返回的对象数组 filePaths', async () => {
+  host.ipc.tool_runtime_capabilities = () => ({
+    success: true,
+    data: {
+      contractVersion: 1,
+      platform: 'windows',
+      domains: ['archive'],
+      capabilities: []
+    }
+  })
+  host.ipc.window_show_open_dialog = async () => ({
+    canceled: false,
+    filePaths: [
+      { path: 'E:\\pack\\dir-a', fileUrl: 'ztools-file://grant/1' },
+      { path: 'E:\\pack\\dir-b', fileUrl: 'ztools-file://grant/2' }
+    ]
+  })
+  const view = await mount(ArchiveManagerCommand)
+  try {
+    await tick(10)
+    const filterBar = view.tree()?.props?.filterBar
+    const actions = filterBar?.props?.actions || filterBar?.actions || []
+    const pickFolderBtn = actions.find((a) => a.id === 'pick-folder')
+    assert.ok(pickFolderBtn, '应存在添加待打包目录按钮')
+    await pickFolderBtn.onAction()
+    await tick(20)
+    const items = view.tree()?.props?.subList?.items || []
+    assert.equal(items.length, 2, '多选返回的对象数组 filePaths 必须完整解析，不得静默归零')
+    assert.deepEqual(
+      items.map((item) => item.props.subtitle),
+      ['E:\\pack\\dir-a', 'E:\\pack\\dir-b']
+    )
+  } finally {
+    view.unmount()
+  }
+})

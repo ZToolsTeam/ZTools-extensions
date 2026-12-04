@@ -1,9 +1,9 @@
 {
   "id": "screenshot",
-  "name": "截图历史",
-  "description": "截取全部屏幕，浏览本机截图历史，支持复制、回贴、列表置顶与批量清理",
-  "version": "2.0.16",
-  "minAppVersion": "1.1.8.0",
+  "name": "截屏与贴图",
+  "description": "支持框选区域截图（含选区标注）、全屏截取、桌面悬浮贴图与离线 OCR 文字提取，支持浏览本机截图历史、复制、回贴、置顶与批量清理",
+  "version": "2.1.0",
+  "minAppVersion": "1.3.1.0",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -14,6 +14,20 @@
   "categoryId": [
     "productivity",
     "media"
+  ],
+  "features": [
+    {
+      "code": "capture-region",
+      "explain": "框选屏幕区域立即截图并复制到剪贴板（支持全局热键直达）",
+      "mode": "no-view",
+      "cmds": [
+        "区域截图",
+        "框选截图",
+        "选区截图",
+        "截屏选区",
+        "capture region"
+      ]
+    }
   ],
   "permissions": [
     "screen",
@@ -41,8 +55,19 @@
   "defaultLocale": "zh-CN",
   "i18n": {
     "en-US": {
-      "name": "Screenshot History",
-      "description": "Capture full-screen screenshots and browse local screenshot history with copy, paste, pinning, and batch cleanup.",
+      "name": "Screenshot & Pin",
+      "description": "Capture selected regions with annotation toolbar or full screens, pin screenshots on desktop, extract text via offline OCR, and browse local screenshot history with copy, paste, pinning, and batch cleanup.",
+      "features": {
+        "capture-region": {
+          "explain": "Select a screen region to capture and copy to clipboard (supports global hotkey)",
+          "cmds": [
+            "capture region",
+            "region screenshot",
+            "snip region",
+            "area capture"
+          ]
+        }
+      },
       "keywords": [
         "screenshot",
         "capture",
@@ -55,7 +80,10 @@
         "snipping tool",
         "capture screen",
         "screenshot history",
-        "print screen"
+        "print screen",
+        "pin screenshot",
+        "pin to screen",
+        "annotate screenshot"
       ],
       "screenshots": [
         {
@@ -73,6 +101,10 @@
     }
   ],
   "keywords": [
+    "截屏与贴图",
+    "贴图",
+    "悬浮贴图",
+    "选区标注",
     "截图",
     "截屏",
     "截图历史",

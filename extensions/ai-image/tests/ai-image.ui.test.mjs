@@ -444,3 +444,41 @@ test('ai-image UI: 旧版客户端走 plugin_files_dropped 回退导入，组件
   await tick()
   assert.equal(host.toasts.length, 0, '组件卸载后处理回调不得继续弹 Toast 或写回状态')
 })
+
+test('ai-image UI: 单选文件导入执行前引导选择输出目录（默认定位源文件父目录），取消中止，确认后写入已授权目录', async () => {
+  const host = createHost()
+  installProcessHost(host)
+  host.ipc.window_show_open_dialog = async () => ({
+    canceled: false,
+    filePaths: ['D:\\SinglePics\\portrait.png']
+  })
+  const view = await mount(AiImageCommand, host)
+  try {
+    await view.run(undefined, '选择文件…')
+    await tick(10)
+
+    // 1. 弹出目录选择框时用户取消：不调用 DLL
+    const dialogParams = []
+    host.ipc.window_show_select_folder_dialog = async (params) => {
+      dialogParams.push(params)
+      return { canceled: true }
+    }
+    await view.run(view.item('ai-img-D:\\SinglePics\\portrait.png'), '仅处理这张图片')
+    await tick(10)
+    assert.equal(dialogParams.length, 1)
+    assert.equal(dialogParams[0].defaultPath, 'D:\\SinglePics')
+    assert.equal(dllCalls(host).length, 0)
+
+    // 2. 用户选定已授权输出目录后执行并输出到该目录；二次执行直接复用已选输出目录
+    host.ipc.window_show_select_folder_dialog = async () => ({
+      canceled: false,
+      folderPath: 'D:\\AuthorizedOut'
+    })
+    await view.run(view.item('ai-img-D:\\SinglePics\\portrait.png'), '仅处理这张图片')
+    await tick(10)
+    assert.equal(dllCalls(host).length, 1)
+    assert.match(dllCalls(host)[0][1].params.outputPath, /^D:\\AuthorizedOut\\portrait_2x_\d{8}-\d{6}\.png$/)
+  } finally {
+    view.unmount()
+  }
+})

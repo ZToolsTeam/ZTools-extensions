@@ -51,7 +51,9 @@ const HOST_METHOD_PARAMS = {
   system_hibernate: [],
   system_restart: ['force'],
   system_logout: ['force'],
-  system_shutdown: ['force', 'timeout']
+  system_shutdown: ['force', 'timeout'],
+  system_cancel_shutdown: [],
+  system_toggle_dark_mode: []
 }
 const EXECUTE_ACTION_KEYS = ['actionKey', 'action', 'volume', 'level', 'muted', 'params']
 const normalize = (name) => name.toLowerCase().replace(/[-_\s]/g, '')
@@ -308,19 +310,37 @@ test('[边界] 定时关机：取消确认、无确认框与倒计时越界时�
   assert.equal(called, false)
 })
 
-test('[边界] 取消关机计划不调用客户端，返回需手动运行的取消命令提示', async () => {
-  let called = false
+test('取消关机计划与切换深浅色模式真实调用宿主 system_cancel_shutdown / system_toggle_dark_mode', async () => {
+  const calls = []
   const hostOverride = {
-    system_shutdown: async () => {
-      called = true
+    system_cancel_shutdown: async (p) => {
+      calls.push({ method: 'system_cancel_shutdown', params: p })
       return { success: true }
+    },
+    system_toggle_dark_mode: async (p) => {
+      calls.push({ method: 'system_toggle_dark_mode', params: p })
+      return { success: true, darkMode: true }
     }
   }
-  const res = await executeSystemAction('cancel-shutdown', { hostOverride })
-  assert.equal(res.success, false)
-  assert.equal(res.executed, false)
-  assert.match(res.message, /shutdown\.exe \/a/)
-  assert.equal(called, false)
+  const cancelRes = await executeSystemAction('cancel-shutdown', { hostOverride })
+  assert.equal(cancelRes.success, true)
+  assert.equal(cancelRes.executed, true)
+  assert.match(cancelRes.message, /已取消设定的关机计划/)
+  assert.deepEqual(calls[0], { method: 'system_cancel_shutdown', params: {} })
+
+  const darkRes = await executeSystemAction('toggle-dark-mode', { hostOverride })
+  assert.equal(darkRes.success, true)
+  assert.equal(darkRes.executed, true)
+  assert.match(darkRes.message, /已切换为深色模式/)
+  assert.deepEqual(calls[1], { method: 'system_toggle_dark_mode', params: {} })
+
+  const lightRes = await executeSystemAction('toggle-dark-mode', {
+    hostOverride: { system_toggle_dark_mode: async () => ({ success: true, darkMode: false }) }
+  })
+  assert.match(lightRes.message, /已切换为浅色模式/)
+
+  const darkItem = SYSTEM_ACTIONS.find((a) => a.id === 'toggle-dark-mode')
+  assert.deepEqual(darkItem.platforms, ['windows', 'macos'])
 })
 
 test('[故障] 定时关机宿主失败时附带已有计划取消提示，无宿主时提示需在客户端使用', async () => {

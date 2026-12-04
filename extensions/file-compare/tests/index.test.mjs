@@ -178,3 +178,42 @@ test('粘贴文件与文本对比：支持双文件粘贴、targetFieldId 槽位
     view.unmount()
   }
 })
+
+test('搜索框过滤：初始态过滤对比入口、结果态按行号/描述/差异文本过滤 hunks、无匹配返回空 sections', async () => {
+  const view = await mount(FileCompareCommand)
+  try {
+    assert.equal(view.tree().props.searchText, '')
+    assert.equal(view.items().length, 3)
+
+    // 1. 初始态过滤入口
+    await view.search('剪贴板')
+    assert.deepEqual(view.items().map((i) => i.props.id), ['start-clip'])
+
+    await view.search('绝不匹配的词xyz')
+    assert.equal(view.items().length, 0)
+    assert.equal(view.tree().children.length, 0)
+
+    // 2. 清空并载入包含多处 hunk 的对比文本
+    await view.search('')
+    const leftLines = ['alpha-1', 'c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8', 'omega-1']
+    const rightLines = ['alpha-2', 'c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8', 'omega-2']
+    await view.pasteText(leftLines.join('\n'))
+    await view.pasteText(rightLines.join('\n'))
+    assert.equal(view.items().length, 2)
+
+    // 按差异文本过滤
+    await view.search('omega-2')
+    assert.deepEqual(view.items().map((i) => i.props.id), ['hunk-1'])
+
+    // 按行号过滤
+    await view.search('第 1 行')
+    assert.deepEqual(view.items().map((i) => i.props.id), ['hunk-0'])
+
+    // 结果态无匹配返回空 sections
+    await view.search('不存在的差异内容xyz')
+    assert.equal(view.items().length, 0)
+    assert.equal(view.tree().children.length, 0)
+  } finally {
+    view.unmount()
+  }
+})

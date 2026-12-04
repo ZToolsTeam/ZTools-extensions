@@ -378,6 +378,21 @@ Important notes:
 - **Match declared permissions**: Every call is audited against `plugin.json` `permissions`.
 - Namespaces omitted from this table (updates, telemetry, accounts, privileged calls) are reserved for the client itself.
 
+### File & Folder Picker Dialogs
+
+Use `ztools.win.showOpenDialog`, `ztools.win.showSaveDialog`, and `ztools.win.showSelectFolderDialog` (or `getHostTransport().call('window_show_open_dialog' | 'window_show_save_dialog' | 'window_show_select_folder_dialog', params)`) so users explicitly select and authorize local files or folders:
+
+- **`filters` format**: Both formats below are accepted (4096-byte total budget):
+  - Electron filter array (recommended): `[{ name: 'Images', extensions: ['png', 'jpg', 'webp'] }]` (up to 32 groups, up to 64 extensions per group, with or without leading `.` / `*.`, wildcard `'*'`);
+  - Pipe-delimited string (legacy compatible): `'Images|*.png;*.jpg;*.webp|All Files|*.*'`.
+- **`properties` (open dialog only)**: String array with allowed values `'openFile'`, `'openDirectory'`, `'multiSelections'`, `'showHiddenFiles'`, `'createDirectory'`, `'promptToCreate'`, `'noResolveAliases'`, `'treatPackageAsDirectory'`, `'dontAddToRecent'`. Do not pass top-level booleans like `multiSelections: true` or `openDirectory: true`. Prefer `showSelectFolderDialog` for picking a single folder.
+- **Return shape**:
+  - Canceled: `{ canceled: true }`;
+  - Single file selected: `{ canceled: false, filePath, fileUrl? }`;
+  - Multiple files selected: `{ canceled: false, filePaths: Array<{ path, fileUrl? }> }` (extract `item.path` for object entries as well as string entries);
+  - Save dialog: `{ canceled: false, filePath, fileUrl? }`;
+  - Folder dialog: `{ canceled: false, folderPath }`.
+
 ### Mounted Volumes, Clipboard History & Safe Rename
 
 The methods below are invoked via `getHostTransport().call(method, params)`. Always surface errors honestly—never swallow failures and return empty arrays or fake success.

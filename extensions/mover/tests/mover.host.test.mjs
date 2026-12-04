@@ -81,11 +81,12 @@ function installScanHost() {
     temp: 'C:\\Users\\U\\AppData\\Local\\Temp'
   }
   host.ipc.system_get_path = ({ name }) => paths[name] || ''
-  host.ipc.system_get_disk_usage = ({ drive }) => {
-    if (drive.startsWith('C:')) return { total: 256 * GB, used: 236 * GB, available: 20 * GB, percent: 92 }
-    if (drive.startsWith('D:')) return { total: 1024 * GB, used: 424 * GB, available: 600 * GB, percent: 41 }
-    return { total: 0, used: 0, available: 0, percent: 0 }
-  }
+  host.ipc.system_list_volumes = () => ({
+    volumes: [
+      { path: 'C:\\', totalBytes: 256 * GB, usedBytes: 236 * GB, availableBytes: 20 * GB },
+      { path: 'D:\\', totalBytes: 1024 * GB, usedBytes: 424 * GB, availableBytes: 600 * GB }
+    ]
+  })
   const tree = {
     'dir:C:\\Users\\U\\Downloads': 3 * GB,
     'dir:C:\\Users\\U\\Documents\\WeChat Files': 5 * GB,
@@ -329,18 +330,19 @@ test('界面：默认不勾选；左侧分类按 Enter 只筛选，不迁移', a
   } finally { view.unmount() }
 })
 
-test('界面：未勾选时按 Enter 只提示；勾选后需确认并授权，取消任一步都不迁移', async () => {
+test('界面：未勾选时不暴露 0 目录迁移主按钮；勾选后需确认并授权，取消任一步都不迁移', async () => {
   installScanHost()
   const state = installMoverHost({ sources: ['C:\\Users\\U\\Downloads'] })
   const view = await mount(MoverCommand)
   try {
     const row = () => view.item('mover-item-mover_downloads')
-    await view.run(row(), '迁移已勾选的 0 个目录')
-    assert.equal(host.lastToast().style, 'FAILURE')
-    assert.match(host.lastToast().message, /请先勾选/)
+    assert.deepEqual(
+      view.actions(row()).map((a) => a.props.title),
+      ['勾选', '在资源管理器中显示']
+    )
     assert.equal(host.confirms.length, 0)
 
-    row().props.onCheckChange(true)
+    await view.run(row(), '勾选')
     await tick()
     host.setConfirm(false)
     await view.run(row(), '迁移已勾选的 1 个目录')
@@ -586,9 +588,9 @@ test('源目录授权：按最深共同父目录弹框，支持取消、越界�
   assert.match((await mover.authorizeMoveSources([downloads])).error, /源目录窗口异常/)
 })
 
-test('目标分区：支持全盘符（优先 system_list_volumes，不可用时回退探测 C~Z 识别高盘符 I:）', async () => {
+test('目标分区：仅通过 system_list_volumes 获取全盘符，为空或失败时绝不盲猜 C~Z 盘符', async () => {
   installScanHost()
-  // 1) 优先通过 system_list_volumes 获取高盘符 I: 与 J:
+  // 1) 通过 system_list_volumes 获取高盘符 I:
   host.ipc.system_list_volumes = () => ({
     volumes: [
       { path: 'C:\\', totalBytes: 256 * GB, availableBytes: 30 * GB },
@@ -602,17 +604,150 @@ test('目标分区：支持全盘符（优先 system_list_volumes，不可用时
   assert.equal(snapFromVolumes.targetDrives[0].freeBytes, 1500 * GB)
   assert.ok(!host.ipcCalls.some(([m]) => m === 'system_get_disk_usage'))
 
-  // 2) system_list_volumes 返回空数组时回退 C~Z 探测，识别 I: 分区
+  // 2) system_list_volumes 返回空数组时如实返回空卷列表，严禁回退调用 system_get_disk_usage
   host.reset()
   installScanHost()
   host.ipc.system_list_volumes = () => ({ volumes: [] })
-  host.ipc.system_get_disk_usage = ({ drive }) => {
-    if (drive.startsWith('C:')) return { total: 256 * GB, used: 236 * GB, available: 20 * GB, percent: 92 }
-    if (drive.startsWith('I:')) return { total: 1024 * GB, used: 224 * GB, available: 800 * GB, percent: 22 }
-    return { total: 0, used: 0, available: 0, percent: 0 }
+  host.ipc.system_get_disk_usage = () => {
+    throw new Error('严禁盲猜盘符调用 system_get_disk_usage')
   }
-  const snapFallback = await mover.fetchMoverSnapshot()
-  assert.equal(snapFallback.error, undefined)
-  assert.deepEqual(snapFallback.targetDrives.map(d => d.targetRoot), ['I:\\ZToolsMoved'])
-  assert.equal(snapFallback.targetDrives[0].freeBytes, 800 * GB)
+  const snapEmpty = await mover.fetchMoverSnapshot()
+  assert.equal(snapEmpty.error, undefined)
+  assert.deepEqual(snapEmpty.targetDrives, [])
+  assert.equal(snapEmpty.cDriveTotalBytes, 0)
+  assert.ok(!host.ipcCalls.some(([m]) => m === 'system_get_disk_usage'))
+
+  // 3) system_list_volumes 调用失败时如实透出错误且不盲猜盘符
+  host.reset()
+  installScanHost()
+  host.ipc.system_list_volumes = () => ({ success: false, error: '无法枚举磁盘卷' })
+  host.ipc.system_get_disk_usage = () => {
+    throw new Error('严禁盲猜盘符调用 system_get_disk_usage')
+  }
+  const snapFailed = await mover.fetchMoverSnapshot()
+  assert.deepEqual(snapFailed.targetDrives, [])
+  assert.match(snapFailed.error || '', /无法枚举磁盘卷/)
+  assert.ok(!host.ipcCalls.some(([m]) => m === 'system_get_disk_usage'))
+})
+
+test('左栏防裁切、右栏简化抽样体积与 0 勾选主按钮为勾选', async () => {
+  installScanHost()
+  host.ipc.system_search_files = ({ query }) => {
+    if (query === 'dir:C:\\Users\\U\\Documents\\WeChat Files') {
+      return {
+        files: [{ name: 'msg.db', path: 'C:\\Users\\U\\Documents\\WeChat Files\\msg.db', is_dir: false, size: 8 * GB, mtime: 1 }],
+        subdirs: [],
+        total_matches: 200,
+        total_bytes: 8 * GB,
+        truncated: true,
+        approximate: true
+      }
+    }
+    if (query === 'dir:C:\\Users\\U\\Downloads') {
+      return {
+        files: [{ name: 'a.iso', path: 'C:\\Users\\U\\Downloads\\a.iso', is_dir: false, size: 2 * GB, mtime: 1 }],
+        subdirs: [],
+        total_matches: 1,
+        total_bytes: 2 * GB
+      }
+    }
+    return { files: [], total_matches: 0, total_bytes: 0 }
+  }
+  installMoverHost({ sources: ['C:\\Users\\U\\Downloads', 'C:\\Users\\U\\Documents\\WeChat Files'] })
+  const view = await mount(MoverCommand)
+  try {
+    // 1. 左栏所有分类项 accessories 仅保留 1 项体积文本，无 progress 与 count tag（未添加自定义目录时不展示空的 custom 分类）
+    const navItems = view.items().filter(i => i.props.id.startsWith('nav-mover-'))
+    assert.equal(navItems.length, 4)
+    assert.equal(view.items().some(i => i.props.id === 'nav-mover-custom'), false)
+    for (const nav of navItems) {
+      assert.equal(nav.props.accessories.length, 1)
+      assert.equal(typeof nav.props.accessories[0].text, 'string')
+      assert.equal(nav.props.accessories[0].progress, undefined)
+      assert.equal(nav.props.accessories[0].tag, undefined)
+    }
+    assert.match(view.item('nav-mover-social_office').props.subtitle, /1 项/)
+
+    // 2. 0 勾选时第 1 主动作是「勾选」；按主动作后勾选成功且第 1 主动作切换为「迁移已勾选的 1 个目录」
+    const dlRow = () => view.item('mover-item-mover_downloads')
+    assert.equal(view.actions(dlRow())[0].props.title, '勾选')
+    await view.run(dlRow(), '勾选')
+    assert.equal(dlRow().props.checked, true)
+    assert.equal(view.actions(dlRow())[0].props.title, '迁移已勾选的 1 个目录')
+
+    // 3. 抽样体积文本简化为 "≥ 8.00 GB"（不含冗余的 "（抽样）"），且选中具体分类时省略 categoryName tag
+    const wxRowAll = view.item('mover-item-mover_wechat')
+    const approxTextAcc = wxRowAll.props.accessories.find(a => typeof a.text === 'string')
+    assert.match(approxTextAcc.text, /^≥ /)
+    assert.doesNotMatch(approxTextAcc.text, /抽样/)
+    assert.ok(wxRowAll.props.accessories.some(a => a.tag?.value === '微信与 QQ 文件'))
+
+    await view.run(view.item('nav-mover-social_office'), '查看「微信与 QQ 文件」')
+    const wxRowCat = view.item('mover-item-mover_wechat')
+    assert.ok(!wxRowCat.props.accessories.some(a => a.tag?.value === '微信与 QQ 文件'))
+    assert.ok(wxRowCat.props.accessories.some(a => a.tag?.value === '抽样估算'))
+  } finally {
+    view.unmount()
+  }
+})
+
+test('自定义待搬家目录：严格校验非 C 盘/C盘根/系统目录/重复/已是 Junction；合法目录添加后默认勾选且重扫保留', async () => {
+  installScanHost()
+  const baseSearch = host.ipc.system_search_files
+  host.ipc.system_search_files = req => {
+    if (req.query === 'dir:C:\\Games\\SteamApps') {
+      return {
+        files: [{ name: 'pak.bin', path: 'C:\\Games\\SteamApps\\pak.bin', is_dir: false, size: 12 * GB, mtime: 1 }],
+        subdirs: [],
+        total_matches: 1,
+        total_bytes: 12 * GB
+      }
+    }
+    return baseSearch(req)
+  }
+  const state = installMoverHost({
+    sources: ['C:\\Users\\U\\Downloads', 'C:\\Games\\SteamApps', 'C:\\AlreadyMoved']
+  })
+  state.sources.set(lower('C:\\AlreadyMoved'), { isJunction: true })
+  const existing = [folder('下载', 'C:\\Users\\U\\Downloads', 3 * GB)]
+
+  // 1) 拒绝 C:\ 根目录
+  host.ipc.window_show_select_folder_dialog = () => ({ canceled: false, folderPath: 'C:\\' })
+  assert.match((await mover.pickAndScanCustomFolder(existing)).error, /C 盘下的子目录/)
+
+  // 2) 拒绝非 C 盘
+  host.ipc.window_show_select_folder_dialog = () => ({ canceled: false, folderPath: 'D:\\Games' })
+  assert.match((await mover.pickAndScanCustomFolder(existing)).error, /C 盘下的子目录/)
+
+  // 3) 拒绝系统目录
+  host.ipc.window_show_select_folder_dialog = () => ({ canceled: false, folderPath: 'C:\\Windows\\Temp' })
+  assert.match((await mover.pickAndScanCustomFolder(existing)).error, /禁止/)
+
+  // 4) 拒绝重复目录（大小写与斜杠不敏感）
+  host.ipc.window_show_select_folder_dialog = () => ({ canceled: false, folderPath: 'c:/users/u/downloads/' })
+  assert.match((await mover.pickAndScanCustomFolder(existing)).error, /已在列表中/)
+
+  // 5) 拒绝已是 Junction 的目录
+  host.ipc.window_show_select_folder_dialog = () => ({ canceled: false, folderPath: 'C:\\AlreadyMoved' })
+  assert.match((await mover.pickAndScanCustomFolder(existing)).error, /联接/)
+
+  // 6) 合法目录通过 UI「添加目录」加入列表并默认勾选，重新扫描后仍保留
+  const view = await mount(MoverCommand)
+  try {
+    assert.ok(view.tree().props.filterBar.actions.some(a => a.id === 'add-custom-folder'))
+    host.ipc.window_show_select_folder_dialog = () => ({ canceled: false, folderPath: 'C:\\Games\\SteamApps\\' })
+    await view.run(null, '添加目录')
+    const added = view.items().find(i => i.props.title === 'SteamApps')
+    assert.ok(added, '新添加的自定义目录应出现在列表中')
+    assert.equal(added.props.checked, true, '添加后默认勾选')
+    assert.match(host.lastToast().title, /已添加自定义目录/)
+
+    // 触发重新扫描：会话级 customFolderPaths 自动保留并复扫
+    const rescanBtn = view.tree().props.filterBar.actions.find(a => a.id === 'rescan')
+    await rescanBtn.onAction()
+    await tick()
+    assert.ok(view.items().some(i => i.props.title === 'SteamApps'), '重新扫描后自定义目录仍保留')
+  } finally {
+    view.unmount()
+  }
 })

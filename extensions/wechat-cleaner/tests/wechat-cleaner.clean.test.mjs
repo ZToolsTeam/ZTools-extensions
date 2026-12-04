@@ -316,7 +316,8 @@ test('回归：D:\\WeChat Files 账号探测保留真实 rootDir，不存在盘�
     'D:\\WeChat Files\\wxid_empty_sub'
   )
 
-  // 权限拒绝仍必须报错
+  // 权限拒绝仍必须报错，且新版 native-ipc 严禁自动回落调用未授权的 filesystem_get_directory_contents
+  let fsListCalls = 0
   host.ipc.system_search_files = async ({ query }) => {
     const dir = String(query).slice(4)
     if (dir.endsWith('\\xwechat\\log')) {
@@ -325,10 +326,12 @@ test('回归：D:\\WeChat Files 账号探测保留真实 rootDir，不存在盘�
     throw Object.assign(new Error('Directory does not exist'), { code: 'ENOENT' })
   }
   host.ipc.filesystem_get_directory_contents = async () => {
+    fsListCalls += 1
     throw Object.assign(new Error('PERMISSION_DENIED: xwechat log'), { code: 'PERMISSION_DENIED' })
   }
   const denied = await logic.fetchWechatCleanSnapshot()
   assert.match(denied.error || '', /PERMISSION_DENIED/)
+  assert.equal(fsListCalls, 0, '微信清理扫描链必须全走 system_search_files(dir:...)，禁止回落未授权 filesystem_get_directory_contents')
 })
 
 test('回归：extraOwnerTotals 不重复累加已在其他扫描目标中去重的文件体积', async () => {
@@ -367,4 +370,57 @@ test('回归：extraOwnerTotals 不重复累加已在其他扫描目标中去重
   assert.ok(owner113)
   assert.equal(owner113.totalSizeBytes, 5500, '已去重文件体积不应被 extraOwnerTotals 重复累加')
   assert.equal(owner113.fileCount, 2, '文件数应为 1 个已入列 + 1 个未采样 = 2')
+})
+
+test('回归 [SYS-05]：微信大目录抽样截断不弹 Failure Toast，左栏隐藏空分类并在重扫变空时回退全部', async () => {
+  const host = createHost()
+  let hasVideo = true
+  host.ipc.system_get_path = async ({ name }) => {
+    const map = { home: HOME, documents: DOCS, appData: `${HOME}\\AppData\\Roaming` }
+    return { path: map[name] || '' }
+  }
+  host.ipc.system_search_files = async ({ query }) => {
+    if (query === `dir:${XW}`) {
+      const files = [
+        fileEntry(`${XW}\\wxid_a\\cache\\sns_1.data`, 2048),
+        ...(hasVideo ? [fileEntry(`${XW}\\wxid_a\\msg\\video\\v1.mp4`, 8192)] : [])
+      ]
+      return {
+        files,
+        subdirs: [{ name: 'wxid_a', path: `${XW}\\wxid_a`, file_count: files.length, total_bytes: 10240 }],
+        total_matches: 60000,
+        total_bytes: 10240,
+        truncated: true,
+        approximate: true
+      }
+    }
+    return { files: [], subdirs: [], total_matches: 0, total_bytes: 0 }
+  }
+
+  const snap = await logic.fetchWechatCleanSnapshot()
+  assert.equal(snap.error, undefined)
+  assert.equal(snap.truncatedDirCount, 1)
+
+  const view = await mount(WechatCleanerCommand)
+  await waitFor(view, t => t.props.isLoading === false && t.props.subList.items.length > 0)
+  assert.equal(host.toasts.some(t => t.style === Toast.Style.Failure), false)
+  assert.match(view.tree().props.filterBar.summaryText, /部分大目录已抽样/)
+
+  // 仅显示非空分类 109 和 107，隐藏全部 0 B 空分类
+  const ownerIds = view.items().map(i => i.props.id).filter(id => id.startsWith('wx-nav-owner-'))
+  assert.deepEqual(ownerIds.sort(), ['wx-nav-owner-107', 'wx-nav-owner-109'])
+
+  // 选中分类 109 后重扫且 109 变空，应自动回退到全部
+  view.item('wx-nav-owner-109').props.onSelect()
+  await tick(5)
+  assert.match(view.tree().props.subList.title, /聊天视频与语音/)
+
+  hasVideo = false
+  const rescanBtn = view.tree().props.filterBar.actions.find(a => a.id === 'wx-act-rescan')
+  await rescanBtn.onAction()
+  await waitFor(view, t => t.props.isLoading === false)
+  await tick(5)
+  assert.match(view.tree().props.subList.title, /全部微信文件/)
+  const afterIds = view.items().map(i => i.props.id).filter(id => id.startsWith('wx-nav-owner-'))
+  assert.deepEqual(afterIds, ['wx-nav-owner-107'])
 })

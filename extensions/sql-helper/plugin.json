@@ -1,7 +1,7 @@
 {
   "id": "sql-helper",
-  "name": "SQL格式化转换",
-  "version": "1.0.6",
+  "name": "SQL 格式化转换",
+  "version": "1.0.7",
   "minAppVersion": "1.1.8.0",
   "description": "SQL美化与精简、MyBatis日志参数核对、CREATE TABLE转TypeScript/Go/Java模型；支持多行编辑与剪贴板输入",
   "author": "ZTools Team",

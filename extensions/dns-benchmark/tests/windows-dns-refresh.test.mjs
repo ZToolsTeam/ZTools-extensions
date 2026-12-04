@@ -89,7 +89,7 @@ test('其他失败同样重新读取；重新读取也失败时不再标记任�
 
 test('恢复 DHCP 失败后同样重新读取网卡 DNS', async () => {
   const v = await open()
-  const resetTitle = '恢复网卡为 DHCP 自动获取 DNS'
+  const resetTitle = '恢复自动获取'
   const before = calls('list').length
   resetDhcp = async () => { adapterDns = []; throw new Error('RESET_DHCP_FAILED: 部分完成') }
   await v.run(v.item('alidns'), resetTitle)
@@ -135,9 +135,59 @@ test('回归：Windows 端 dns-reset-dhcp 入口弹窗确认防误触，取消�
   assert.ok(host.toasts.some(t => t.style === 'SUCCESS' && /DHCP/.test(t.title)))
 })
 
-test('回归：Windows 端刷新缓存快捷键使用规范的 ctrl 修饰键而非 cmd', async () => {
+test('回归：Windows 端刷新缓存快捷键使用规范的 ctrl 修饰键而非 cmd，且底栏动作标题精简', async () => {
   const v = await open()
-  const flushAction = v.actions(v.item('alidns')).find(a => a.props.title === '仅刷新本机 DNS 解析缓存')
+  const actionList = v.actions(v.item('alidns'))
+  assert.deepEqual(
+    actionList.map(a => a.props.title),
+    ['应用此 DNS', '恢复自动获取', '刷新 DNS 缓存', '复制 DNS 地址']
+  )
+  const flushAction = actionList.find(a => a.props.title === '刷新 DNS 缓存')
   assert.ok(flushAction, '应存在刷新缓存动作')
   assert.deepEqual(flushAction.props.shortcut, { modifiers: ['ctrl'], key: 'r' })
+})
+
+test('回归 [P1-#1]：加载期顶栏显示检测中文案且不渲染空白下拉框，卸载时取消测速且绝不串台弹 Toast', async () => {
+  let resolveAdapters
+  let rejectBenchmark
+  host.ipc.dns_benchmark = async (params) => {
+    if (params.action === 'list') {
+      return await new Promise(resolve => { resolveAdapters = resolve })
+    }
+    if (params.action === 'benchmark') {
+      return await new Promise((_resolve, reject) => { rejectBenchmark = reject })
+    }
+    if (params.action === 'cancel') return { success: true, cancelled: true }
+    return { success: true }
+  }
+
+  const v = await mount(() => DnsCommand({}))
+  views.push(v)
+  await tick(3)
+
+  // 网卡尚未返回时：顶栏应显示检测文案，绝不闪现「未找到可修改的网卡」，且不渲染空白下拉框
+  assert.match(v.tree().props.filterBar?.summaryText ?? '', /正在检测活动网卡并并发测速/)
+  assert.doesNotMatch(v.tree().props.filterBar?.summaryText ?? '', /未找到可修改的网卡/)
+  assert.equal(v.tree().props.searchBarAccessory, undefined, '加载期无网卡时不渲染空白下拉框')
+
+  // 放行网卡枚举，进入测速阶段
+  resolveAdapters({
+    success: true,
+    services: [{ name: '以太网', device: 'Intel', addresses: ['192.0.2.10'], servers: ['223.5.5.5'], backup: null }]
+  })
+  await tick(4)
+  assert.equal(calls('benchmark').length, 1)
+  const benchmarkOpId = calls('benchmark')[0][1].operationId
+
+  // 测速尚未返回前卸载组件：必须发送 cancel 且迟到失败绝不弹 Toast
+  const toastsBeforeUnmount = host.toasts.length
+  v.unmount()
+  views.length = 0
+  await tick(2)
+  assert.equal(calls('cancel').length, 1, '卸载时应取消进行中的测速')
+  assert.equal(calls('cancel')[0][1].operationId, benchmarkOpId)
+
+  rejectBenchmark(new Error('DNS benchmark cancelled by unmount'))
+  await settled()
+  assert.equal(host.toasts.length, toastsBeforeUnmount, '卸载后迟到的测速报错绝不能弹出串台 Toast')
 })

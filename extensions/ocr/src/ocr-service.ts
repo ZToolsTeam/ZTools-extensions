@@ -126,30 +126,7 @@ async function invokeOcr(transport: HostTransport, params: HostRecord, timeoutMs
     const raw = await transport('image_ocr', params, timeoutMs)
     return toOutcome(unwrapHostResponse(raw))
   } catch (error) {
-    const errRec = error && typeof error === 'object' ? (error as { code?: unknown; details?: { hostCode?: unknown } }) : null
-    const code = typeof errRec?.code === 'string' ? errRec.code : ''
-    const hostCode = typeof errRec?.details?.hostCode === 'string' ? errRec.details.hostCode : ''
-    const message = error instanceof Error ? error.message : String(error)
-    const isUnsupportedOcr =
-      code === 'METHOD_NOT_FOUND' ||
-      code === 'METHOD_NOT_AVAILABLE' ||
-      hostCode === 'METHOD_NOT_FOUND' ||
-      message.includes('does not support image_ocr') ||
-      // i18n-allow: legacy host fallback
-      (!code && !hostCode && message.includes('不支持 image_ocr'))
-    if (isUnsupportedOcr && params.action === 'recognizeImage' && typeof params.path === 'string') {
-      try {
-        const fallbackRaw = await transport(
-          'screen_recognize_text',
-          { imagePath: params.path, path: params.path, lang: params.lang },
-          timeoutMs
-        )
-        return toOutcome(unwrapHostResponse(fallbackRaw))
-      } catch (fallbackError) {
-        return { ok: false, error: fallbackError instanceof Error ? fallbackError.message : String(fallbackError) }
-      }
-    }
-    return { ok: false, error: message }
+    return { ok: false, error: error instanceof Error ? error.message : String(error) }
   }
 }
 

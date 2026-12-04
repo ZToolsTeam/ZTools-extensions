@@ -64,6 +64,8 @@ export interface AiImageBatchConfig {
   engineId: string
   scaleFactor: AiImageScale
   outputFormat: AiImageOutputFormat
+  /** 已通过目录选择框获取读写授权的输出目录；未传时默认写回原图所在目录 */
+  outputDir?: string
 }
 
 export interface AiImageProcessedItemResult {
@@ -222,6 +224,9 @@ export function validateAiImagePayload(config: Partial<AiImageBatchConfig> | nul
   if (!AI_IMAGE_OUTPUT_FORMATS.includes(config.outputFormat as AiImageOutputFormat)) {
     return { valid: false, error: t('errInvalidFormat', { formats: AI_IMAGE_OUTPUT_FORMATS.join(' / ') }) }
   }
+  if (config.outputDir && FORBIDDEN_PATH_PATTERN.test(config.outputDir)) {
+    return { valid: false, error: t('errSecurityIntercepted') }
+  }
   return { valid: true }
 }
 
@@ -251,31 +256,81 @@ export function formatOutputStamp(date: Date): string {
   )
 }
 
-/** 输出路径：原图同目录，文件名 = 原名_倍率_时间[_序号].格式 */
+function normalizeDirForPrefix(dirPath: string): string {
+  const normalized = String(dirPath || '').trim().replace(/\//g, '\\')
+  if (!normalized) return ''
+  if (/^[A-Za-z]:\\?$/.test(normalized)) return `${normalized[0]!.toLowerCase()}:\\`
+  if (normalized === '\\') return '\\'
+  return normalized.replace(/\\+$/, '').toLowerCase()
+}
+
+/** 判断目标目录是否位于已授权目录列表（自身或其子目录）内 */
+export function isAiImageDirAuthorized(targetDir: string, authorizedDirs: readonly string[]): boolean {
+  const target = normalizeDirForPrefix(targetDir)
+  if (!target || authorizedDirs.length === 0) return false
+  for (const rawAuth of authorizedDirs) {
+    const auth = normalizeDirForPrefix(rawAuth)
+    if (!auth) continue
+    if (target === auth) return true
+    const prefix = auth.endsWith('\\') ? auth : `${auth}\\`
+    if (target.startsWith(prefix)) return true
+  }
+  return false
+}
+
+function joinOutputDirAndName(dir: string, fileName: string, fallbackSep: string): string {
+  const trimmed = dir.trim()
+  if (!trimmed) return fileName
+  const sep = trimmed.includes('\\') ? '\\' : trimmed.includes('/') ? '/' : fallbackSep
+  const cleaned = trimmed === '/' || /^[A-Za-z]:[\\/]$/.test(trimmed) ? trimmed : trimmed.replace(/[\\/]+$/, '')
+  return cleaned.endsWith('\\') || cleaned.endsWith('/') ? `${cleaned}${fileName}` : `${cleaned}${sep}${fileName}`
+}
+
+/** 输出路径：优先使用已授权输出目录，否则回落原图同目录，文件名 = 原名_倍率_时间[_序号].格式 */
 export function buildOutputPath(
   inputPath: string,
   scale: AiImageScale,
   format: AiImageOutputFormat,
   stamp: string,
-  attempt = 0
+  attempt = 0,
+  outputDir?: string
 ): string {
   const { dir, sep, base } = splitPath(inputPath)
   const dot = base.lastIndexOf('.')
   const stem = dot > 0 ? base.slice(0, dot) : base
   const seq = attempt > 0 ? `_${attempt + 1}` : ''
-  return `${dir}${dir ? sep : ''}${stem}_${scale}_${stamp}${seq}.${format}`
+  const fileName = `${stem}_${scale}_${stamp}${seq}.${format}`
+  const targetDir = outputDir?.trim()
+  if (targetDir) {
+    return joinOutputDirAndName(targetDir, fileName, sep)
+  }
+  return `${dir}${dir ? sep : ''}${fileName}`
+}
+
+function isPermissionDeniedError(res: { error?: string; errorCode?: string }): boolean {
+  const code = String(res.errorCode || '').trim().toUpperCase()
+  if (code === 'PERMISSION_DENIED') return true
+  const msg = String(res.error || '')
+  if (/PERMISSION_DENIED|not authorized|permission denied|access denied/i.test(msg)) return true
+  // i18n-allow: legacy host fallback
+  return /路径未由当前窗口授权|未授权/.test(msg)
 }
 
 /**
- * 查询文件是否已存在：true / false 为客户端的明确答复；查询失败或答复无法识别时返回 undefined。
- * 客户端可能不允许读取尚未生成的输出路径，此时依靠文件名里的时间避免与已有文件重名。
+ * 查询文件是否已存在：区分明确存在、明确不存在、权限拒绝与未知失败。
+ * 一旦命中 PERMISSION_DENIED，调用方应立即短路停止后续探测，避免主进程连环输出权限日志。
  */
-async function probeFileExists(filePath: string, hostOverride?: AiImageHostOverride): Promise<boolean | undefined> {
+async function probeFileExists(
+  filePath: string,
+  hostOverride?: AiImageHostOverride
+): Promise<'exists' | 'missing' | 'denied' | 'unknown'> {
   const res = await callHostTransport<unknown>('filesystem_file_exists', { path: filePath }, hostOverride)
-  if (!res.ok) return undefined
-  if (typeof res.data === 'boolean') return res.data
+  if (!res.ok) {
+    return isPermissionDeniedError(res) ? 'denied' : 'unknown'
+  }
+  if (typeof res.data === 'boolean') return res.data ? 'exists' : 'missing'
   const exists = asRecord(res.data)?.exists
-  return typeof exists === 'boolean' ? exists : undefined
+  return typeof exists === 'boolean' ? (exists ? 'exists' : 'missing') : 'unknown'
 }
 
 async function pickOutputPath(
@@ -283,13 +338,25 @@ async function pickOutputPath(
   config: AiImageBatchConfig,
   stamp: string,
   reserved: Set<string>,
-  hostOverride?: AiImageHostOverride
+  hostOverride?: AiImageHostOverride,
+  options?: { skipExistsProbe?: boolean; deniedDirs?: Set<string> }
 ): Promise<{ path?: string; error?: string }> {
+  const targetDir = config.outputDir?.trim() || splitPath(inputPath).dir
+  const dirKey = normalizeDirForPrefix(targetDir)
+  let canProbe = !options?.skipExistsProbe && !(dirKey && options?.deniedDirs?.has(dirKey))
+
   for (let attempt = 0; attempt < MAX_OUTPUT_NAME_ATTEMPTS; attempt++) {
-    const candidate = buildOutputPath(inputPath, config.scaleFactor, config.outputFormat, stamp, attempt)
+    const candidate = buildOutputPath(inputPath, config.scaleFactor, config.outputFormat, stamp, attempt, config.outputDir)
     const key = candidate.replace(/\//g, '\\').toLowerCase()
     if (samePath(candidate, inputPath) || reserved.has(key)) continue
-    if ((await probeFileExists(candidate, hostOverride)) === true) continue
+    if (canProbe) {
+      const state = await probeFileExists(candidate, hostOverride)
+      if (state === 'exists') continue
+      if (state === 'denied') {
+        if (dirKey) options?.deniedDirs?.add(dirKey)
+        canProbe = false
+      }
+    }
     reserved.add(key)
     return { path: candidate }
   }
@@ -365,7 +432,7 @@ export async function executeAiImageBatch(
   config: AiImageBatchConfig,
   hostOverride?: AiImageHostOverride,
   now: Date = new Date(),
-  options?: { shouldProcess?: (item: AiImageFileItem) => boolean }
+  options?: { shouldProcess?: (item: AiImageFileItem) => boolean; authorizedOutputDirs?: readonly string[] }
 ): Promise<AiImageBatchResult> {
   const engineId = typeof config?.engineId === 'string' ? config.engineId : ''
   const outputFormat = typeof config?.outputFormat === 'string' ? config.outputFormat : ''
@@ -397,6 +464,7 @@ export async function executeAiImageBatch(
   const stamp = formatOutputStamp(now)
   const outputs: AiImageProcessedItemResult[] = []
   const failures: AiImageFailedItem[] = []
+  const deniedDirs = new Set<string>()
 
   for (const f of files) {
     if (options?.shouldProcess && !options.shouldProcess(f)) {
@@ -406,7 +474,16 @@ export async function executeAiImageBatch(
       failures.push({ inputPath: f.path, error: t('errUnsupportedInput') })
       continue
     }
-    const picked = await pickOutputPath(f.path, config, stamp, assignedOutputPaths, hostOverride)
+    const targetDir = config.outputDir?.trim() || splitPath(f.path).dir
+    // 若调用方显式提供了已授权目录清单且未设置自定义输出目录，对未授权父目录跳过预探测以避免 PERMISSION_DENIED 噪音
+    const skipExistsProbe =
+      options?.authorizedOutputDirs !== undefined &&
+      !config.outputDir?.trim() &&
+      !isAiImageDirAuthorized(targetDir, options.authorizedOutputDirs)
+    const picked = await pickOutputPath(f.path, config, stamp, assignedOutputPaths, hostOverride, {
+      skipExistsProbe,
+      deniedDirs
+    })
     if (!picked.path) {
       failures.push({ inputPath: f.path, error: picked.error || 'OUTPUT_NAME_UNAVAILABLE' })
       continue
@@ -467,6 +544,30 @@ export async function selectAiImageFiles(hostOverride?: AiImageHostOverride): Pr
     filterName: t('pickFilesFilterName')
   })
   return normalizeImportResult(res)
+}
+
+/** 通过 window_show_select_folder_dialog 引导用户选择具备递归读写授权的输出目录 */
+export async function pickAiImageOutputDir(
+  defaultPath?: string,
+  hostOverride?: AiImageHostOverride
+): Promise<{ canceled: boolean; directoryPath?: string; methodUnavailable?: boolean; error?: string }> {
+  const res = await callHostTransport<unknown>(
+    'window_show_select_folder_dialog',
+    { title: t('pickOutputDirDialogTitle'), ...(defaultPath?.trim() ? { defaultPath: defaultPath.trim() } : {}) },
+    hostOverride
+  )
+  if (!res.ok) {
+    // i18n-allow: legacy host fallback
+    if (/METHOD_NOT_AVAILABLE|NOT_SUPPORTED|METHOD_NOT_FOUND|未实现\s*window_show_select_folder_dialog/i.test(`${res.errorCode || ''} ${res.error || ''}`)) {
+      return { canceled: false, methodUnavailable: true }
+    }
+    return { canceled: false, error: formatAiImageError(resolveErrorMessage(res, t('noFolderSelected'))) }
+  }
+  const rec = asRecord(res.data)
+  if (!rec || rec.canceled === true) return { canceled: true }
+  const dir = nonEmptyString(rec.folderPath) || nonEmptyString(rec.filePath) || (Array.isArray(rec.filePaths) ? nonEmptyString(rec.filePaths[0]) : '')
+  if (!dir) return { canceled: true }
+  return FORBIDDEN_PATH_PATTERN.test(dir) ? { canceled: false, error: t('errSecurityIntercepted') } : { canceled: false, directoryPath: dir }
 }
 
 export async function pickAiImageFolder(hostOverride?: AiImageHostOverride): Promise<{

@@ -11,7 +11,7 @@ import type {
   DownloadSourceChannel,
   DownloadSourceDescriptor
 } from './types.js'
-import { resolveErrorMessage } from './error-i18n.js'
+import { extractErrorCode, extractHostCode, resolveErrorMessage } from './error-i18n.js'
 
 const INSTALLER_EXTS = new Set([
   '.exe', '.msi', '.dmg', '.pkg', '.deb', '.rpm', '.appimage', '.apk', '.msix'
@@ -151,11 +151,26 @@ export function validateCustomDownloadDirPath(rawPath: string): { ok: boolean; n
   return { ok: true, normalizedPath: normalized }
 }
 
+function isPermissionDeniedResult(res: {
+  error?: string
+  errorCode?: string
+  errorDetails?: Record<string, unknown>
+}): boolean {
+  const code = extractErrorCode(res).toUpperCase()
+  const hostCode = extractHostCode(res).toUpperCase()
+  if (code === 'PERMISSION_DENIED' || code === 'EACCES' || code === 'EPERM' || hostCode === 'PERMISSION_DENIED' || hostCode === 'EACCES' || hostCode === 'EPERM') {
+    return true
+  }
+  const raw = String(res.error || '')
+  // i18n-allow: legacy host fallback
+  return /\b(?:PERMISSION_DENIED|EACCES|EPERM)\b|permission denied|access denied/i.test(raw) || /未由当前窗口授权|拒绝访问|未授权/.test(raw)
+}
+
 /** 校验拖放/粘贴路径是否为有效目录，拦截普通文件直接传入 dir: 扫描 */
 export async function checkDroppedDirectoryPath(
   rawPath: string,
   hostOverride?: unknown
-): Promise<{ ok: boolean; normalizedPath?: string; error?: string }> {
+): Promise<{ ok: boolean; normalizedPath?: string; error?: string; errorCode?: string }> {
   const check = validateCustomDownloadDirPath(rawPath)
   if (!check.ok || !check.normalizedPath) return check
   const target = check.normalizedPath
@@ -168,6 +183,10 @@ export async function checkDroppedDirectoryPath(
     return dirCheck.data.exists
       ? { ok: true, normalizedPath: target }
       : { ok: false, error: t('errDropNotDirectory') }
+  }
+  // 收到 PERMISSION_DENIED 时不再发起额外的未授权 filesystem_* 探测，直接引导经系统目录选择框授权
+  if (isPermissionDeniedResult(dirCheck)) {
+    return { ok: false, error: t('errDropNeedsDialogAuth'), errorCode: 'PERMISSION_DENIED' }
   }
   const errRaw = String(dirCheck.error || '')
   if (/\b(?:ENOTDIR|NOT_A_DIRECTORY)\b|not a directory|不是目录/i.test(errRaw)) {

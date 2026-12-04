@@ -1,7 +1,8 @@
 import test, {beforeEach,afterEach} from 'node:test'
 import assert from 'node:assert/strict'
 import {createHost,mount,tick} from '../../shared/test-harness.mjs'
-import Command,{commands,scanMacNetwork,saveMac,removeSavedMac,saveDeviceNote,readSavedDevices,readSavedMacs,wakeMacDevice,lookupOuiVendor} from '../dist/index.js'
+import Command,{commands,scanMacNetwork,saveMac,removeSavedMac,saveDeviceNote,readSavedDevices,readSavedMacs,wakeMacDevice,lookupOuiVendor,localizeScanWarning,formatOpenPortsSummary} from '../dist/index.js'
+import { setRuntimeLocale } from '@ztools/declarative-ui'
 const iface={id:'en0|192.0.2.100|255.255.255.0',name:'en0',ip:'192.0.2.100',netmask:'255.255.255.0',subnet:'192.0.2.0/24',broadcast:'192.0.2.255',prefix:24}
 const mac='02:11:22:33:44:55'
 const report=()=>({success:true,devices:[{ip:'192.0.2.8',mac,openPorts:[80,443],response:'TCP',latencyMs:1.75}],warnings:[],range:'192.0.2.0/24',scanned:254,durationMs:1250,checkedAt:new Date().toISOString()})
@@ -153,4 +154,67 @@ test('支持真实主机名、OUI 厂商识别、自定义备注与 WoL 收藏�
  assert.equal(savedAfter[0].name,'')
  await removeSavedMac(nasMac)
  assert.deepEqual(await readSavedMacs(),[])
+})
+
+test('回归 [P2-#3]：宿主英文告警中英文本地化映射 + 超过 3 个开放端口时摘要折叠为 +N 并保留完整 tooltip', async () => {
+ try {
+  setRuntimeLocale('zh-CN')
+  assert.match(
+   localizeScanWarning('System did not provide neighbor MAC addresses; responding devices and ports are still listed, and you can enter the MAC address manually for Wake-on-LAN'),
+   /系统未提供邻居 MAC 地址/
+  )
+  assert.match(
+   localizeScanWarning('No ping replies or TCP port responses were received from other hosts: there may be no other online devices on the subnet'),
+   /除本机外未收到任何 ping 回复/
+  )
+  assert.match(
+   localizeScanWarning('No ping replies were received: traffic may be blocked by a firewall'),
+   /未收到任何 ping 回复/
+  )
+  assert.equal(
+   localizeScanWarning('Failed to read MAC addresses: arp timed out'),
+   '读取邻居 MAC 地址失败：arp timed out'
+  )
+  assert.equal(localizeScanWarning('已本地化的中文提示'), '已本地化的中文提示')
+
+  assert.deepEqual(formatOpenPortsSummary([22, 80, 443]), { text: '端口 22, 80, 443' })
+  assert.deepEqual(formatOpenPortsSummary([22, 80, 443, 445, 3389, 8080]), {
+   text: '端口 22, 80, 443 +3',
+   tooltip: '端口 22, 80, 443, 445, 3389, 8080'
+  })
+
+  // 视图集成验证：告警被本地化且 4 端口行折叠为 +1、详情包含全部端口
+  host.ipc.lan_network = async p => p.action === 'interfaces'
+   ? { success: true, interfaces: [iface] }
+   : {
+     ...report(),
+     devices: [{ ip: '192.0.2.15', mac, openPorts: [22, 80, 443, 3389], response: 'TCP', latencyMs: 1.5 }],
+     warnings: ['System did not provide neighbor MAC addresses; responding devices and ports are still listed']
+    }
+  const v = await open()
+  assert.match(v.text(), /系统未提供邻居 MAC 地址/)
+  assert.doesNotMatch(v.text(), /System did not provide neighbor MAC/)
+  const devItem = v.item('device-192.0.2.15')
+  assert.equal(devItem.props.accessories[1].text, '端口 22, 80, 443 +1')
+  assert.equal(devItem.props.accessories[1].tooltip, '端口 22, 80, 443, 3389')
+  const detail = v.actions(devItem)[1].props.target.props.markdown
+  assert.match(detail, /3389 \(RDP\)/)
+
+  // 英文模式验证
+  setRuntimeLocale('en-US')
+  assert.match(
+   localizeScanWarning('System did not provide neighbor MAC addresses; responding devices and ports are still listed'),
+   /System did not provide neighbor MAC addresses/
+  )
+  assert.equal(
+   localizeScanWarning('Failed to read MAC addresses: permission denied'),
+   'Failed to read MAC addresses: permission denied'
+  )
+  assert.deepEqual(formatOpenPortsSummary([22, 80, 443, 445]), {
+   text: 'Ports 22, 80, 443 +1',
+   tooltip: 'Ports 22, 80, 443, 445'
+  })
+ } finally {
+  setRuntimeLocale('zh-CN')
+ }
 })

@@ -31,6 +31,8 @@ import {
   formatBytes,
   getMoverCategories,
   openMoverFolderLocation,
+  pickAndScanCustomFolder,
+  rescanCustomFolders,
   validateMoveSelection,
   type MovableFolderItem,
   type MoverCategory,
@@ -49,17 +51,35 @@ export function MoverCommand() {
   const [checkedIds, setCheckedIds] = useState<string[]>([]);
   const [searchText, setSearchText] = useState<string>("");
   const [statusBanner, setStatusBanner] = useState<string>("");
+  const [customFolderPaths, setCustomFolderPaths] = useState<string[]>([]);
   const [isLoading, setIsLoading] = useState<boolean>(isRealHost);
+  const customFolderPathsRef = useRef<string[]>([]);
   const busy = useRef(false);
 
-  const reloadMoverSnapshot = async () => {
+  const reloadMoverSnapshot = async (customPathsOverride?: string[]) => {
     if (!isRealHost) return;
     setIsLoading(true);
     try {
       const data = await fetchMoverSnapshot();
-      setSnapshot(data);
+      const customPaths = customPathsOverride ?? customFolderPathsRef.current;
+      let mergedFolders = data.folders;
+      if (customPaths.length > 0 && !data.error) {
+        const rescanned = await rescanCustomFolders(customPaths, data.folders);
+        if (rescanned.length > 0) {
+          mergedFolders = [...data.folders, ...rescanned];
+        }
+        const survivingPaths = rescanned.map((item) => item.sourcePath);
+        customFolderPathsRef.current = survivingPaths;
+        setCustomFolderPaths(survivingPaths);
+      }
+      const nextSnapshot: MoverSnapshot = {
+        ...data,
+        folders: mergedFolders,
+        totalMovableBytes: mergedFolders.reduce((acc, item) => acc + item.sizeBytes, 0)
+      };
+      setSnapshot(nextSnapshot);
       // 重新扫描后只保留仍然存在的勾选，不自动勾选任何目录
-      const ids = new Set(data.folders.map((f) => f.id));
+      const ids = new Set(mergedFolders.map((f) => f.id));
       setCheckedIds((prev) => prev.filter((id) => ids.has(id)));
       setTargetRoot((prev) =>
         data.targetDrives.some((d) => d.targetRoot === prev) ? prev : data.targetDrives[0]?.targetRoot || ""
@@ -69,6 +89,43 @@ export function MoverCommand() {
       setIsLoading(false);
     }
   };
+
+  const handleAddCustomFolder = async () => {
+    if (!isRealHost) {
+      await showToast({ style: Toast.Style.Failure, title: t("notInClient") });
+      return;
+    }
+    if (busy.current) return;
+    setIsLoading(true);
+    try {
+      const res = await pickAndScanCustomFolder(snapshot.folders);
+      if (!res.ok) {
+        if (!res.canceled && res.error) {
+          await showToast({ style: Toast.Style.Failure, title: t("cannotAddFolderTitle"), message: res.error });
+        }
+        return;
+      }
+      const nextPaths = Array.from(new Set([...customFolderPathsRef.current, res.item.sourcePath]));
+      customFolderPathsRef.current = nextPaths;
+      setCustomFolderPaths(nextPaths);
+      setSnapshot((prev) => {
+        const folders = [...prev.folders, res.item];
+        return {
+          ...prev,
+          folders,
+          totalMovableBytes: folders.reduce((acc, item) => acc + item.sizeBytes, 0)
+        };
+      });
+      setCheckedIds((prev) => Array.from(new Set([...prev, res.item.id])));
+      setStatusBanner("");
+      await showToast({ style: Toast.Style.Success, title: t("toastCustomAdded", { name: res.item.name }) });
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  // 保留 customFolderPaths 读取以供会话态响应式一致
+  void customFolderPaths;
 
   useEffect(() => {
     void reloadMoverSnapshot();
@@ -207,10 +264,7 @@ export function MoverCommand() {
       subtitle: t("allDirsSubtitle", { count: snapshot.folders.length }),
       icon: Icon.HardDrive,
       onSelect: () => setSelectedCategory("all"),
-      accessories: [
-        { tag: { value: t("itemCountText", { count: snapshot.folders.length }) } },
-        { text: formatBytes(snapshot.totalMovableBytes) }
-      ],
+      accessories: [{ text: formatBytes(snapshot.totalMovableBytes) }],
       actions: ActionPanel({
         children: [
           Action({
@@ -221,35 +275,52 @@ export function MoverCommand() {
         ]
       })
     }),
-    ...categories.map((cat) => {
-      const catFolders = snapshot.folders.filter((f) => f.category === cat.id);
-      const catBytes = catFolders.reduce((s, f) => s + f.sizeBytes, 0);
-      return List.Item({
-        id: `nav-mover-${cat.id}`,
-        title: cat.name,
-        subtitle: cat.subtitle,
-        icon: Icon.Folder,
-        onSelect: () => setSelectedCategory(cat.id),
-        accessories: [
-          { progress: Math.min(1, catBytes / Math.max(1, snapshot.totalMovableBytes)) },
-          { tag: { value: t("itemCountText", { count: catFolders.length }) } },
-          { text: formatBytes(catBytes) }
-        ],
-        actions: ActionPanel({
-          children: [
-            Action({
-              title: t("viewCategoryAction", { name: cat.name }),
-              icon: Icon.Filter,
-              onAction: () => setSelectedCategory(cat.id)
-            })
-          ]
-        })
-      });
-    })
+    ...categories
+      .filter((cat) => {
+        if (cat.id !== "custom") return true;
+        return selectedCategory === "custom" || snapshot.folders.some((f) => f.category === "custom");
+      })
+      .map((cat) => {
+        const catFolders = snapshot.folders.filter((f) => f.category === cat.id);
+        const catBytes = catFolders.reduce((s, f) => s + f.sizeBytes, 0);
+        return List.Item({
+          id: `nav-mover-${cat.id}`,
+          title: cat.name,
+          subtitle: t("catSubtitleWithCount", { subtitle: cat.subtitle, count: catFolders.length }),
+          icon: Icon.Folder,
+          onSelect: () => setSelectedCategory(cat.id),
+          accessories: [{ text: formatBytes(catBytes) }],
+          actions: ActionPanel({
+            children: [
+              Action({
+                title: t("viewCategoryAction", { name: cat.name }),
+                icon: Icon.Filter,
+                onAction: () => setSelectedCategory(cat.id)
+              })
+            ]
+          })
+        });
+      })
   ];
 
   const subListItems = visibleFolders.map((folder) => {
     const isChecked = checkedSet.has(folder.id);
+    const checkActionItem = Action({
+      title: isChecked ? t("uncheckAction") : t("checkAction"),
+      icon: Icon.CheckCircle,
+      onAction: () => toggleFolderCheck(folder)
+    });
+    const revealActionItem = Action({
+      title: t("revealInExplorerAction"),
+      icon: Icon.Folder,
+      onAction: () => handleShowInFolder(folder)
+    });
+    const moveActionItem = Action({
+      title: t("moveCheckedAction", { count: selectedFolders.length }),
+      icon: Icon.ArrowRight,
+      onAction: handleBatchMove
+    });
+
     return List.Item({
       id: `mover-item-${folder.id}`,
       title: folder.name,
@@ -262,7 +333,7 @@ export function MoverCommand() {
       onCheckChange: () => toggleFolderCheck(folder),
       accessories: [
         { progress: Math.min(1, folder.sizeBytes / maxFolderBytes) },
-        { tag: { value: folder.categoryName } },
+        ...(selectedCategory === "all" ? [{ tag: { value: folder.categoryName } }] : []),
         ...(folder.isApproximate ? [{ tag: { value: t("tagApproximateEstimate") } }] : []),
         {
           text: folder.isApproximate
@@ -271,23 +342,11 @@ export function MoverCommand() {
         }
       ],
       actions: ActionPanel({
-        children: [
-          Action({
-            title: t("moveCheckedAction", { count: selectedFolders.length }),
-            icon: Icon.ArrowRight,
-            onAction: handleBatchMove
-          }),
-          Action({
-            title: t("revealInExplorerAction"),
-            icon: Icon.Folder,
-            onAction: () => handleShowInFolder(folder)
-          }),
-          Action({
-            title: isChecked ? t("uncheckAction") : t("checkAction"),
-            icon: Icon.CheckCircle,
-            onAction: () => toggleFolderCheck(folder)
-          })
-        ]
+        // 0 勾选时仅提供「勾选」与「在资源管理器中显示」，避免底栏展示无意义的「迁移已勾选的 0 个目录」
+        children:
+          selectedFolders.length === 0
+            ? [checkActionItem, revealActionItem]
+            : [moveActionItem, revealActionItem, checkActionItem]
       })
     });
   });
@@ -298,8 +357,28 @@ export function MoverCommand() {
   return List({
     isLoading,
     searchBarPlaceholder: t("searchPlaceholder"),
+    searchText,
     onSearchTextChange: setSearchText,
     isShowingDetail: false,
+    actions: isRealHost
+      ? ActionPanel({
+          children: [
+            Action({
+              title: t("addCustomFolderAction"),
+              icon: Icon.Plus,
+              onAction: () => void handleAddCustomFolder()
+            }),
+            Action({
+              title: t("rescanAction"),
+              icon: Icon.ArrowClockwise,
+              onAction: () => {
+                setStatusBanner("");
+                void reloadMoverSnapshot();
+              }
+            })
+          ]
+        })
+      : undefined,
     searchBarAccessory:
       snapshot.targetDrives.length > 0
         ? List.Dropdown({
@@ -318,6 +397,14 @@ export function MoverCommand() {
       summaryText,
       actions: isRealHost
         ? [
+            {
+              id: "add-custom-folder",
+              title: t("addCustomFolderAction"),
+              style: "secondary",
+              onAction: () => {
+                void handleAddCustomFolder();
+              }
+            },
             {
               id: "rescan",
               title: t("rescanAction"),

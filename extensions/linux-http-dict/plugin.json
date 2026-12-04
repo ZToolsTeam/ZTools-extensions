@@ -1,7 +1,7 @@
 {
   "id": "linux-http-dict",
-  "name": "命令与状态码",
-  "version": "1.0.7",
+  "name": "Linux / HTTP 与端口速查",
+  "version": "1.0.8",
   "minAppVersion": "1.1.8.0",
   "description": "离线速查 Linux 常用命令示例、常见 HTTP 状态码含义与排查步骤、常用服务默认端口",
   "author": "ZTools Team",
@@ -62,18 +62,17 @@
       "cmds": [
         "端口速查",
         "常用端口",
+        "common-ports",
         "端口号",
-        "port",
         "3306",
-        "6379",
-        "8080"
+        "6379"
       ]
     }
   ],
   "defaultLocale": "zh-CN",
   "i18n": {
     "en-US": {
-      "name": "Linux & HTTP Cheatsheet",
+      "name": "Linux, HTTP & Ports Cheatsheet",
       "description": "Offline reference for common Linux command examples, HTTP status codes with troubleshooting guides, and well-known service default ports.",
       "keywords": [
         "linux",
@@ -119,10 +118,9 @@
           "cmds": [
             "ports",
             "default ports",
-            "port lookup",
+            "common-ports",
             "3306",
-            "6379",
-            "8080"
+            "6379"
           ]
         }
       },

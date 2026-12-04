@@ -1,7 +1,7 @@
 {
   "id": "file-inspector",
-  "name": "文件透视与转码",
-  "version": "1.0.11",
+  "name": "文件格式与编码检测",
+  "version": "1.0.12",
   "minAppVersion": "1.1.8.0",
   "description": "按文件头识别真实格式并修正错误的扩展名；检查文本文件的编码与换行符，可另存为 UTF-8-BOM，解决 Excel 打开 CSV 乱码",
   "author": "ZTools Team",
@@ -36,6 +36,8 @@
       "code": "file-inspector-workbench",
       "explain": "打开文件透视工作台，拖入或选择文件查看真实格式与编码",
       "cmds": [
+        "格式检测",
+        "编码修复",
         "文件透视",
         "文件转码",
         "文件编码检测",
@@ -67,7 +69,7 @@
   "defaultLocale": "zh-CN",
   "i18n": {
     "en-US": {
-      "name": "File Inspector & Transcoder",
+      "name": "File Format & Encoding Inspector",
       "description": "Detect true file formats via magic bytes to fix mismatched extensions, inspect text encoding and line endings, and save as UTF-8 with BOM to fix garbled CSVs in Excel.",
       "keywords": [
         "file inspector",
@@ -128,6 +130,9 @@
     }
   ],
   "keywords": [
+    "文件格式与编码检测",
+    "文件编码检测",
+    "CSV乱码修复",
     "文件透视",
     "文件转码",
     "编码转换",

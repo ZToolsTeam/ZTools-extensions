@@ -6,6 +6,8 @@
   "minAppVersion": "1.1.8.0",
   "draft": true,
   "draftReason": "AI 超分辨率、去背景、人像修复需要客户端提供本地 AI 推理能力（模型与推理组件），当前客户端的图片处理接口只能做普通插值放大；等客户端提供该能力并在 Windows 上实测通过后再发布",
+  "revoked": true,
+  "revokedReason": "AI 图片修复本地推理引擎尚未就绪，暂不下发上架，避免草稿误用",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -34,6 +36,7 @@
     "en-US": {
       "name": "Image Upscaler",
       "description": "Upscale PNG, JPG, and BMP images by 2x or 4x using standard interpolation (non-AI, does not enhance sharpness). Supports file/folder selection and drag-and-drop, saving alongside originals without overwriting. AI super-resolution, background removal, and portrait restoration are currently unavailable.",
+      "revokedReason": "The local AI image restoration inference engine is not ready yet; unpublished to prevent draft misuse.",
       "keywords": [
         "image",
         "upscale",

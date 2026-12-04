@@ -1,7 +1,7 @@
 {
   "id": "lan-scanner",
-  "name": "局域网扫描",
-  "version": "1.0.9",
+  "name": "局域网扫描与唤醒",
+  "version": "1.0.10",
   "description": "探测局域网设备与常见 TCP 端口，支持 MAC 收藏及 Wake-on-LAN 广播唤醒；每次分段扫描最多 256 个地址",
   "author": "ZTools Team",
   "category": [
@@ -109,6 +109,7 @@
     }
   ],
   "keywords": [
+    "局域网扫描与唤醒",
     "局域网扫描",
     "内网设备",
     "谁连了我wifi",

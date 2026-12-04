@@ -20,7 +20,7 @@ declare const API_ERROR_MESSAGES: {
     };
 };
 export type ApiErrorMessages = Record<keyof (typeof API_ERROR_MESSAGES)["en-US"], string>;
-export declare const tApiError: import("../runtime/locale.js").Translator<"clipboardPasteUnsupported" | "processInvalidPid" | "processTerminateUnsupported" | "secureStorageInvalidKey" | "secureStorageUnavailable" | "storageConflict" | "storageAtomicUnsupported">;
+export declare const tApiError: import("../runtime/locale.js").Translator<"clipboardPasteUnsupported" | "processInvalidPid" | "processTerminateUnsupported" | "secureStorageInvalidKey" | "secureStorageUnavailable" | "storageAtomicUnsupported" | "storageConflict">;
 /**
  * 宿主结构化错误码双语标准提示词典（用于对称防漏映射）
  */

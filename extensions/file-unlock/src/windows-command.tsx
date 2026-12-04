@@ -304,7 +304,7 @@ export default function FileUnlockCommand(props?: {
   const handleUnlockAll = async (trashAfterUnlock = false) => {
     if (!targetPath) {
       await showToast({
-        style: Toast.Style.Animated,
+        style: Toast.Style.Failure,
         title: t('toastInputPathFirst')
       })
       return

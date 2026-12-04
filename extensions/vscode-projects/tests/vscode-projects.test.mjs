@@ -9,7 +9,8 @@ import {
   CUSTOM_SCAN_DIRS_STORAGE_KEY,
   mergeProjectsWithCustom,
   normalizeCustomScanDirs,
-  removeCustomScanDir
+  removeCustomScanDir,
+  scanCustomScanDirs
 } from '../dist/mac-service.js'
 import { t } from '../dist/i18n.js'
 
@@ -182,14 +183,80 @@ test('自定义扫描目录：LocalStorage 持久化、自动扫描合并与管�
   }
 })
 
+test('自定义目录书签失效触发 PERMISSION_DENIED：记录 unauthorizedDirs 并在界面引导重新授权', async () => {
+  host.storage.set(CUSTOM_SCAN_DIRS_STORAGE_KEY, JSON.stringify(['D:\\repos']))
+  let authorized = false
+  let dialogParams = null
+  const restore = setupMockElectron({
+    recent_projects: async ({ params }) => {
+      if (params.action === 'scan') {
+        return {
+          success: true,
+          data: { success: true, sourcesRead: 1, skippedRemote: 0, warnings: [], projects: [] }
+        }
+      }
+      return { success: true, data: { success: true } }
+    },
+    filesystem_get_directory_contents: async ({ params }) => {
+      if (!authorized) {
+        return {
+          success: false,
+          error: { code: 'PERMISSION_DENIED', message: '路径未由当前窗口授权' }
+        }
+      }
+      if (params.path === 'D:\\repos') {
+        return {
+          success: true,
+          data: {
+            success: true,
+            files: [{ name: 'reauth-app', path: 'D:\\repos\\reauth-app', isDirectory: true, mtimeMs: 9000 }]
+          }
+        }
+      }
+      return { success: false, error: { message: 'ENOENT' } }
+    },
+    window_show_select_folder_dialog: async ({ params }) => {
+      dialogParams = params
+      authorized = true
+      return { success: true, data: { canceled: false, folderPath: 'D:\\repos' } }
+    }
+  })
+
+  try {
+    // 1. 纯服务层：识别 PERMISSION_DENIED，不暴露原始底层错误到 warnings
+    const firstScan = await scanCustomScanDirs(['D:\\repos'])
+    assert.deepEqual(firstScan.unauthorizedDirs, ['D:\\repos'])
+    assert.deepEqual(firstScan.warnings, [])
+    assert.deepEqual(firstScan.projects, [])
+
+    // 2. 界面层：展示重授权提示项，执行「重新授权目录」后恢复扫描并清除提示
+    const view = await mount(() => MacProjectsCommand({ platform: 'windows' }))
+    await tick()
+    const unauthItem = view.item('unauthorized-dir-0')
+    assert.ok(unauthItem, '界面应展示需要重新授权的目录项')
+    assert.match(unauthItem.props.title, /需要重新授权目录：D:\\repos/)
+
+    await view.run(unauthItem, '重新授权目录')
+    await tick()
+    assert.equal(dialogParams.defaultPath, 'D:\\repos')
+    assert.equal(view.items().some(i => i.props.id === 'unauthorized-dir-0'), false, '重新授权成功后应移除未授权提示')
+    assert.ok(view.items().some(i => i.props.title === 'reauth-app'), '重新授权后应自动扫描出项目')
+    view.unmount()
+  } finally {
+    restore()
+  }
+})
+
 test('i18n: 新增文案在 en-US 下无中文残留', () => {
   setRuntimeLocale('en-US')
   const keys = [
     'actionOpenWithOther', 'actionOpenWithSpecific', 'toastCopiedEditorCmdTitle',
-    'actionManageScanDirs', 'scanDirsNavTitle', 'scanDirsAddPicker', 'scanDirsAddManual'
+    'actionManageScanDirs', 'scanDirsNavTitle', 'scanDirsAddPicker', 'scanDirsAddManual',
+    'tagNeedsReauth', 'actionReauthorizeDir', 'scanDirsReauthDialogTitle',
+    'scanDirsReauthItemTitle', 'scanDirsReauthItemSub', 'scanDirsReauthSuccess', 'scanDirsReauthFailed'
   ]
   for (const key of keys) {
-    const text = t(key, { editor: 'Cursor', cmd: 'cursor "."', count: 2 })
+    const text = t(key, { editor: 'Cursor', cmd: 'cursor "."', count: 2, dir: 'D:\\repos' })
     assert.ok(text.length > 0 && !/[\u4e00-\u9fa5]/.test(text), `en-US key ${key} 不应含中文: ${text}`)
   }
 })

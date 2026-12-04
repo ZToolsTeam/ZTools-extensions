@@ -173,6 +173,8 @@ export function BatchRenameCommand() {
   filesRef.current = files;
   const dirStatesRef = useRef<Map<string, DirectoryStateInfo>>(dirStates);
   dirStatesRef.current = dirStates;
+  // 仅记录已通过 window_show_select_folder_dialog（含选文件夹导入与补授权）显式授权过的目录键
+  const explicitAuthDirKeysRef = useRef<Set<string>>(new Set(authorizedDirs.map(pathKey).filter(Boolean)));
   const checkedPathsRef = useRef<string[]>(checkedPaths);
   checkedPathsRef.current = checkedPaths;
   const busyRef = useRef(false);
@@ -187,11 +189,14 @@ export function BatchRenameCommand() {
       if (k && !activeDirMap.has(k)) activeDirMap.set(k, f.parentDir);
     }
     const nextAuthDirs: string[] = [];
+    const nextExplicitKeys = new Set<string>();
     for (const [k, dirPath] of activeDirMap) {
       if (nextMap.get(k)?.writeAuthorized === true) {
         nextAuthDirs.push(dirPath);
+        nextExplicitKeys.add(k);
       }
     }
+    explicitAuthDirKeysRef.current = nextExplicitKeys;
     dirStatesRef.current = nextMap;
     setDirStates(nextMap);
     setAuthorizedDirs(nextAuthDirs);
@@ -207,19 +212,15 @@ export function BatchRenameCommand() {
     };
   }, []);
 
-  // 仅当由独立窗口交接恢复出数据时，核查转交过来的目录写授权与最新占用名；正常新开插件零 IPC 扫描
+  // 仅当由独立窗口交接恢复出已授权目录时，核查转交过来的目录写授权与最新占用名；
+  // 未经目录选择框授权的单文件父目录保持只读待授权状态，严禁主动发 filesystem_get_directory_contents 触发 PERMISSION_DENIED
   useEffect(() => {
     if (!isRealElectronHost()) return;
     if (!filesRestored && !dirsRestored) return;
-    const restoredFiles = filesRef.current;
     const restoredDirs = new Map<string, string>();
     for (const d of authorizedDirs) {
       const k = pathKey(d);
       if (k && !restoredDirs.has(k)) restoredDirs.set(k, d);
-    }
-    for (const f of restoredFiles) {
-      const k = pathKey(f.parentDir);
-      if (k && !restoredDirs.has(k)) restoredDirs.set(k, f.parentDir);
     }
     if (restoredDirs.size === 0) return;
 
@@ -298,18 +299,32 @@ export function BatchRenameCommand() {
       }
       if (outcome.pickedFolderPath) {
         const pk = pathKey(outcome.pickedFolderPath);
-        if (pk && !uniqueParentDirs.has(pk)) uniqueParentDirs.set(pk, outcome.pickedFolderPath);
-      }
-
-      for (const [dirKey, dirPath] of uniqueParentDirs) {
-        if (!inspectedDirs.has(dirKey)) {
-          const info = await inspectDirectoryState(dirPath);
-          if (seq !== importSeqRef.current || !mountedRef.current || controller.signal.aborted) return;
-          inspectedDirs.set(dirKey, info);
+        if (pk) {
+          explicitAuthDirKeysRef.current.add(pk);
+          if (!uniqueParentDirs.has(pk)) uniqueParentDirs.set(pk, outcome.pickedFolderPath);
         }
       }
 
       const prevDirStates = dirStatesRef.current;
+      for (const [dirKey, dirPath] of uniqueParentDirs) {
+        if (!inspectedDirs.has(dirKey)) {
+          // 仅对已通过 window_show_select_folder_dialog 显式授权过的目录主动列目录；
+          // 单选/拖入文件带出的未授权父目录直接标为待授权（writeAuthorized: false），严禁主动探测触发 PERMISSION_DENIED
+          if (explicitAuthDirKeysRef.current.has(dirKey)) {
+            const info = await inspectDirectoryState(dirPath);
+            if (seq !== importSeqRef.current || !mountedRef.current || controller.signal.aborted) return;
+            inspectedDirs.set(dirKey, info);
+          } else if (!prevDirStates.has(dirKey)) {
+            inspectedDirs.set(dirKey, {
+              directory: dirPath,
+              writeAuthorized: false,
+              occupiedNames: [],
+              existingFileNames: []
+            });
+          }
+        }
+      }
+
       const nextDirStates = new Map(prevDirStates);
       let upgradedReadOnlyFolder = false;
       for (const [dirKey, info] of inspectedDirs) {
@@ -643,6 +658,9 @@ export function BatchRenameCommand() {
     }
     const inspected = await inspectDirectoryState(dir);
     if (!mountedRef.current) return { ok: false, reason: t("windowClosed") };
+    if (inspected.writeAuthorized) {
+      explicitAuthDirKeysRef.current.add(dirKey);
+    }
     workingStates.set(dirKey, inspected);
     syncDirStates(new Map(workingStates), filesRef.current);
     if (inspected.hostOutdated) {
@@ -881,6 +899,31 @@ export function BatchRenameCommand() {
     }
   };
 
+  const handleAuthorizeItemDir = async (dir: string) => {
+    if (busyRef.current || !dir) return;
+    busyRef.current = true;
+    setIsLoading(true);
+    try {
+      const workingStates = new Map(dirStatesRef.current);
+      const authRes = await authorizeDirectoryForWrite(
+        dir,
+        t("authDirTitle", { name: baseNameOf(dir) }),
+        workingStates
+      );
+      if (!mountedRef.current) return;
+      if (authRes.ok) {
+        toast("success", t("authDirSuccessTitle"), t("authDirSuccessMsg", { name: baseNameOf(dir) }));
+      } else if (authRes.reason === t("authCanceled")) {
+        toast("failure", t("authCanceled"));
+      } else {
+        toast("failure", t("authMissingTitle"), authRes.reason || t("authNotObtained"));
+      }
+    } finally {
+      busyRef.current = false;
+      if (mountedRef.current) setIsLoading(false);
+    }
+  };
+
   const executeBatchRename = () => runRename(runnableSelected, "batch");
 
   const handleUndoLastBatch = async () => {
@@ -1064,7 +1107,23 @@ export function BatchRenameCommand() {
       }
     });
 
-  const leftNavNodes = rulePresets.map((preset) => {
+  // 非参数替换模式下按 filterKeyword 过滤左侧规则：
+  // - 无文件时严格过滤左侧规则；
+  // - 有文件时若能匹配到规则则过滤左侧，否则保留全部左侧规则仅过滤右侧文件队列，避免搜文件名清空左栏。
+  const matchedRulePresets = filterKeyword
+    ? rulePresets.filter((preset) =>
+        `${preset.label} ${preset.desc} ${preset.id}`.normalize("NFC").toLowerCase().includes(filterKeyword)
+      )
+    : rulePresets;
+  const visibleRulePresets = !filterKeyword
+    ? rulePresets
+    : files.length === 0
+      ? matchedRulePresets
+      : matchedRulePresets.length > 0
+        ? matchedRulePresets
+        : rulePresets;
+
+  const leftNavNodes = visibleRulePresets.map((preset) => {
     const isActive = ruleType === preset.id;
     return List.Item({
       id: `nav-rule-${preset.id}`,
@@ -1155,6 +1214,15 @@ export function BatchRenameCommand() {
               await runRename([item], "single");
             }
           }),
+          ...(!item.writeAuthorized
+            ? [
+                Action({
+                  title: t("actionAuthorizeDir"),
+                  icon: Icon.Folder,
+                  onAction: () => handleAuthorizeItemDir(item.parentDir)
+                })
+              ]
+            : []),
           ...(undoStack.length > 0 ? [undoAction()] : []),
           ActionPanel.Section({
             title: t("sectionList"),
@@ -1195,6 +1263,7 @@ export function BatchRenameCommand() {
     ...importInputProps,
     isLoading,
     searchBarPlaceholder: t("searchPlaceholder"),
+    searchText,
     onSearchTextChange: setSearchText,
     isShowingDetail: false,
     filterBar: {
@@ -1291,13 +1360,16 @@ export function BatchRenameCommand() {
       onCheckChange: () => toggleAllVisible(),
       items: subListItems
     },
-    children: [
-      List.Section({
-        title: t("sectionRulesTitle"),
-        subtitle: t("sectionRulesSubtitle"),
-        children: leftNavNodes
-      })
-    ]
+    children:
+      leftNavNodes.length > 0
+        ? [
+            List.Section({
+              title: t("sectionRulesTitle"),
+              subtitle: t("sectionRulesSubtitle"),
+              children: leftNavNodes
+            })
+          ]
+        : []
   });
 }
 

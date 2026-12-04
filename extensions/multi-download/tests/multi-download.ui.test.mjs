@@ -38,9 +38,9 @@ function setupDownloadHost(host, options = {}) {
     status: 'ready',
     provisioned: true
   })
-  host.ipc.window_show_open_dialog = async () => ({
+  host.ipc.window_show_select_folder_dialog = async () => ({
     canceled: false,
-    filePaths: ['D:\\CustomDownloads']
+    folderPath: 'D:\\CustomDownloads'
   })
   host.ipc.tool_download_transfer_add = async (params) => {
     const rec = {
@@ -94,12 +94,12 @@ test('multi-download UI: 启动探测能力并同步活跃任务，支持下载�
     assert.equal(ipcCount(host, 'dllplugin_call'), 0)
     assert.equal(/[\u{1F300}-\u{1FAFF}]/u.test(view.text()), false)
 
-    // 选择输出目录（走 window_show_open_dialog）
+    // 选择输出目录（走 window_show_select_folder_dialog 获取递归读写授权）
     const chooseDirBtn = view.tree().props.filterBar.actions.find((a) => a.id === 'choose-dir')
     assert.ok(chooseDirBtn)
     await chooseDirBtn.onAction()
     await tick(20)
-    assert.equal(ipcCount(host, 'window_show_open_dialog'), 1)
+    assert.equal(ipcCount(host, 'window_show_select_folder_dialog'), 1)
 
     // 点击开始下载
     const startBtn = view.tree().props.filterBar.actions.find((a) => a.id === 'start-download')

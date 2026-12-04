@@ -9,6 +9,11 @@ export function directoryScanContract(load, count) {
     let mode = 'denied'
     host.ipc.system_get_path = async ({ name }) => `C:\\ScanFixture\\${name}`
     host.ipc.system_list_common_folders = async () => ({ folders: [{ id: 'temp', path: 'C:\\ScanFixture\\temp', exists: true }] })
+    host.ipc.system_list_volumes = async () => ({
+      volumes: [{ path: 'C:\\', label: 'OS', fileSystem: 'NTFS', totalBytes: 100000, usedBytes: 50000, availableBytes: 50000, capacityGroup: 'C:\\' }],
+      partial: false,
+      errors: []
+    })
     host.ipc.system_get_disk_usage = async () => ({ total: 100000, used: 50000, available: 50000, percent: 50 })
     host.ipc.filesystem_get_directory_contents = async ({ path }) => {
       if (mode === 'empty' || (mode === 'partial' && path.toLowerCase().includes('desktop'))) return { success: true, files: [] }

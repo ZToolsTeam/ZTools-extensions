@@ -71,7 +71,7 @@ export const t = createTranslator({
     confirmDeleteTitle: '删除倒数日“{title}”？',
     confirmDeletePrimary: '删除',
     errDeleteFailedKept: '删除失败，原数据已保留',
-    navTitle: '番茄倒数',
+    navTitle: '番茄专注与倒数日',
     searchPlaceholder: '搜索倒数日名称或日期',
     filterAll: '全部倒数日',
     summaryBar: '今日专注 {sessions} 次 ({minutes} 分钟) · {count} 个倒数日',

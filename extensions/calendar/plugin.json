@@ -1,7 +1,7 @@
 {
   "id": "calendar",
   "name": "日程日历",
-  "version": "2.0.14",
+  "version": "2.0.15",
   "minAppVersion": "1.1.8.0",
   "description": "在本机记录和查看日程，用浏览器打开日程里的视频会议链接，可新建、删除日程并导出 ICS 日历文件",
   "author": "ZTools Team",
@@ -70,12 +70,10 @@
     "日历",
     "日程",
     "待办日历",
-    "万年历",
     "看日期",
     "星期几",
     "安排",
     "日程表",
-    "节假日",
     "calendar",
     "schedule"
   ]

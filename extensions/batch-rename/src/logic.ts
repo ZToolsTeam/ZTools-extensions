@@ -349,6 +349,8 @@ export interface DirectoryStateInfo {
   existingFileNames: string[]
   /** 客户端版本过低：目录读取结果里没有 writeAuthorized 字段，无法安全改名 */
   hostOutdated?: boolean
+  /** 宿主明确返回 PERMISSION_DENIED（未对该目录授权） */
+  permissionDenied?: boolean
   error?: string
 }
 
@@ -356,7 +358,7 @@ export interface DirectoryStateInfo {
 export const MAX_RENAME_FILES = 500
 
 const PERMISSION_ERROR_CODES = new Set(['PERMISSION_DENIED', 'EACCES', 'EPERM'])
-const PERMISSION_ERROR_PATTERN = /\b(?:PERMISSION_DENIED|EACCES|EPERM)\b|permission denied|access denied|not permitted/i
+const PERMISSION_ERROR_PATTERN = /\b(?:PERMISSION_DENIED|EACCES|EPERM)\b|permission denied|access denied|not permitted|not authorized/i
 const LEGACY_ZH_PERMISSION_PATTERN = /未由当前窗口授权|未授权|权限不足|拒绝访问/
 
 export function isPermissionError(error: unknown): boolean {
@@ -483,12 +485,14 @@ export async function inspectDirectoryState(dirPath: string, hostOverride?: unkn
   }
   const listing = await callHostTransport<unknown>('filesystem_get_directory_contents', { path: directory }, hostOverride)
   if (!listing.ok) {
+    const permissionDenied = isPermissionError(listing) || isPermissionError(listing.error)
     return {
       directory,
       writeAuthorized: false,
       occupiedNames: [],
       existingFileNames: [],
-      error: listing.error || 'DIRECTORY_READ_FAILED'
+      ...(permissionDenied ? { permissionDenied: true } : {}),
+      error: listing.error || listing.errorCode || 'DIRECTORY_READ_FAILED'
     }
   }
   const state = parseDirectoryState(directory, listing.data)

@@ -7,7 +7,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { Toast } from '@ztools/declarative-ui'
 import { createHost, mount, tick } from '../../shared/test-harness.mjs'
-import ScreenshotsCommand, { ScreenshotsManager, defaultScreenshotsManager, describeHostError } from '../dist/index.js'
+import ScreenshotsCommand, { ScreenshotsManager, defaultScreenshotsManager, describeHostError, captureRegion, commands } from '../dist/index.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const host = createHost()
@@ -315,17 +315,25 @@ test('定位/打开/删除：宿主失败时返回失败与原因，删除失败
   assert.equal(calls('shell_trash_item').length, 0)
 })
 
-test('OCR：macOS 隐藏 OCR 动作与分类且不发 dllplugin_call；Windows 保留', async () => {
+test('OCR：Windows 与 macOS 均开放 OCR 动作与分类，通过统一 image_ocr 调用', async () => {
   host.ipc.screenshots_scan = async () => [shot('a.png', 1)]
   installFiles({})
+  let ocrCalls = 0
+  host.ipc.image_ocr = async (params) => {
+    ocrCalls++
+    assert.equal(params.path, `${DIR}/a.png`)
+    return { text: 'Hello macOS OCR' }
+  }
   await withPlatform('MacIntel', async () => {
     await defaultScreenshotsManager.loadScreenshots(true)
     const view = await mount(ScreenshotsCommand)
     await tick(10)
     const row = view.item('screenshot-a.png')
-    assert.ok(!view.actions(row).some((a) => /提取的文字/.test(a.props.title)))
-    assert.ok(!view.text().includes('包含提取文字'))
-    await assert.rejects(() => defaultScreenshotsManager.extractOcr({ id: 'a', filename: 'a.png', path: `${DIR}/a.png` }), /OCR_NOT_SUPPORTED/)
+    assert.ok(view.actions(row).some((a) => /提取的文字/.test(a.props.title)))
+    assert.ok(view.text().includes('包含提取文字'))
+    const text = await defaultScreenshotsManager.extractOcr({ id: 'a', filename: 'a.png', path: `${DIR}/a.png` })
+    assert.equal(text, 'Hello macOS OCR')
+    assert.equal(ocrCalls, 1)
     assert.equal(calls('dllplugin_call').length, 0)
     view.unmount()
   })
@@ -338,13 +346,86 @@ test('OCR：macOS 隐藏 OCR 动作与分类且不发 dllplugin_call；Windows �
   })
 })
 
-test('元数据与工作台：不再承诺区域截图/标注/悬浮贴图，工作台只留真实生效的选项', async () => {
+test('框选区域截图：调用 screen_capture_region，取消返回 canceled 不当错误，支持 capture-region 全局子命令', async () => {
+  const mgr = new ScreenshotsManager()
+  const regionFile = '/cache/screenshots/region_1.png'
+  installFiles({ [regionFile]: pngHeader(640, 480) })
+  host.ipc.filesystem_get_file_size = async () => ({ size: 12345 })
+  host.ipc.clipboard_copy_image = async () => ({ success: true })
+
+  // 1. 正常框选截图（兼容老宿主未返回 copied / fileSize 字段）
+  let lastParams = null
+  host.ipc.screen_capture_region = async (params) => {
+    lastParams = params
+    return { tempFile: regionFile, width: 640, height: 480 }
+  }
+  const ok = await mgr.captureRegionScreen()
+  assert.equal(ok.ok, true)
+  assert.equal(ok.success, true)
+  assert.deepEqual(lastParams, { restoreWindow: true, saveToFile: true, copyToClipboard: true, returnDataUrl: false })
+  assert.equal(ok.screenshot.path, regionFile)
+  assert.match(ok.message, /640 x 480/)
+
+  // 2. 用户取消框选返回 canceled: true
+  host.ipc.screen_capture_region = async () => ({ canceled: true })
+  const canceled = await mgr.captureRegionScreen()
+  assert.equal(canceled.ok, false)
+  assert.equal(canceled.canceled, true)
+  assert.equal(canceled.error, undefined)
+
+  // 3. 全局 no-view captureRegion 命令（无偏好缓存时默认显示工具栏并复制）
+  host.ipc.screen_capture_region = async (params) => {
+    assert.deepEqual(params, {
+      restoreWindow: false,
+      saveToFile: true,
+      copyToClipboard: true,
+      showToolbar: true,
+      autoFinishOnSelect: false,
+      returnDataUrl: false
+    })
+    return { tempFile: regionFile, width: 640, height: 480 }
+  }
+  assert.equal(typeof commands['capture-region'], 'function')
+  const cmdRes = await captureRegion()
+  assert.equal(cmdRes.success, true)
+})
+
+test('区域截图落盘至 DataV2/Screenshots 时删除必须走 screenshots_delete，严禁走 filesystem_delete_file', async () => {
+  const mgr = new ScreenshotsManager()
+  const persistentRegionPath = 'C:\\Users\\demo\\AppData\\Roaming\\ZTools\\DataV2\\Screenshots\\ZTools_Region_20261204_103000.png'
+  installFiles({ [persistentRegionPath]: pngHeader(800, 600) })
+  host.ipc.filesystem_get_file_size = async () => ({ size: 4096 })
+  host.ipc.clipboard_copy_image = async () => ({ success: true })
+  host.ipc.screen_capture_region = async () => ({ tempFile: persistentRegionPath, width: 800, height: 600 })
+
+  const cap = await mgr.captureRegionScreen({ copyToClipboard: false })
+  assert.equal(cap.ok, true)
+  assert.equal(cap.screenshot.source, 'capture')
+  assert.equal(cap.screenshot.path, persistentRegionPath)
+
+  const deletedByScreenshotsApi = []
+  host.ipc.screenshots_delete = async (params) => {
+    deletedByScreenshotsApi.push(params)
+    return { success: true }
+  }
+  host.ipc.filesystem_delete_file = async () => {
+    throw new Error('DataV2/Screenshots 区域截图仅有只读结果授权，绝不能调用 filesystem_delete_file')
+  }
+
+  const delRes = await mgr.deleteScreenshot(cap.screenshot)
+  assert.equal(delRes.success, true)
+  assert.deepEqual(deletedByScreenshotsApi, [{ filePath: persistentRegionPath }])
+  assert.equal(calls('filesystem_delete_file').length, 0)
+})
+
+test('元数据与工作台：不承诺未实现的马赛克，声明真实区域截图 feature 与精简工作台选项', async () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(__dirname, '../plugin.json'), 'utf8'))
   const readme = fs.readFileSync(path.join(__dirname, '../README.md'), 'utf8')
   for (const text of [manifest.name, manifest.description]) {
-    assert.doesNotMatch(text, /区域截图|置顶贴图|悬浮贴图|标注|选区|Pin\)|马赛克/)
+    assert.doesNotMatch(text, /马赛克/)
   }
   assert.doesNotMatch(readme, /ScreenCapturePlugin|\.dll`\)/)
+  assert.ok(Array.isArray(manifest.features) && manifest.features.some((f) => f.code === 'capture-region' && f.mode === 'no-view'))
 
   host.ipc.screenshots_scan = async () => []
   await defaultScreenshotsManager.loadScreenshots(true)
@@ -355,6 +436,7 @@ test('元数据与工作台：不再承诺区域截图/标注/悬浮贴图，工
   assert.ok(!ids.some((id) => /capture-region|image-format|window-shadow|hash-dedupe/.test(id)))
   assert.equal(wb.previewCard, undefined)
   assert.doesNotMatch(JSON.stringify(wb), /Pictures\\\\Screenshots/)
+  assert.ok(view.tree().props.filterBar.actions.some((a) => a.id === 'capture-region'))
   view.unmount()
 })
 

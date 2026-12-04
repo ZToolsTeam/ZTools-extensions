@@ -41,7 +41,7 @@ test('plugin.json: 具备 defaultLocale、categoryId、双端 targets 与完整�
 
 test('i18n 词典: zh-CN 与 en-US 翻译及插值输出正确，无空串与键名回退', () => {
   setRuntimeLocale('zh-CN')
-  assert.equal(t('macNavTitle'), '域名映射')
+  assert.equal(t('macNavTitle'), 'Hosts 切换')
   assert.equal(t('errRuleInvalidLine', { line: 2 }), '第 2 行规则无效，请使用 IP 域名格式')
 
   setRuntimeLocale('en-US')
@@ -70,7 +70,7 @@ for (const platform of ['windows', 'macos']) {
     const view = await mount(HostsCommand, host)
     try {
       await tick(3)
-      assert.equal(view.tree().props.navigationTitle, '域名映射')
+      assert.equal(view.tree().props.navigationTitle, 'Hosts 切换')
       assert.equal(view.item('system').props.title, '当前系统 Hosts')
 
       setRuntimeLocale('en-US')
@@ -81,7 +81,7 @@ for (const platform of ['windows', 'macos']) {
 
       setRuntimeLocale('zh-CN')
       await tick(3)
-      assert.equal(view.tree().props.navigationTitle, '域名映射')
+      assert.equal(view.tree().props.navigationTitle, 'Hosts 切换')
       assert.equal(view.item('system').props.title, '当前系统 Hosts')
     } finally {
       view.unmount()

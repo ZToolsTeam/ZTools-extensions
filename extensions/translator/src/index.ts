@@ -10,6 +10,7 @@ import {
   useLocale,
   useRef,
   showToast,
+  showHUD,
   Toast,
   FilterBar
 } from '@ztools/declarative-ui'
@@ -17,26 +18,39 @@ import { t } from './i18n.js'
 import {
   TranslationResult,
   TranslationHistoryEntry,
+  TranslatorEngineMode,
   buildDirectNamingResult,
   describeTranslateError,
   englishTextOf,
   fetchTranslationHistoryFromHost,
   formatIdentifierCase,
+  getTranslatorConfigFromHost,
   languageName,
-  translateTextWithHost
+  setTranslatorConfigToHost,
+  startInteractiveSelectionTranslate,
+  translateSelectedWithHost,
+  translateTextWithHost,
+  triggerQuickTranslatePopup
 } from './logic.js'
 import { isRealElectronHost } from './native-ipc.js'
 import { resolveErrorMessage } from './error-i18n.js'
 
 export * from './logic.js'
 
-function readLaunchFeature(): string {
+function readLaunchContext(): { featureCode: string; initialText: string } {
   const scope = ((globalThis as Record<string, unknown>).window || globalThis) as {
-    __ztoolsLaunchContext?: { pluginId?: string; featureCode?: string }
+    __ztoolsLaunchContext?: { pluginId?: string; featureCode?: string; selectedText?: string; query?: string }
   }
   const ctx = scope.__ztoolsLaunchContext
-  if (!ctx || (ctx.pluginId && ctx.pluginId !== 'translator')) return ''
-  return String(ctx.featureCode || '').trim()
+  if (!ctx || (ctx.pluginId && ctx.pluginId !== 'translator')) return { featureCode: '', initialText: '' }
+  return {
+    featureCode: String(ctx.featureCode || '').trim(),
+    initialText: String(ctx.selectedText || ctx.query || '').trim()
+  }
+}
+
+function readLaunchFeature(): string {
+  return readLaunchContext().featureCode
 }
 
 function quoteLines(text: string): string {
@@ -225,11 +239,22 @@ function buildHistoryItems(history: TranslationHistoryEntry[], historyError: str
       )
 }
 
+const ENGINE_CYCLE: TranslatorEngineMode[] = ['auto', 'online', 'ai', 'offline']
+
+function engineModeLabel(mode: TranslatorEngineMode): string {
+  if (mode === 'online') return t('engineModeOnline')
+  if (mode === 'ai') return t('engineModeAi')
+  if (mode === 'offline') return t('engineModeOffline')
+  return t('engineModeAuto')
+}
+
 export function TranslatorCommand() {
   useLocale()
   const inClient = isRealElectronHost()
-  const namingMode = readLaunchFeature() === 'translate-naming'
-  const [searchText, setSearchText] = useState('')
+  const launch = readLaunchContext()
+  const namingMode = launch.featureCode === 'translate-naming'
+  const [searchText, setSearchText] = useState(launch.initialText)
+  const [engineMode, setEngineMode] = useState<TranslatorEngineMode>('auto')
   const [result, setResult] = useState<TranslationResult | null>(null)
   const [errorText, setErrorText] = useState('')
   const [history, setHistory] = useState<TranslationHistoryEntry[]>([])
@@ -289,6 +314,8 @@ export function TranslatorCommand() {
   useEffect(() => {
     if (!inClient) return
     ;(async () => {
+      const cfg = await getTranslatorConfigFromHost()
+      if (cfg?.mode) setEngineMode(cfg.mode)
       const res = await fetchTranslationHistoryFromHost()
       if (res.ok) {
         // 本次打开后新翻译的条目排在前面，客户端已有的记录接在后面，按原文去重
@@ -373,6 +400,79 @@ export function TranslatorCommand() {
     await runTranslate(clip)
   }
 
+  async function handleStartInteractiveSelection() {
+    const seq = ++seqRef.current
+    setIsLoading(true)
+    const outcome = await startInteractiveSelectionTranslate()
+    if (seq !== seqRef.current) return
+    setIsLoading(false)
+    if (outcome.ok) {
+      skipDebounceTextRef.current = outcome.result.originalText
+      setSearchText(outcome.result.originalText)
+      setResult(outcome.result)
+      setErrorText('')
+      rememberHistory(outcome.result)
+      return
+    }
+    if (outcome.canceled) {
+      if (outcome.reason === 'timeout') {
+        await showToast({
+          style: Toast.Style.Failure,
+          title: t('toastSelectionTimeout'),
+          message: t('toastSelectionTimeoutMsg')
+        })
+      } else if (outcome.reason === 'unsupported') {
+        await showToast({
+          style: Toast.Style.Failure,
+          title: t('toastSelectionUnsupported'),
+          message: resolveErrorMessage({ error: outcome.error }, t('toastSelectionEmptyMsg'))
+        })
+      }
+      return
+    }
+    await showToast({
+      style: Toast.Style.Failure,
+      title: t('toastSelectionEmpty'),
+      message: resolveErrorMessage({ error: outcome.error }, t('toastSelectionEmptyMsg'))
+    })
+  }
+
+  async function handleTranslateSelection() {
+    const seq = ++seqRef.current
+    setIsLoading(true)
+    const outcome = await translateSelectedWithHost()
+    if (seq !== seqRef.current) return
+    setIsLoading(false)
+    if (outcome.ok) {
+      skipDebounceTextRef.current = outcome.result.originalText
+      setSearchText(outcome.result.originalText)
+      setResult(outcome.result)
+      setErrorText('')
+      rememberHistory(outcome.result)
+    } else {
+      await showToast({
+        style: Toast.Style.Failure,
+        title: t('toastSelectionEmpty'),
+        message: resolveErrorMessage({ error: outcome.error }, t('toastSelectionEmptyMsg'))
+      })
+    }
+  }
+
+  async function handleCycleEngineMode() {
+    const nextIdx = (ENGINE_CYCLE.indexOf(engineMode) + 1) % ENGINE_CYCLE.length
+    const nextMode = ENGINE_CYCLE[nextIdx] || 'auto'
+    const updated = await setTranslatorConfigToHost({ mode: nextMode })
+    const effective = updated?.mode || nextMode
+    setEngineMode(effective)
+    await showToast({
+      style: Toast.Style.Success,
+      title: t('toastEngineSwitched', { mode: engineModeLabel(effective) })
+    })
+    if (searchText.trim()) {
+      await runTranslate(searchText)
+    }
+  }
+
   const placeholder = namingMode ? t('placeholderNaming') : t('placeholderDefault')
 
   if (!inClient) {
@@ -439,9 +539,24 @@ export function TranslatorCommand() {
         title: t('panelTranslation'),
         children: [
           Action({
+            title: t('actionStartSelection'),
+            icon: Icon.Text,
+            onAction: handleStartInteractiveSelection
+          }),
+          Action({
             title: t('actionTranslateClipboard'),
             icon: Icon.Clipboard,
             onAction: handlePasteAndTranslate
+          }),
+          Action({
+            title: t('actionTranslateSelection'),
+            icon: Icon.Document,
+            onAction: handleTranslateSelection
+          }),
+          Action({
+            title: t('actionSwitchEngine', { mode: engineModeLabel(engineMode) }),
+            icon: Icon.Gear,
+            onAction: handleCycleEngineMode
           })
         ]
       })
@@ -462,8 +577,16 @@ export function TranslatorCommand() {
         : t('summaryIdle'),
       actions: [
         {
+          id: 'start-selection-btn',
+          label: t('actionStartSelection'),
+          title: t('actionStartSelection'),
+          style: 'primary',
+          onAction: handleStartInteractiveSelection
+        },
+        {
           id: 'paste-translate-btn',
           label: t('actionTranslateClipboard'),
+          title: t('actionTranslateClipboard'),
           style: 'secondary',
           onAction: handlePasteAndTranslate
         }
@@ -476,6 +599,23 @@ export function TranslatorCommand() {
         : [])
     ]
   })
+}
+
+/**
+ * 全局快捷键划词翻译（no-view 模式）：
+ * 在任意外部应用选中文本后按绑定的全局热键，由宿主抓取选区并在光标附近弹出轻量译文浮窗。
+ */
+export async function translateSelection(): Promise<void> {
+  const res = await triggerQuickTranslatePopup({})
+  if (!res.ok) {
+    await showHUD(resolveErrorMessage({ error: res.error }, t('toastSelectionEmpty')))
+  }
+}
+
+export const commands = {
+  'translate-selection': translateSelection,
+  'translate-standard': TranslatorCommand,
+  'translate-naming': TranslatorCommand
 }
 
 export default TranslatorCommand

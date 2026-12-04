@@ -324,6 +324,7 @@ export default function Command() {
 | `showHUD(title)` | 简短的成功提示。客户端里显示为一条成功样式的轻提示（与 `showToast` 的 `Success` 相同），约 1.5 秒后自动消失 |
 | `confirmAlert({ title, message?, primaryAction?, dismissAction? })` | 客户端内的确认框，返回用户是否点了确认。危险操作把 `primaryAction.style` 设为 `"destructive"` |
 | `Clipboard.copy(content)` / `paste(content)` / `readText()` / `readFiles()` / `readImage()` / `clear()` | 剪贴板。`copy` 失败（内容为空、超过 8 MiB、剪贴板被占用）会抛错，失败时不要提示「已复制」；`readFiles()` 返回剪贴板中的文件路径数组 `string[]`，`readImage()` 返回图片 Data URL 或 `null` |
+| `Screen.pickColor(options?)` / `selectRegion(options?)` / `captureRegion(options?)` / `pinImage(options)` / `closePinnedImages(pinId?)` | 跨平台屏幕交互能力（需要 `screen` 权限）：全屏放大镜取色、交互式区域框选、交互式区域截图（支持选区微调、标注工具栏、工具栏贴图与 OCR、直接复制与落盘）以及屏幕置顶贴图管理；用户取消时返回 `null`，失败时原样抛错 |
 | `LocalStorage.getItem` / `setItem` / `removeItem` / `allItems` / `clear` | 插件私有的持久存储，按插件 ID 隔离，重启不丢。key 为 1–200 个字符，单个值不超过 4 MiB，值按 JSON 保存 |
 | `SecureStorage` | 用系统钥匙串加密保存密钥、令牌等机密，值不超过 64 KiB。加密不可用时 `setItem` 直接报错，不会退回明文；先用 `status()` 检查是否可用。它防的是磁盘和其他程序读到明文，不能防同一客户端里的其他插件 |
 | `Cache` | 内存缓存（`get` / `set` / `has` / `remove` / `clear` / `subscribe`），客户端重启后清空。按插件 ID 隔离，其他插件读不到；`new Cache({ namespace })` 的 `namespace` 只用来在本插件内部再分组 |
@@ -350,6 +351,133 @@ await LocalStorage.updateItem('launch-count', current =>
 ```
 
 新值必须可用 JSON 序列化，key 与值大小限制和 `setItem` 一致。`SecureStorage` 的 key 为 1–128 个字符，以字母或数字开头，其余只允许字母、数字、`.`、`_`、`:`、`-`。宿主不支持原子存储、取消、加密或写入失败都会报错；不能将这些错误当作并发冲突，也不能回退为普通 `getItem` + `setItem`。
+
+### 屏幕区域框选与截图（Screen）
+
+`@ztools/declarative-ui` 导出 `Screen` 对象，供截图、OCR、录屏、设计取色等多类插件直接复用宿主的跨平台全屏框选与区域截图界面（视图命令与 `no-view` 无界面命令通用）。使用前需在 `plugin.json` 的 `permissions` 中声明 `"screen"`；若开启 `copyToClipboard: true`，建议同时声明 `"clipboard"`。
+
+#### `Screen.captureRegion(options?)`
+
+唤起宿主跨平台交互式区域截图（支持选区边界微调、内置标注工具栏、直接写入剪贴板与落盘保存）。用户取消时返回 `null`，宿主失败时原样抛错（不会返回伪造数据）。
+
+**参数 `CaptureRegionOptions`**（全部可选）：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `restoreWindow` | `boolean` | 截图结束后是否恢复发起调用的客户端窗口（视图模式通常传 `true`，`no-view` 全局热键通常传 `false`） |
+| `showToolbar` | `boolean` | 框选后是否显示悬浮标注与动作工具栏 |
+| `autoFinishOnSelect` | `boolean` | 框选释放鼠标后是否立即完成截图（不进入工具栏二次编辑） |
+| `allowResize` | `boolean` | 是否允许拖拽选区锚点二次调整边界 |
+| `allowAnnotate` | `boolean` | 是否允许使用工具栏中的标注工具 |
+| `allowPin` | `boolean` | 是否在工具栏显示「贴图到屏幕」按钮，允许将选区内容置顶悬浮展示 |
+| `allowOcr` | `boolean` | 是否在工具栏显示「识别文字（OCR）」按钮，允许直接识别选区内文字 |
+| `tools` | `AnnotationToolId[]` | 限定开放的标注工具子集，合法值：`"rect"`、`"ellipse"`、`"arrow"`、`"line"`、`"brush"`、`"highlighter"`、`"mosaic"`、`"text"`、`"step"`、`"eraser"` |
+| `copyToClipboard` | `boolean` | 完成后是否由宿主直接将截图写入系统剪贴板 |
+| `saveToFile` | `boolean` | 完成后是否落盘为本地图片文件 |
+| `returnDataUrl` | `boolean` | 完成后是否额外返回图片 `dataUrl` |
+
+**返回值 `Promise<CaptureRegionResult | null>`**：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `path` | `string \| undefined` | 落盘的截图文件路径（`saveToFile: true` 时返回） |
+| `savedAsPath` | `string \| undefined` | 用户在工具栏点击「另存为」后保存的目标路径 |
+| `fileSize` | `number \| undefined` | 落盘图片文件的字节大小 |
+| `rect` | `{ x, y, width, height }` | 选区在屏幕上的 DIP 坐标与尺寸 |
+| `width` / `height` | `number` | 最终导出图片的像素宽度与高度 |
+| `displayId` / `scaleFactor` | `number \| undefined` | 所在显示器标识与缩放倍率 |
+| `copied` | `boolean \| undefined` | 宿主是否已成功写入系统剪贴板 |
+| `clipboardError` | `string \| undefined` | 请求复制但写入剪贴板失败时的错误说明 |
+| `annotated` | `boolean \| undefined` | 本次截图是否包含用户绘制的标注 |
+| `dataUrl` | `string \| undefined` | 图片 Data URL（`returnDataUrl: true` 时返回） |
+| `action` | `"confirm" \| "copy" \| "save-as" \| "pin" \| "ocr" \| undefined` | 用户在工具栏触发的结束动作类型 |
+| `pinned` | `boolean \| undefined` | 当 `action` 为 `"pin"` 时，是否已成功创建置顶贴图悬浮窗 |
+| `pinId` | `string \| undefined` | 当 `pinned` 为 `true` 时，宿主分配的贴图窗口唯一标识 |
+| `ocrText` | `string \| undefined` | 当 `action` 为 `"ocr"` 时，识别得到的文本内容 |
+| `ocrEmpty` | `boolean \| undefined` | 当 `action` 为 `"ocr"` 时，选区内未识别到任何文字则为 `true` |
+| `ocrError` | `string \| undefined` | 当 `action` 为 `"ocr"` 且识别失败时的错误原因 |
+
+#### `Screen.pinImage(options)`
+
+将本地图片文件或图片 Data URL 作为置顶悬浮窗贴图到屏幕上（需要 `screen` 权限；传入本地 `path` 时该路径必须已具备读取授权）。失败时原样抛错（不会伪造成功）。
+
+**参数 `PinImageOptions`**：
+
+| 字段 | 类型 | 说明 |
+| --- | --- | --- |
+| `path` | `string \| undefined` | 本地图片文件绝对路径（与 `dataUrl` 二选一必填，不可同时提供） |
+| `dataUrl` | `string \| undefined` | 图片 Data URL（以 `data:image/` 开头，与 `path` 二选一必填） |
+| `rect` | `{ x, y, width, height } \| undefined` | 可选，初始悬浮窗在屏幕上的 DIP 位置与尺寸 |
+| `opacity` | `number \| undefined` | 可选，初始不透明度，取值范围为 `(0, 1]` |
+
+**返回值 `Promise<PinImageResult>`**：`{ pinId: string, width: number, height: number }`。
+
+#### `Screen.closePinnedImages(pinId?)`
+
+关闭已打开的屏幕贴图悬浮窗（需要 `screen` 权限）。传入 `pinId` 时仅关闭对应贴图，不传则关闭全部贴图；返回实际关闭的贴图数量（`Promise<number>`），宿主失败时原样抛错。
+
+#### `Screen.selectRegion(options?)`
+
+仅进行屏幕区域框选而不导出图片，适合录屏、局部监控或坐标测量类插件。用户取消时返回 `null`。
+
+- 参数：`{ restoreWindow?: boolean, autoFinishOnSelect?: boolean }`
+- 返回：`Promise<{ rect: { x, y, width, height }, displayId?: number, scaleFactor: number } | null>`
+
+#### 多插件复用示例
+
+```ts
+import { Screen, showHUD, showToast, Toast } from "@ztools/declarative-ui";
+
+// 1. 视图命令或标注截图插件：开启标注、贴图与 OCR 工具栏
+const shot = await Screen.captureRegion({
+  restoreWindow: true,
+  showToolbar: true,
+  allowResize: true,
+  allowAnnotate: true,
+  allowPin: true,
+  allowOcr: true,
+  tools: ["rect", "arrow", "mosaic", "text", "eraser"],
+  copyToClipboard: true,
+  saveToFile: true
+});
+
+if (!shot) {
+  await showHUD("已取消区域截图");
+} else if (shot.action === "pin" && shot.pinned) {
+  await showHUD("已贴图到屏幕");
+} else if (shot.action === "ocr") {
+  if (shot.ocrError) {
+    await showToast(Toast.Style.Failure, "文字识别失败", shot.ocrError);
+  } else if (shot.ocrEmpty) {
+    await showToast(Toast.Style.Failure, "未在选区内识别到文字");
+  } else {
+    await showHUD(`已识别并复制 ${shot.ocrText?.length ?? 0} 字`);
+  }
+} else if (shot.copied === false) {
+  await showToast(Toast.Style.Failure, "复制到剪贴板失败", shot.clipboardError);
+} else {
+  await showHUD(`已截取 ${shot.width} x ${shot.height}`);
+}
+
+// 2. 将已有图片或二维码贴图到屏幕置顶参考，并在需要时关闭
+const pinned = await Screen.pinImage({
+  path: "/path/to/reference.png",
+  opacity: 0.95
+});
+const closedCount = await Screen.closePinnedImages(pinned.pinId);
+
+// 3. OCR / 轻量采集插件（no-view 命令）：关闭工具栏、松手即返 Data URL
+const ocrCrop = await Screen.captureRegion({
+  restoreWindow: false,
+  showToolbar: false,
+  autoFinishOnSelect: true,
+  saveToFile: false,
+  returnDataUrl: true
+});
+
+// 4. 录屏或测距插件：仅获取屏幕区域坐标
+const region = await Screen.selectRegion({ restoreWindow: false, autoFinishOnSelect: true });
+```
 
 ### 网络请求
 
@@ -378,6 +506,21 @@ SDK 没有封装的系统能力（读写文件、系统对话框、截图、系�
 - **不是每个方法在每个平台都可用**，按 `targets` 声明的平台逐一实测。
 - 调用要与声明的权限对应（例如读写文件对应 `fs`，执行命令对应 `shell` 或 `child_process`），审核时会逐项核对。
 - 类型里未列在上表的命名空间（更新、统计、账号、特权操作等）供客户端自身使用，插件不要调用。
+
+### 文件与目录选择对话框
+
+`ztools.win.showOpenDialog`、`ztools.win.showSaveDialog`、`ztools.win.showSelectFolderDialog`（或通过 `getHostTransport().call('window_show_open_dialog' | 'window_show_save_dialog' | 'window_show_select_folder_dialog', params)` 调用）用于由用户显式选择本地文件或目录并授予访问权限：
+
+- **`filters` 格式**：支持两种等价写法（总字节上限 4096）：
+  - Electron 标准数组（推荐）：`[{ name: 'Images', extensions: ['png', 'jpg', 'webp'] }]`（最多 32 组、每组最多 64 个扩展名，允许带或不带 `.` / `*.` 前缀，通配符写 `'*'`）；
+  - 管道分隔字符串（兼容旧插件）：`'Images|*.png;*.jpg;*.webp|All Files|*.*'`。
+- **`properties`（仅打开对话框）**：必须是字符串数组，合法值包括 `'openFile'`、`'openDirectory'`、`'multiSelections'`、`'showHiddenFiles'`、`'createDirectory'`、`'promptToCreate'`、`'noResolveAliases'`、`'treatPackageAsDirectory'`、`'dontAddToRecent'`；不要传顶层 `multiSelections: true` 或 `openDirectory: true`。选择单个目录优先使用 `showSelectFolderDialog`。
+- **返回值结构**：
+  - 用户取消：`{ canceled: true }`；
+  - 单选文件：`{ canceled: false, filePath, fileUrl? }`；
+  - 多选文件：`{ canceled: false, filePaths: Array<{ path, fileUrl? }> }`（解析 `filePaths` 时请兼容 `{ path }` 对象项与字符串项）；
+  - 保存文件：`{ canceled: false, filePath, fileUrl? }`；
+  - 选择目录：`{ canceled: false, folderPath }`。
 
 ### 挂载卷、剪贴板历史与安全改名
 

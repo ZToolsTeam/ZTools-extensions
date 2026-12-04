@@ -2,7 +2,7 @@
   "id": "context-menu",
   "name": "右键菜单管理",
   "description": "统一管理 Windows 文件、文件夹与空白处右键菜单：覆盖静态 shell 动词、shellex 外壳扩展（还原真实 DLL 与厂商）及 Win11 打包应用菜单，支持无损可逆启停与经典菜单切换",
-  "version": "2.0.11",
+  "version": "2.0.12",
   "minAppVersion": "1.3.0.2",
   "author": "ZTools Team",
   "entry": "dist/index.js",

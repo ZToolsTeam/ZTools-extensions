@@ -254,8 +254,8 @@ export default function DownloadsManagerCommand(props?: {
     if (!checked.ok || !checked.normalizedPath) {
       await showToast({
         style: Toast.Style.Failure,
-        title: t('toastDropDirOnlyTitle'),
-        message: resolveErrorMessage(checked, t('errDropNotDirectory'))
+        title: checked.errorCode === 'PERMISSION_DENIED' ? t('toastDropAuthRequiredTitle') : t('toastDropDirOnlyTitle'),
+        message: resolveErrorMessage(checked, checked.errorCode === 'PERMISSION_DENIED' ? t('errDropNeedsDialogAuth') : t('errDropNotDirectory'))
       })
       return
     }

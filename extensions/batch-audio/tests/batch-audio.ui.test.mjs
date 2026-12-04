@@ -64,3 +64,59 @@ test('batch-audio UI: 新宿主上报 audio-filters 与 speed 时动态展示控
     view.unmount()
   }
 })
+
+test('batch-audio UI: 单选文件未选输出目录时引导选择输出目录，取消中止，确认后写入已授权目录且无未授权探测', async () => {
+  const host = createHost()
+  setupAudioHost(host, { status: 'ready', extensions: [] })
+  host.ipc.window_show_open_dialog = async () => ({
+    canceled: false,
+    filePaths: ['D:\\SingleAudio\\track.wav']
+  })
+  host.ipc.tool_media_probe = async () => ({
+    items: [{ displayName: 'track.wav', durationSec: 12, sizeBytes: 1024, streams: [] }]
+  })
+  const existsPaths = []
+  host.ipc.filesystem_file_exists = async ({ path: p }) => {
+    existsPaths.push(p)
+    return false
+  }
+  const transcodeOutputs = []
+  host.ipc.tool_media_transcode_run = async (params) => {
+    transcodeOutputs.push(params.output.path)
+    return { taskId: params.taskId, outputBytes: 4096, durationMs: 200, container: params.container }
+  }
+
+  const view = await mount(BatchAudioCommand, host)
+  await tick(25)
+  try {
+    await view.run(undefined, '选择文件…')
+    await tick(25)
+
+    // 1. 取消输出目录选择：不发起转码，也不探测未授权原父目录
+    const dialogParams = []
+    host.ipc.window_show_select_folder_dialog = async (params) => {
+      dialogParams.push(params)
+      return { canceled: true }
+    }
+    const runBtn = view.tree().props.filterBar.actions.find((a) => a.id === 'run-batch')
+    await runBtn.onAction()
+    await tick(25)
+    assert.equal(dialogParams.length, 1)
+    assert.equal(dialogParams[0].defaultPath, 'D:\\SingleAudio')
+    assert.equal(transcodeOutputs.length, 0)
+    assert.equal(existsPaths.length, 0)
+
+    // 2. 选定输出目录后输出到已授权目录
+    host.ipc.window_show_select_folder_dialog = async () => ({
+      canceled: false,
+      folderPath: 'D:\\AudioOut'
+    })
+    await view.tree().props.filterBar.actions.find((a) => a.id === 'run-batch').onAction()
+    await tick(25)
+    assert.equal(transcodeOutputs.length, 1)
+    assert.equal(transcodeOutputs[0], 'D:\\AudioOut\\track_audio.mp3')
+    assert.ok(existsPaths.every((p) => p.startsWith('D:\\AudioOut\\')))
+  } finally {
+    view.unmount()
+  }
+})
