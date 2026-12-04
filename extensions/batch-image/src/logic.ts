@@ -20,7 +20,14 @@ import {
   type ToolCapabilityStatus,
   type ToolRuntimeCapabilitiesSnapshot
 } from './tool-runtime.js'
-import { friendlyFileError } from './file-import.js'
+import {
+  friendlyFileError,
+  isDirWithinAuthorizedDirs,
+  joinOutputDirAndName,
+  normalizeDirForPrefix,
+  pickAuthorizedOutputDir,
+  probeFileExistsState
+} from './file-import.js'
 import type { FileImportRules, FileImportTransport, ImportedFile } from './file-import.js'
 import { t } from './i18n.js'
 import { resolveErrorMessage } from './error-i18n.js'
@@ -104,6 +111,8 @@ export interface ImageProcessSettings {
   rotate?: ImageRotateOption
   flip?: ImageFlipOption
   sizeLimitBytes?: number
+  /** 已通过目录选择框获取读写授权的自定义输出目录；未传时默认写回原图目录 */
+  outputDir?: string
 }
 
 export interface MergeImagesToPdfResult {
@@ -297,12 +306,13 @@ export function makeBatchTag(now: Date = new Date()): string {
   return `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`
 }
 
-async function probeFileExists(filePath: string, hostOverride?: unknown): Promise<boolean | null> {
-  const res = await callHostTransport<unknown>('filesystem_file_exists', { path: filePath }, hostOverride)
-  if (!res.ok) return null
-  if (typeof res.data === 'boolean') return res.data
-  const rec = asRecord(res.data)
-  return rec && typeof rec.exists === 'boolean' ? rec.exists : null
+/** 判断目标目录是否位于已授权目录列表（自身或其子目录）内 */
+export function isImageDirAuthorized(targetDir: string, authorizedDirs: readonly string[]): boolean {
+  return isDirWithinAuthorizedDirs(targetDir, authorizedDirs)
+}
+
+async function probeFileExists(filePath: string, hostOverride?: unknown): Promise<'exists' | 'missing' | 'denied' | 'unknown'> {
+  return probeFileExistsState((method, params) => callHostTransport<unknown>(method, params, hostOverride), filePath)
 }
 
 export async function chooseOutputPath(
@@ -311,29 +321,66 @@ export async function chooseOutputPath(
   reserved: Set<string>,
   batchTag: string,
   suffixBase = OUTPUT_SUFFIX,
-  hostOverride?: unknown
+  hostOverride?: unknown,
+  options: { outputDir?: string; skipExistsProbe?: boolean; deniedDirs?: Set<string> } = {}
 ): Promise<string> {
   const { dirWithSep, base } = splitPath(sourcePath)
+  const fallbackSep = sourcePath.includes('/') && !sourcePath.includes('\\') ? '/' : '\\'
+  const customOutDir = options.outputDir?.trim() || ''
+  const targetDir = customOutDir || dirWithSep.replace(/[\\/]+$/, '')
+  const dirKey = normalizeDirForPrefix(targetDir)
+  const buildCandidate = (suffix: string) => {
+    const fileName = `${base}${suffix}${targetExt}`
+    return customOutDir ? joinOutputDirAndName(customOutDir, fileName, fallbackSep) : `${dirWithSep}${fileName}`
+  }
+
   const key = (p: string) => p.toLowerCase()
   const sourceKey = key(sourcePath)
   const take = (candidate: string) => {
     reserved.add(key(candidate))
     return candidate
   }
-  for (let n = 1; n <= MAX_NAME_ATTEMPTS; n++) {
-    const suffix = n === 1 ? suffixBase : `${suffixBase}_${n}`
-    const candidate = `${dirWithSep}${base}${suffix}${targetExt}`
-    if (reserved.has(key(candidate)) || key(candidate) === sourceKey) continue
-    const exists = await probeFileExists(candidate, hostOverride)
-    if (exists === false) return take(candidate)
-    if (exists === null) break
+
+  // 未授权目录或同批次已命中 PERMISSION_DENIED 的目录直接跳过存在性探测，避免刷权限错误日志
+  const canProbe = !options.skipExistsProbe && !(dirKey && options.deniedDirs?.has(dirKey))
+  if (canProbe) {
+    for (let n = 1; n <= MAX_NAME_ATTEMPTS; n++) {
+      const suffix = n === 1 ? suffixBase : `${suffixBase}_${n}`
+      const candidate = buildCandidate(suffix)
+      if (reserved.has(key(candidate)) || key(candidate) === sourceKey) continue
+      const state = await probeFileExists(candidate, hostOverride)
+      if (state === 'missing') return take(candidate)
+      if (state === 'denied') {
+        if (dirKey) options.deniedDirs?.add(dirKey)
+        break
+      }
+      if (state === 'unknown') break
+    }
   }
   for (let n = 1; n <= 1000; n++) {
     const suffix = n === 1 ? `${suffixBase}_${batchTag}` : `${suffixBase}_${batchTag}_${n}`
-    const candidate = `${dirWithSep}${base}${suffix}${targetExt}`
+    const candidate = buildCandidate(suffix)
     if (!reserved.has(key(candidate)) && key(candidate) !== sourceKey) return take(candidate)
   }
   throw new Error(t('errCannotGenUniqueName'))
+}
+
+/** 通过 window_show_select_folder_dialog 引导用户选择具备递归读写授权的图片输出目录 */
+export async function pickImageOutputDir(
+  defaultPath?: string,
+  hostOverride?: unknown
+): Promise<{ canceled: boolean; directoryPath?: string; methodUnavailable?: boolean; error?: string }> {
+  return pickAuthorizedOutputDir(
+    (method, params) => callHostTransport<unknown>(method, params, hostOverride),
+    {
+      title: t('pickOutputDirDialogTitle'),
+      defaultPath,
+      forbiddenPattern: FORBIDDEN_TARGET_PATTERN,
+      forbiddenReason: t('forbiddenReason'),
+      fallbackError: t('errNoFolderPicked'),
+      formatError: (res, fallback) => friendlyFileError(resolveErrorMessage(res, fallback))
+    }
+  )
 }
 
 /** 按需准备图像与 PDF 合成薄原语引擎 */
@@ -427,9 +474,20 @@ export async function processImageFile(
   reserved: Set<string>,
   batchTag: string,
   hostOverride?: unknown,
-  extra: { suffix?: string; width?: number; height?: number; toBase64?: boolean } = {}
+  extra: {
+    suffix?: string
+    width?: number
+    height?: number
+    toBase64?: boolean
+    authorizedOutputDirs?: readonly string[]
+    deniedDirs?: Set<string>
+  } = {}
 ): Promise<ImageProcessOutcome> {
   if (!file.path || FORBIDDEN_TARGET_PATTERN.test(file.path)) {
+    return { status: 'failed', error: t('forbiddenReason') }
+  }
+  const customOutDir = settings.outputDir?.trim() || ''
+  if (customOutDir && FORBIDDEN_TARGET_PATTERN.test(customOutDir)) {
     return { status: 'failed', error: t('forbiddenReason') }
   }
   const format = resolveOutputFormat(file.path, settings.outputFormat)
@@ -437,7 +495,24 @@ export async function processImageFile(
 
   try {
     const targetExt = formatToExtension(format)
-    const outputPath = await chooseOutputPath(file.path, targetExt, reserved, batchTag, extra.suffix || OUTPUT_SUFFIX, hostOverride)
+    const targetDir = customOutDir || splitPath(file.path).dirWithSep.replace(/[\\/]+$/, '')
+    const skipExistsProbe =
+      extra.authorizedOutputDirs !== undefined &&
+      !customOutDir &&
+      !isImageDirAuthorized(targetDir, extra.authorizedOutputDirs)
+    const outputPath = await chooseOutputPath(
+      file.path,
+      targetExt,
+      reserved,
+      batchTag,
+      extra.suffix || OUTPUT_SUFFIX,
+      hostOverride,
+      {
+        ...(customOutDir ? { outputDir: customOutDir } : {}),
+        skipExistsProbe,
+        deniedDirs: extra.deniedDirs
+      }
+    )
     const taskId = nextMessageId('img_proc')
     const maxWidth = extra.width ?? resizePresetToWidth(settings.resizePreset)
     const params: Record<string, unknown> = {
@@ -499,30 +574,44 @@ export async function processImageFile(
 /** 单图一键抹除隐私 EXIF（真实传 stripExif: true） */
 export async function stripImageExif(
   file: Pick<RealImageFileItem, 'path' | 'sizeBytes'>,
-  hostOverride?: unknown
+  hostOverride?: unknown,
+  options: { outputDir?: string; authorizedOutputDirs?: readonly string[] } = {}
 ): Promise<ImageProcessOutcome> {
   return processImageFile(
     file,
-    { outputFormat: 'keep', qualityTier: 'q95', resizePreset: 'source', stripExif: true },
+    {
+      outputFormat: 'keep',
+      qualityTier: 'q95',
+      resizePreset: 'source',
+      stripExif: true,
+      ...(options.outputDir ? { outputDir: options.outputDir } : {})
+    },
     new Set(),
     makeBatchTag(),
     hostOverride,
-    { suffix: '_noexif' }
+    { suffix: '_noexif', authorizedOutputDirs: options.authorizedOutputDirs }
   )
 }
 
 /** 单图转 Base64 Data URL（调 tool_image_process 传 toBase64: true） */
 export async function convertImageToBase64(
   file: Pick<RealImageFileItem, 'path' | 'sizeBytes'>,
-  hostOverride?: unknown
+  hostOverride?: unknown,
+  options: { outputDir?: string; authorizedOutputDirs?: readonly string[] } = {}
 ): Promise<{ ok: boolean; dataUrl?: string; outputPath?: string; error?: string }> {
   const outcome = await processImageFile(
     file,
-    { outputFormat: 'keep', qualityTier: 'q95', resizePreset: 'source', stripExif: true },
+    {
+      outputFormat: 'keep',
+      qualityTier: 'q95',
+      resizePreset: 'source',
+      stripExif: true,
+      ...(options.outputDir ? { outputDir: options.outputDir } : {})
+    },
     new Set(),
     makeBatchTag(),
     hostOverride,
-    { suffix: '_b64', toBase64: true }
+    { suffix: '_b64', toBase64: true, authorizedOutputDirs: options.authorizedOutputDirs }
   )
   if (outcome.status === 'failed') return { ok: false, error: outcome.error }
   if (!outcome.base64DataUrl) return { ok: false, error: t('errBase64Missing') }
@@ -532,15 +621,22 @@ export async function convertImageToBase64(
 /** 单图生成 ICO / Favicon（256x256） */
 export async function generateImageIco(
   file: Pick<RealImageFileItem, 'path' | 'sizeBytes'>,
-  hostOverride?: unknown
+  hostOverride?: unknown,
+  options: { outputDir?: string; authorizedOutputDirs?: readonly string[] } = {}
 ): Promise<ImageProcessOutcome> {
   return processImageFile(
     file,
-    { outputFormat: 'ico', qualityTier: 'q95', resizePreset: 'source', stripExif: true },
+    {
+      outputFormat: 'ico',
+      qualityTier: 'q95',
+      resizePreset: 'source',
+      stripExif: true,
+      ...(options.outputDir ? { outputDir: options.outputDir } : {})
+    },
     new Set(),
     makeBatchTag(),
     hostOverride,
-    { suffix: '_ico', width: 256, height: 256 }
+    { suffix: '_ico', width: 256, height: 256, authorizedOutputDirs: options.authorizedOutputDirs }
   )
 }
 
@@ -549,6 +645,7 @@ export async function processImageBatch(
   files: readonly RealImageFileItem[],
   settings: ImageProcessSettings,
   callbacks: {
+    authorizedOutputDirs?: readonly string[]
     shouldSkip?: (id: string) => boolean
     onStart?: (id: string) => void
     onItem?: (id: string, outcome: ImageProcessOutcome) => void
@@ -556,12 +653,16 @@ export async function processImageBatch(
   hostOverride?: unknown
 ): Promise<Map<string, ImageProcessOutcome>> {
   const reserved = new Set<string>()
+  const deniedDirs = new Set<string>()
   const batchTag = makeBatchTag()
   const outcomes = new Map<string, ImageProcessOutcome>()
   for (const file of files) {
     if (callbacks.shouldSkip?.(file.id)) continue
     callbacks.onStart?.(file.id)
-    const outcome = await processImageFile(file, settings, reserved, batchTag, hostOverride)
+    const outcome = await processImageFile(file, settings, reserved, batchTag, hostOverride, {
+      authorizedOutputDirs: callbacks.authorizedOutputDirs,
+      deniedDirs
+    })
     outcomes.set(file.id, outcome)
     callbacks.onItem?.(file.id, outcome)
   }
@@ -571,7 +672,7 @@ export async function processImageBatch(
 /** 多图真实嵌图合并为 PDF（调 tool_document_pdf_transform operation: 'images-to-pdf'） */
 export async function mergeImagesToPdf(
   files: readonly Pick<RealImageFileItem, 'path'>[],
-  options: { outputPath?: string } = {},
+  options: { outputPath?: string; outputDir?: string } = {},
   hostOverride?: unknown
 ): Promise<MergeImagesToPdfResult> {
   const paths = files
@@ -581,7 +682,12 @@ export async function mergeImagesToPdf(
     return { ok: false, taskId: '', outputPath: '', outputBytes: 0, pageCount: 0, error: t('errSelectAtLeastOne') }
   }
   const first = splitPath(paths[0]!)
-  const outputPath = options.outputPath?.trim() || `${first.dirWithSep}${first.base}_merged_${makeBatchTag()}.pdf`
+  const fallbackSep = paths[0]!.includes('/') && !paths[0]!.includes('\\') ? '/' : '\\'
+  const mergedName = `${first.base}_merged_${makeBatchTag()}.pdf`
+  const customOutDir = options.outputDir?.trim() || ''
+  const outputPath =
+    options.outputPath?.trim() ||
+    (customOutDir ? joinOutputDirAndName(customOutDir, mergedName, fallbackSep) : `${first.dirWithSep}${mergedName}`)
   if (FORBIDDEN_TARGET_PATTERN.test(outputPath)) {
     return { ok: false, taskId: '', outputPath, outputBytes: 0, pageCount: 0, error: t('forbiddenReason') }
   }

@@ -1,9 +1,9 @@
 {
   "id": "translator",
   "name": "划词翻译",
-  "description": "中英互译常用词与办公短语（只查客户端内置的离线词库，收录有限），并把英文转成 camelCase / snake_case 变量名",
-  "version": "2.0.7",
-  "minAppVersion": "1.1.8.0",
+  "description": "支持全局快捷键划词翻译与光标译文浮窗，提供离线词库、在线翻译与 AI（BYOK / 本地模型）多引擎中英互译及代码变量命名",
+  "version": "2.1.0",
+  "minAppVersion": "1.3.1.0",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -20,6 +20,8 @@
     "chinese",
     "翻译",
     "划词翻译",
+    "全局划词",
+    "选词翻译",
     "词典",
     "中英互译",
     "变量命名",
@@ -31,22 +33,27 @@
   ],
   "features": [
     {
+      "code": "translate-selection",
+      "explain": "抓取当前前台应用选中文本并在光标旁弹出轻量译文浮窗（建议绑定全局快捷键）",
+      "mode": "no-view",
+      "cmds": [
+        "划词",
+        "全局划词",
+        "翻译选中",
+        "选词翻译",
+        "translate selection"
+      ]
+    },
+    {
       "code": "translate-standard",
-      "explain": "中英互译（客户端离线词库，收录有限）",
+      "explain": "中英互译与多引擎翻译工作台（支持离线词库 / 在线翻译 / AI 模型）",
       "mode": "view",
       "cmds": [
         "翻译",
         "划词翻译",
         "中英互译",
         "英文翻译",
-        "translate"
-      ]
-    },
-    {
-      "code": "translate-dict",
-      "explain": "查中英常用词的译文（客户端离线词库，收录有限）",
-      "mode": "view",
-      "cmds": [
+        "translate",
         "词典",
         "查词",
         "单词",
@@ -55,7 +62,7 @@
     },
     {
       "code": "translate-naming",
-      "explain": "中文翻译成英文变量名（camelCase / snake_case）",
+      "explain": "中文翻译成英文变量名（camelCase / snake_case / CONSTANT_CASE）",
       "mode": "view",
       "cmds": [
         "变量命名",
@@ -66,7 +73,8 @@
     }
   ],
   "permissions": [
-    "clipboard"
+    "clipboard",
+    "network"
   ],
   "requireAdmin": false,
   "nativeComponents": [],
@@ -76,38 +84,47 @@
       "platform": "windows",
       "runtime": "electron",
       "arch": "any"
+    },
+    {
+      "id": "macos-electron-any",
+      "platform": "macos",
+      "runtime": "electron",
+      "arch": "any"
     }
   ],
   "defaultLocale": "zh-CN",
   "i18n": {
     "en-US": {
-      "name": "Offline Translator & Naming",
-      "description": "Translate common Chinese and English words and office phrases using the built-in offline dictionary, and convert phrases into camelCase or snake_case variable names.",
+      "name": "Selection Translator",
+      "description": "Global hotkey selection translation with cursor popup, multi-engine translation (offline glossary, online API, and AI BYOK / local models), and camelCase / snake_case variable naming.",
       "keywords": [
         "translate",
         "translator",
+        "selection translate",
         "dictionary",
         "english",
         "chinese",
         "camelcase",
         "naming",
         "english to chinese",
-        "chinese to english",
-        "offline translate"
+        "chinese to english"
       ],
       "features": {
+        "translate-selection": {
+          "explain": "Capture selected text from any app and show a lightweight cursor translation popup",
+          "cmds": [
+            "translate selection",
+            "selection translate",
+            "quick translate"
+          ]
+        },
         "translate-standard": {
-          "explain": "Translate between Chinese and English using the built-in offline dictionary",
+          "explain": "Translate between Chinese and English with offline, online, or AI engines",
           "cmds": [
             "translate",
             "translator",
             "en to zh",
-            "zh to en"
-          ]
-        },
-        "translate-dict": {
-          "explain": "Look up common Chinese and English words in the offline dictionary",
-          "cmds": [
+            "zh to en",
             "dictionary",
             "lookup",
             "define",
@@ -133,10 +150,12 @@
   },
   "screenshots": [
     {
-      "path": "screenshots/01-overview.png"
+      "path": "screenshots/01-overview.png",
+      "title": "划词翻译主界面"
     },
     {
-      "path": "screenshots/02-action-panel.png"
+      "path": "screenshots/02-action-panel.png",
+      "title": "动作与引擎切换面板"
     }
   ]
 }

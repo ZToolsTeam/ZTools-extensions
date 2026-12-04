@@ -200,6 +200,7 @@ export function PomodoroFocusCommand({ startImmediately = false, newCountdown = 
   }, t('errDeleteFailedKept'))
   return <List navigationTitle={t('navTitle')} isShowingDetail={false} isLoading={!loaded && !error || busy} searchText={query} onSearchTextChange={setQuery} searchBarPlaceholder={t('searchPlaceholder')}
     searchBarAccessory={<List.Dropdown value={category} onChange={setCategory}><List.Dropdown.Item title={t('filterAll')} value="all" /><List.Dropdown.Item title={t('catWork')} value="work" /><List.Dropdown.Item title={t('catFinance')} value="finance" /><List.Dropdown.Item title={t('catLife')} value="life" /></List.Dropdown>}
+    actions={<ActionPanel><Action title={t('btnNewCountdown')} icon={Icon.Plus} onAction={() => push(<CountdownForm onSaved={setItems} />)} /><Action title={t('btnRefresh')} icon={Icon.ArrowClockwise} onAction={() => refresh()} /></ActionPanel>}
     filterBar={{ summaryText: error || t('summaryBar', { sessions: dailyStats.completedSessions, minutes: dailyStats.totalFocusMinutes, count: rows.length }), actions: [{ id: 'refresh', title: t('btnRefresh'), onAction: () => refresh() }, { id: 'new', title: t('btnNewCountdown'), onAction: () => push(<CountdownForm onSaved={setItems} />) }] }}>
     {error ? <List.Item id="load-error" title={t('loadErrorTitle')} subtitle={error} icon={Icon.ExclamationMark} actions={<ActionPanel><Action title={t('actionReload')} onAction={() => refresh()} /></ActionPanel>} /> : loaded ? <>
       {customFocusMinutes !== null && (
@@ -248,14 +249,15 @@ export function PomodoroFocusCommand({ startImmediately = false, newCountdown = 
           />
         ))}
       </List.Section>
-      <List.Section title={t('sectionCountdownsTitle', { count: rows.length })}>
-        {rows.map(item => { const original = items.find(value => value.id === item.id)!; return <List.Item key={item.id} id={item.id} title={item.title} subtitle={item.targetDateFormatted} icon={Icon.Calendar} accessories={[{ text: item.daysLeftText }]} actions={<ActionPanel>
-          <Action title={t('actionEditCountdown')} onAction={() => push(<CountdownForm initialItem={original} onSaved={setItems} />)} />
-          <Action.CopyToClipboard title={t('actionCopySummary')} content={t('copySummaryContent', { title: item.title, daysLeftText: item.daysLeftText, targetDateFormatted: item.targetDateFormatted })} />
-          <Action title={t('actionDeleteCountdown')} style={Action.Style.Destructive} onAction={() => remove(original)} />
-        </ActionPanel>} /> })}
-        {!rows.length && customFocusMinutes === null && <List.Item id="empty-countdowns" title={items.length ? t('emptyNoMatch') : t('emptyNoCountdowns')} subtitle={t('emptySubtitle')} />}
-      </List.Section>
+      {rows.length > 0 && (
+        <List.Section title={t('sectionCountdownsTitle', { count: rows.length })}>
+          {rows.map(item => { const original = items.find(value => value.id === item.id)!; return <List.Item key={item.id} id={item.id} title={item.title} subtitle={item.targetDateFormatted} icon={Icon.Calendar} accessories={[{ text: item.daysLeftText }]} actions={<ActionPanel>
+            <Action title={t('actionEditCountdown')} onAction={() => push(<CountdownForm initialItem={original} onSaved={setItems} />)} />
+            <Action.CopyToClipboard title={t('actionCopySummary')} content={t('copySummaryContent', { title: item.title, daysLeftText: item.daysLeftText, targetDateFormatted: item.targetDateFormatted })} />
+            <Action title={t('actionDeleteCountdown')} style={Action.Style.Destructive} onAction={() => remove(original)} />
+          </ActionPanel>} /> })}
+        </List.Section>
+      )}
     </> : null}
   </List>
 }

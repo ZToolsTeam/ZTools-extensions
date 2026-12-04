@@ -2,7 +2,7 @@
   "id": "multi-download",
   "name": "多线程下载",
   "description": "基于客户端多线程分块传输引擎高速下载 HTTP/HTTPS 文件，支持 1~16 路并发连接、断点续传、暂停/恢复/取消、限速与下载历史管理",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "minAppVersion": "1.3.0.0",
   "author": "ZTools Team",
   "entry": "dist/index.js",
@@ -51,5 +51,14 @@
         "transfer"
       ]
     }
-  }
+  },
+  "keywords": [
+    "多线程下载",
+    "下载器",
+    "高速下载",
+    "断点续传",
+    "文件下载",
+    "HTTP下载",
+    "批量下载"
+  ]
 }

@@ -40,8 +40,10 @@ import {
   getVideoTask,
   getVideoTasks,
   isRealElectronHost,
+  isVideoDirAuthorized,
   parseCropExpression,
   pickVideoFolderWithConfirm,
+  pickVideoOutputDir,
   probeVideoCapabilities,
   probeVideoFiles,
   processVideoBatch,
@@ -120,8 +122,10 @@ export function BatchVideoCommand() {
   const [running, setRunning] = useState<boolean>(false)
   const [isProvisioning, setIsProvisioning] = useState<boolean>(false)
   const [runningItemId, setRunningItemId] = useState<string | null>(null)
+  const [outputDir, setOutputDir] = useState<string>('')
 
   const mountedRef = useRef<boolean>(true)
+  const authorizedDirsRef = useRef<string[]>([])
   const runningRef = useRef<boolean>(false)
   const stopRef = useRef<boolean>(false)
   const activeTaskIdRef = useRef<string | null>(null)
@@ -227,7 +231,15 @@ export function BatchVideoCommand() {
             message: t('confirmRootMsg'),
             primaryAction: { title: t('confirmRootAction'), style: 'default' }
           }),
-        { signal, onProgress }
+        {
+          signal,
+          onProgress,
+          onFolderAuthorized: (folderPath) => {
+            if (!authorizedDirsRef.current.includes(folderPath)) {
+              authorizedDirsRef.current = [...authorizedDirsRef.current, folderPath]
+            }
+          }
+        }
       )
     )
   }
@@ -314,6 +326,25 @@ export function BatchVideoCommand() {
     })
   }
 
+  const handleSelectOutputDir = async (defaultPath?: string) => {
+    const picked = await pickVideoOutputDir(defaultPath || outputDir || filesRef.current[0]?.parentDir)
+    if (!mountedRef.current) return
+    if (picked.canceled || picked.methodUnavailable) return
+    if (picked.error || !picked.directoryPath) {
+      await showToast({
+        style: Toast.Style.Failure,
+        title: t('selectOutputDirFailedTitle'),
+        message: resolveErrorMessage(picked, t('noFolderSelected'))
+      })
+      return
+    }
+    setOutputDir(picked.directoryPath)
+    if (!authorizedDirsRef.current.includes(picked.directoryPath)) {
+      authorizedDirsRef.current = [...authorizedDirsRef.current, picked.directoryPath]
+    }
+    await showToast({ style: Toast.Style.Success, title: t('outputDirSelectedTitle'), message: picked.directoryPath })
+  }
+
   const executeBatch = async (targets: RealVideoFileItem[]) => {
     if (runningRef.current) {
       await showToast({ style: Toast.Style.Failure, title: t('busyWait') })
@@ -357,9 +388,37 @@ export function BatchVideoCommand() {
       return
     }
 
+    // 单选文件导入的源文件父目录未获目录读写授权：未设置自定义输出目录时，先一次性引导用户选择输出目录
+    let effectiveOutputDir = outputDir.trim()
+    const needsOutputAuth =
+      !effectiveOutputDir && targets.some((item) => !isVideoDirAuthorized(item.parentDir, authorizedDirsRef.current))
+    if (needsOutputAuth) {
+      const picked = await pickVideoOutputDir(targets[0]?.parentDir)
+      if (!mountedRef.current) return
+      if (picked.canceled) {
+        await showToast({ style: Toast.Style.Success, title: t('outputDirCanceledTitle') })
+        return
+      }
+      if (picked.directoryPath) {
+        effectiveOutputDir = picked.directoryPath
+        setOutputDir(picked.directoryPath)
+        if (!authorizedDirsRef.current.includes(picked.directoryPath)) {
+          authorizedDirsRef.current = [...authorizedDirsRef.current, picked.directoryPath]
+        }
+      } else if (!picked.methodUnavailable) {
+        await showToast({
+          style: Toast.Style.Failure,
+          title: t('selectOutputDirFailedTitle'),
+          message: resolveErrorMessage(picked, t('noFolderSelected'))
+        })
+        return
+      }
+    }
+
     const settings: VideoProcessSettings = {
       taskId,
       format: activeFormat,
+      ...(effectiveOutputDir ? { outputDir: effectiveOutputDir } : {}),
       ...(videoCodec !== 'auto' ? { videoCodec: videoCodec as MediaVideoCodec } : {}),
       ...(videoBitrateKbps !== 'auto' ? { videoBitrateKbps: Number(videoBitrateKbps) } : {}),
       ...(frameRate !== 'source' ? { frameRate: Number(frameRate) } : {}),
@@ -386,6 +445,7 @@ export function BatchVideoCommand() {
     const appliedOutcomes = new Map<string, VideoProcessOutcome>()
     try {
       await processVideoBatch(targets, settings, capabilityRef.current.extensions, {
+        authorizedOutputDirs: authorizedDirsRef.current,
         shouldSkip: (id) => !filesRef.current.some((item) => item.id === id),
         shouldStop: () => stopRef.current,
         onStart: (id, tid) => {
@@ -703,6 +763,13 @@ export function BatchVideoCommand() {
               pickFilesAction(),
               pickFolderAction(),
               Action({
+                title: t('actionSelectOutputDir'),
+                icon: Icon.Folder,
+                onAction: () => {
+                  void handleSelectOutputDir(f.parentDir)
+                }
+              }),
+              Action({
                 title: allFilteredChecked ? t('actionDeselectAll') : t('actionSelectAll'),
                 icon: Icon.CheckCircle,
                 shortcut: { modifiers: ['ctrl'], key: 'a' },
@@ -928,7 +995,7 @@ export function BatchVideoCommand() {
       id: 'wb-outdir',
       label: t('wbOutdirLabel'),
       type: 'info',
-      value: t('wbOutdirValue', { suffix: OUTPUT_SUFFIX, ext: activeFormat })
+      value: outputDir || t('wbOutdirValue', { suffix: OUTPUT_SUFFIX, ext: activeFormat })
     }
   )
 

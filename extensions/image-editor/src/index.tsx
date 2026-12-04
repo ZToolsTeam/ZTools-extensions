@@ -139,9 +139,17 @@ export default function ImageEditorCommand() {
   }
 
   const handleSelectImages = async () => {
-    const files = await pickImageFiles()
-    if (files.length > 0) {
-      await enqueueImages(files)
+    const picked = await pickImageFiles()
+    if (picked.error) {
+      await showToast({
+        style: Toast.Style.Failure,
+        title: t('toastPickImagesFailed'),
+        message: picked.error
+      })
+      return
+    }
+    if (picked.paths.length > 0) {
+      await enqueueImages(picked.paths)
     }
   }
 
@@ -512,13 +520,7 @@ export default function ImageEditorCommand() {
       }
     : {
         title: t('previewEmptyTitle'),
-        subtitle: t('previewEmptySubtitle'),
-        metrics: [
-          {
-            label: t('previewPipelineMetric'),
-            value: activeSteps.length > 0 ? activeSteps.join(' · ') : t('previewNoSteps')
-          }
-        ]
+        subtitle: t('previewEmptySubtitle')
       }
 
   const summaryText =

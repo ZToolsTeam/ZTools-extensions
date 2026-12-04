@@ -6,16 +6,20 @@ import React, {
   List,
   Toast,
   confirmAlert,
+  showHUD,
   showToast,
   useEffect,
   useLocale,
   useMemo,
+  useRef,
   useState
 } from '@ztools/declarative-ui'
 import { t } from './i18n.js'
 import {
   getPublicDnsPresets,
   applyAdapterDns,
+  cancelDnsOperation,
+  createDnsOperationId,
   flushSystemDnsCache,
   getActiveNetworkAdapters,
   resetAdapterToDhcp,
@@ -39,6 +43,7 @@ function WindowsDnsBenchmarkCommand(props: DnsBenchmarkCommandProps = {}) {
   const locale = useLocale()
   const presets = useMemo(() => getPublicDnsPresets(), [locale])
   const [adapters, setAdapters] = useState<ActiveNetworkAdapter[]>([])
+  const [adaptersLoaded, setAdaptersLoaded] = useState<boolean>(false)
   const [selectedAdapter, setSelectedAdapter] = useState<string>('')
   const [loadError, setLoadError] = useState<string>('')
   const [searchText, setSearchText] = useState<string>('')
@@ -46,6 +51,9 @@ function WindowsDnsBenchmarkCommand(props: DnsBenchmarkCommandProps = {}) {
   const [isTesting, setIsTesting] = useState<boolean>(true)
   /** 修改失败后重新读取网卡 DNS 也失败：实际 DNS 未知 */
   const [dnsReadError, setDnsReadError] = useState<string>('')
+  const mountedRef = useRef(true)
+  const activeOpIdRef = useRef<string | null>(null)
+  const runSeqRef = useRef(0)
 
   const currentAdapterObj = useMemo(
     () => adapters.find((a) => a.name === selectedAdapter) ?? adapters[0],
@@ -57,26 +65,44 @@ function WindowsDnsBenchmarkCommand(props: DnsBenchmarkCommandProps = {}) {
     currentDnsList.length > 0 ? currentDnsList.join(', ') : t('dhcpAutoText')
 
   const handleRunBenchmark = async (customActiveDns?: string[]) => {
-    setIsTesting(true)
+    const seq = ++runSeqRef.current
+    const prevOpId = activeOpIdRef.current
+    if (prevOpId) {
+      activeOpIdRef.current = null
+      void cancelDnsOperation(prevOpId, props.hostOverride)
+    }
+    const opId = createDnsOperationId()
+    activeOpIdRef.current = opId
+    if (mountedRef.current) setIsTesting(true)
     try {
       const loadedAdapters = await getActiveNetworkAdapters(props.hostOverride)
+      if (!mountedRef.current || runSeqRef.current !== seq) return
       setAdapters(loadedAdapters)
+      setAdaptersLoaded(true)
       const activeAdapter =
         loadedAdapters.find((a) => a.name === selectedAdapter) ?? loadedAdapters[0]
       if (activeAdapter && activeAdapter.name !== selectedAdapter) {
         setSelectedAdapter(activeAdapter.name)
       }
       const dnsToMark = customActiveDns ?? activeAdapter?.currentDns ?? []
-      const res = await runDnsBenchmark(dnsToMark, props.hostOverride, presets)
+      const res = await runDnsBenchmark(dnsToMark, props.hostOverride, presets, opId)
+      if (!mountedRef.current || runSeqRef.current !== seq) return
       setDnsItems(res.items)
       setLoadError('')
       setDnsReadError('')
     } catch (error) {
+      if (!mountedRef.current || runSeqRef.current !== seq) return
+      setAdaptersLoaded(true)
       const message = error instanceof Error ? error.message : String(error)
       setLoadError(message)
       await showToast({ style: Toast.Style.Failure, title: t('errBenchmarkFailed'), message })
     } finally {
-      setIsTesting(false)
+      if (activeOpIdRef.current === opId) {
+        activeOpIdRef.current = null
+      }
+      if (mountedRef.current && runSeqRef.current === seq) {
+        setIsTesting(false)
+      }
     }
   }
 
@@ -84,7 +110,9 @@ function WindowsDnsBenchmarkCommand(props: DnsBenchmarkCommandProps = {}) {
   const refreshAdapterDns = async (failureTitle: string) => {
     try {
       const loadedAdapters = await getActiveNetworkAdapters(props.hostOverride)
+      if (!mountedRef.current) return
       setAdapters(loadedAdapters)
+      setAdaptersLoaded(true)
       const activeAdapter =
         loadedAdapters.find((a) => a.name === selectedAdapter) ?? loadedAdapters[0]
       if (activeAdapter && activeAdapter.name !== selectedAdapter) {
@@ -109,6 +137,8 @@ function WindowsDnsBenchmarkCommand(props: DnsBenchmarkCommandProps = {}) {
         )
       )
     } catch (error) {
+      if (!mountedRef.current) return
+      setAdaptersLoaded(true)
       const message = error instanceof Error ? error.message : String(error)
       // 读不回实际 DNS：不再把旧值标为“当前生效”，并如实提示
       setDnsItems((prev) => prev.map((item) => ({ ...item, isCurrentActive: false })))
@@ -122,11 +152,12 @@ function WindowsDnsBenchmarkCommand(props: DnsBenchmarkCommandProps = {}) {
   }
 
   useEffect(() => {
+    mountedRef.current = true
     let cancelled = false
     ;(async () => {
       if (props.featureCode === 'dns-flush-cache') {
         const fRes = await flushSystemDnsCache(props.hostOverride)
-        if (!cancelled) {
+        if (!cancelled && mountedRef.current) {
           await showToast(fRes.ok
             ? { style: Toast.Style.Success, title: t('toastFlushedOnLaunch') }
             : { style: Toast.Style.Failure, title: t('errFlushCache'), message: fRes.error })
@@ -134,8 +165,9 @@ function WindowsDnsBenchmarkCommand(props: DnsBenchmarkCommandProps = {}) {
       } else if (props.featureCode === 'dns-reset-dhcp') {
         try {
           const loadedAdapters = await getActiveNetworkAdapters(props.hostOverride)
-          if (cancelled) return
+          if (cancelled || !mountedRef.current) return
           setAdapters(loadedAdapters)
+          setAdaptersLoaded(true)
           const activeAdapter = loadedAdapters[0]
           if (!activeAdapter) {
             await showToast({ style: Toast.Style.Failure, title: t('toastNoAdapter') })
@@ -150,9 +182,9 @@ function WindowsDnsBenchmarkCommand(props: DnsBenchmarkCommandProps = {}) {
               primaryAction: { title: t('confirmResetDhcpBtn'), style: 'destructive' },
               dismissAction: { title: t('cancelBtn') }
             })
-            if (confirmed && !cancelled) {
+            if (confirmed && !cancelled && mountedRef.current) {
               const rRes = await resetAdapterToDhcp(activeAdapter.name, props.hostOverride, activeAdapter.currentDns)
-              if (!cancelled) {
+              if (!cancelled && mountedRef.current) {
                 if (!rRes.ok) {
                   await showToast({
                     style: Toast.Style.Failure,
@@ -176,19 +208,27 @@ function WindowsDnsBenchmarkCommand(props: DnsBenchmarkCommandProps = {}) {
             }
           }
         } catch (error) {
-          if (!cancelled) {
+          if (!cancelled && mountedRef.current) {
+            setAdaptersLoaded(true)
             const message = error instanceof Error ? error.message : String(error)
             setLoadError(message)
             await showToast({ style: Toast.Style.Failure, title: t('errResetDhcp'), message })
           }
         }
       }
-      if (!cancelled) {
+      if (!cancelled && mountedRef.current) {
         await handleRunBenchmark()
       }
     })()
     return () => {
       cancelled = true
+      mountedRef.current = false
+      runSeqRef.current += 1
+      const opId = activeOpIdRef.current
+      activeOpIdRef.current = null
+      if (opId) {
+        void cancelDnsOperation(opId, props.hostOverride)
+      }
     }
   }, [props.featureCode])
 
@@ -214,6 +254,7 @@ function WindowsDnsBenchmarkCommand(props: DnsBenchmarkCommandProps = {}) {
 
   const handleApplyDns = async (dns: DnsBenchmarkItem) => {
     if (dns.timeout || dns.noResult) {
+      if (!mountedRef.current) return
       await showToast({
         style: Toast.Style.Failure,
         title: dns.timeout ? t('toastNodeTimeout', { name: dns.name }) : t('toastNodeNoResult', { name: dns.name })
@@ -222,10 +263,12 @@ function WindowsDnsBenchmarkCommand(props: DnsBenchmarkCommandProps = {}) {
     }
     const targetNic = currentAdapterObj?.name || selectedAdapter
     if (!targetNic) {
+      if (!mountedRef.current) return
       await showToast({ style: Toast.Style.Failure, title: t('toastNoAdapter') })
       return
     }
     const res = await applyAdapterDns(targetNic, dns.primary, dns.secondary, props.hostOverride, currentDnsList)
+    if (!mountedRef.current) return
     if (!res.ok) {
       const title = resolveErrorMessage(res, t('errApplyDns'))
       await showToast({
@@ -233,6 +276,7 @@ function WindowsDnsBenchmarkCommand(props: DnsBenchmarkCommandProps = {}) {
         title,
         ...(res.errorCode === 'SECONDARY_DNS_FAILED' ? { message: t('toastSecondaryDnsFailedMsg') } : {})
       })
+      if (!mountedRef.current) return
       // 任何失败都可能已改了一部分（如 SECONDARY_DNS_FAILED 时主 DNS 已生效），以重新读取的结果为准
       await refreshAdapterDns(title)
       return
@@ -240,7 +284,8 @@ function WindowsDnsBenchmarkCommand(props: DnsBenchmarkCommandProps = {}) {
     // 读不到系统实际 DNS 时重新读取，不假定已生效
     if (!res.currentDns) {
       await handleRunBenchmark()
-      await showToast({ style: Toast.Style.Animated, title: t('toastDnsSubmitted', { nic: targetNic }) })
+      if (!mountedRef.current) return
+      await showHUD(t('toastDnsSubmitted', { nic: targetNic }))
       return
     }
     const nextActive = res.currentDns
@@ -273,16 +318,19 @@ function WindowsDnsBenchmarkCommand(props: DnsBenchmarkCommandProps = {}) {
   const handleResetDhcp = async () => {
     const targetNic = currentAdapterObj?.name || selectedAdapter
     if (!targetNic) {
+      if (!mountedRef.current) return
       await showToast({ style: Toast.Style.Failure, title: t('toastNoAdapter') })
       return
     }
     const res = await resetAdapterToDhcp(targetNic, props.hostOverride, currentDnsList)
+    if (!mountedRef.current) return
     if (!res.ok) {
       const title = resolveErrorMessage(res, t('errResetDhcp'))
       await showToast({
         style: Toast.Style.Failure,
         title
       })
+      if (!mountedRef.current) return
       await refreshAdapterDns(title)
       return
     }
@@ -297,6 +345,7 @@ function WindowsDnsBenchmarkCommand(props: DnsBenchmarkCommandProps = {}) {
 
   const handleFlushDnsCache = async () => {
     const res = await flushSystemDnsCache(props.hostOverride)
+    if (!mountedRef.current) return
     if (!res.ok) {
       await showToast({
         style: Toast.Style.Failure,
@@ -315,13 +364,15 @@ function WindowsDnsBenchmarkCommand(props: DnsBenchmarkCommandProps = {}) {
     ? t('summaryLoadErr', { error: loadError })
     : dnsReadError
       ? t('summaryDnsReadErr', { nic: nicLabel, error: dnsReadError })
-      : allTimeout
-      ? t('summaryAllTimeout', { nic: nicLabel })
-      : fastestDns
-        ? t('summaryFastest', { nic: nicLabel, dns: currentDnsText, name: fastestDns.name, ms: fastestDns.avgMs })
-        : isTesting
-          ? t('summaryTesting', { nic: nicLabel })
-          : t('summaryNoResult', { nic: nicLabel })
+      : !adaptersLoaded
+        ? t('summaryDetecting')
+        : allTimeout
+          ? t('summaryAllTimeout', { nic: nicLabel })
+          : fastestDns
+            ? t('summaryFastest', { nic: nicLabel, dns: currentDnsText, name: fastestDns.name, ms: fastestDns.avgMs })
+            : isTesting
+              ? t('summaryTesting', { nic: nicLabel })
+              : t('summaryNoResult', { nic: nicLabel })
 
   return (
     <List
@@ -331,20 +382,24 @@ function WindowsDnsBenchmarkCommand(props: DnsBenchmarkCommandProps = {}) {
       onSearchTextChange={setSearchText}
       searchBarPlaceholder={t('winSearchPlaceholder')}
       searchBarAccessory={
-        <List.Dropdown
-          value={selectedAdapter}
-          onChange={setSelectedAdapter}
-          tooltip={t('winAdapterTooltip')}
-        >
-          {adapters.map((nic) => (
-            <List.Dropdown.Item
-              key={nic.name}
-              title={t('winAdapterItemTitle', { name: nic.name, dns: nic.currentDns.join(', ') || t('winDhcpShort') })}
-              value={nic.name}
-              icon={Icon.Wifi}
-            />
-          ))}
-        </List.Dropdown>
+        adapters.length === 0 && !adaptersLoaded
+          ? undefined
+          : (
+            <List.Dropdown
+              value={selectedAdapter}
+              onChange={setSelectedAdapter}
+              tooltip={t('winAdapterTooltip')}
+            >
+              {adapters.map((nic) => (
+                <List.Dropdown.Item
+                  key={nic.name}
+                  title={t('winAdapterItemTitle', { name: nic.name, dns: nic.currentDns.join(', ') || t('winDhcpShort') })}
+                  value={nic.name}
+                  icon={Icon.Wifi}
+                />
+              ))}
+            </List.Dropdown>
+          )
       }
       filterBar={{
         summaryText,
@@ -395,7 +450,7 @@ function WindowsDnsBenchmarkCommand(props: DnsBenchmarkCommandProps = {}) {
             actions={
               <ActionPanel>
                 <Action
-                  title={t('actionApplyNicDns', { name: dns.name })}
+                  title={t('actionApplyNicDns')}
                   icon={Icon.CheckCircle}
                   onAction={() => handleApplyDns(dns)}
                 />

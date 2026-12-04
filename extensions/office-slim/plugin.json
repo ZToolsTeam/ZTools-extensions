@@ -1,7 +1,7 @@
 {
   "id": "office-slim",
-  "name": "办公文档瘦身",
-  "version": "1.0.11",
+  "name": "Office 瘦身与提图",
+  "version": "1.0.12",
   "description": "本地重新压缩 Word、PPT、Excel 文档，保留图片原字节，可移除作者属性与批注、导出原图 ZIP；只另存新副本",
   "author": "ZTools Team",
   "entry": "dist/index.js",
@@ -69,7 +69,7 @@
   "defaultLocale": "zh-CN",
   "i18n": {
     "en-US": {
-      "name": "Office Document Slimmer",
+      "name": "Office Slimmer & Extractor",
       "description": "Recompress Word, PowerPoint, and Excel files locally while preserving original image bytes, strip author metadata and comments, or extract embedded images as ZIP.",
       "keywords": [
         "office",
@@ -130,6 +130,8 @@
     }
   ],
   "keywords": [
+    "Office瘦身与提图",
+    "Office瘦身",
     "办公文档瘦身",
     "压缩ppt",
     "压缩word",

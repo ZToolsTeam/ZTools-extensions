@@ -154,3 +154,72 @@ test('batch-image: 多图批量处理与真实嵌图合并 PDF（调用 tool_doc
   assert.deepEqual(pdfCall.params.inputs, [{ path: 'D:\\Pics\\a.png' }, { path: 'D:\\Pics\\b.webp' }])
   assert.deepEqual(pdfCall.params.output, { path: 'D:\\Pics\\album.pdf' })
 })
+
+test('batch-image: PERMISSION_DENIED 立即短路停止探测，未授权父目录跳过预探测，自定义输出目录正常避让重名', async () => {
+  // 1. PERMISSION_DENIED 短路同目录所有后续探测
+  const deniedExistsCalls = []
+  const deniedHost = {
+    filesystem_file_exists: async (params) => {
+      deniedExistsCalls.push(params.path)
+      return { success: false, errorCode: 'PERMISSION_DENIED', error: 'Path is not authorized' }
+    },
+    tool_image_process: async (params) => ({
+      success: true,
+      data: { taskId: params.taskId, outputBytes: 1000, width: 100, height: 100, format: 'jpeg', exifStripped: true }
+    })
+  }
+  const files = [
+    { id: '1', name: 'a.png', path: 'D:\\UnauthPics\\a.png', parentDir: 'D:\\UnauthPics', extension: '.png', sizeBytes: 100 },
+    { id: '2', name: 'b.png', path: 'D:\\UnauthPics\\b.png', parentDir: 'D:\\UnauthPics', extension: '.png', sizeBytes: 100 }
+  ]
+  const deniedOutcomes = await batchImage.processImageBatch(
+    files,
+    { outputFormat: 'jpeg', qualityTier: 'q85', resizePreset: 'source', stripExif: true },
+    {},
+    deniedHost
+  )
+  assert.equal(deniedOutcomes.get('1').status, 'done')
+  assert.equal(deniedOutcomes.get('2').status, 'done')
+  assert.equal(deniedExistsCalls.length, 1, '命中 PERMISSION_DENIED 后同目录后续图片不应继续探测')
+
+  // 2. 传入 authorizedOutputDirs: [] 且无自定义 outputDir 时零 filesystem_file_exists 调用
+  const skipHost = {
+    filesystem_file_exists: async () => {
+      throw new Error('不应探测未授权父目录')
+    },
+    tool_image_process: async (params) => ({
+      success: true,
+      data: { taskId: params.taskId, outputBytes: 1000, width: 100, height: 100, format: 'jpeg', exifStripped: true }
+    })
+  }
+  const skipOutcomes = await batchImage.processImageBatch(
+    [files[0]],
+    { outputFormat: 'jpeg', qualityTier: 'q85', resizePreset: 'source', stripExif: true },
+    { authorizedOutputDirs: [] },
+    skipHost
+  )
+  assert.equal(skipOutcomes.get('1').status, 'done')
+
+  // 3. 提供自定义 outputDir 时正常执行重名避让
+  const existing = new Set(['d:\\outpics\\a_opt.jpg'])
+  const customExists = []
+  const customHost = {
+    filesystem_file_exists: async ({ path: p }) => {
+      customExists.push(p)
+      return { success: true, exists: existing.has(p.toLowerCase()) }
+    },
+    tool_image_process: async (params) => ({
+      success: true,
+      data: { taskId: params.taskId, outputBytes: 1000, width: 100, height: 100, format: 'jpeg', exifStripped: true }
+    })
+  }
+  const customOutcomes = await batchImage.processImageBatch(
+    [files[0]],
+    { outputFormat: 'jpeg', qualityTier: 'q85', resizePreset: 'source', stripExif: true, outputDir: 'D:\\OutPics' },
+    { authorizedOutputDirs: [] },
+    customHost
+  )
+  assert.equal(customOutcomes.get('1').status, 'done')
+  assert.equal(customOutcomes.get('1').outputPath, 'D:\\OutPics\\a_opt_2.jpg')
+  assert.ok(customExists.length >= 2)
+})

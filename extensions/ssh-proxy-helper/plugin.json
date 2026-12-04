@@ -1,8 +1,8 @@
 {
   "id": "ssh-proxy-helper",
-  "name": "主机与代理",
-  "version": "1.0.9",
-  "description": "管理 SSH 主机连接、端口转发及 Git、NPM 和新终端的本地代理配置",
+  "name": "SSH 与开发代理",
+  "version": "1.0.10",
+  "description": "管理 SSH 主机连接、端口转发及 Git、NPM 和新终端的本地开发代理配置（不修改操作系统全局代理）",
   "author": "ZTools Team",
   "category": [
     "网络工具"
@@ -50,7 +50,9 @@
         "切换代理",
         "开启git代理",
         "关闭git代理",
-        "终端代理"
+        "终端代理",
+        "npm代理",
+        "开发代理"
       ]
     },
     {
@@ -67,8 +69,8 @@
   "defaultLocale": "zh-CN",
   "i18n": {
     "en-US": {
-      "name": "SSH & Dev Proxy Helper",
-      "description": "Manage SSH host connections, port forwarding tunnels, and local proxy settings for Git, NPM, and new terminal sessions.",
+      "name": "SSH & Dev Proxy",
+      "description": "Manage SSH host connections, port forwarding tunnels, and local developer proxy settings for Git, NPM, and new terminal sessions (does not modify OS global system proxy).",
       "keywords": [
         "ssh",
         "proxy",
@@ -80,7 +82,6 @@
         "server",
         "remote host",
         "dev proxy",
-        "system proxy",
         "terminal connect"
       ],
       "features": {
@@ -128,11 +129,13 @@
     }
   ],
   "keywords": [
+    "SSH与开发代理",
+    "开发代理",
+    "npm代理",
     "ssh",
     "主机管理",
     "连接服务器",
     "代理切换",
-    "系统代理",
     "服务器快捷连接",
     "远程主机",
     "proxy"

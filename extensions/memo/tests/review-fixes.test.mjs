@@ -17,7 +17,7 @@ test('用搜索词新建时表单是「新建便签」并预填标题，保存�
   seed([createMemo([], '已有', '正文')[0]])
   const view = await mount(MemoCommand)
   await view.search('会议记录')
-  await view.run(view.item('empty'), '新建便签')
+  await view.run(null, '新建便签')
   const form = await mountPushed(host)
   assert.equal(form.tree().props.navigationTitle, '新建便签')
   assert.equal(form.field('title').props.value, '会议记录')
@@ -26,14 +26,16 @@ test('用搜索词新建时表单是「新建便签」并预填标题，保存�
   assert.deepEqual(JSON.parse(host.storage.get(MEMOS_STORAGE_KEY)).map((m) => m.title).sort(), ['会议记录', '已有'].sort())
 })
 
-test('单条便签的动作不再重复 List 级的「新建便签」；空状态条目不另带动作，回退到 List 级', async () => {
+test('单条便签的动作不再重复 List 级的「新建便签」；无匹配时渲染 EmptyView 并回退到 List 级动作', async () => {
   seed([createMemo([], '标题', '正文')[0]])
   const view = await mount(MemoCommand)
   const itemTitles = view.actions(view.items()[0]).map((a) => a.props.title)
   assert.deepEqual(itemTitles, ['复制正文', '直接粘贴正文回前台', '置顶便签', '编辑便签', '导出为 Markdown', '复制标题', '删除便签'])
   assert.deepEqual(view.actions(null).map((a) => a.props.title), ['新建便签'])
   await view.search('没有匹配')
-  assert.equal(view.item('empty').props.actions, undefined)
+  assert.equal(view.items().length, 0)
+  assert.ok(view.emptyView())
+  assert.ok(!view.text().includes('List.Section'))
 })
 
 test('[边界] 只有标题没有正文：复制正文提示失败，不显示「已复制」，剪贴板不被改写', async () => {

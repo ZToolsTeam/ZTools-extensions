@@ -11,15 +11,17 @@ test.beforeEach(() => {
   delete globalThis.localStorage
 })
 
-test('首次打开没有示例便签', async () => {
+test('首次打开没有示例便签且渲染 EmptyView 不包空分组', async () => {
   const view = await mount(MemoCommand)
   assert.ok(!view.text().includes('ZTools 架构设计核心准则'))
-  assert.equal(view.items()[0].props.title, '还没有便签')
+  assert.equal(view.items().length, 0)
+  assert.equal(view.emptyView().props.title, '还没有便签')
+  assert.ok(!view.text().includes('List.Section'))
 })
 
 test('新建、编辑、删除（需确认）都写入插件存储', async () => {
   const view = await mount(MemoCommand)
-  await view.run(view.item('empty'), '新建便签')
+  await view.run(null, '新建便签')
   let form = await mountPushed(host)
   await form.fill('title', '会议纪要')
   await form.fill('content', '- 第一项\n- 第二项')
@@ -50,7 +52,7 @@ test('新建、编辑、删除（需确认）都写入插件存储', async () =>
 
 test('表单只有「保存」一个动作：宿主表单里 ⌘↵ 执行的是保存，不会因为第 2 个「返回」动作丢掉输入', async () => {
   const view = await mount(MemoCommand)
-  await view.run(view.item('empty'), '新建便签')
+  await view.run(null, '新建便签')
   const form = await mountPushed(host)
   const actions = form.actions(null)
   assert.deepEqual(actions.map((a) => a.props.title), ['保存'])
@@ -70,7 +72,7 @@ test('[迁移] 旧版存在浏览器缓存里的便签迁移过来，示例便�
 
 test('[故障注入] 保存失败时表单不关闭；旧数据损坏时不迁移也不崩溃', async () => {
   const view = await mount(MemoCommand)
-  await view.run(view.item('empty'), '新建便签')
+  await view.run(null, '新建便签')
   const form = await mountPushed(host)
   host.faults.storageWrite = new Error('磁盘已满')
   await form.fill('title', 'x')
@@ -85,7 +87,7 @@ test('[故障注入] 保存失败时表单不关闭；旧数据损坏时不迁�
 
 test('[边界] 标题和正文都为空时不保存', async () => {
   const view = await mount(MemoCommand)
-  await view.run(view.item('empty'), '新建便签')
+  await view.run(null, '新建便签')
   const form = await mountPushed(host)
   await form.run(null, '保存')
   assert.equal(host.storage.has(MEMOS_STORAGE_KEY), false)
@@ -142,31 +144,32 @@ const createVia = async (view, title) => {
   await tick()
 }
 
-test('[故障注入] 读取报错（DATA_CORRUPT 等）时显示错误行、只有「重试」，不提供新建/编辑/删除，存储不被改动；重试成功后恢复列表', async () => {
+test('[故障注入] 读取报错（DATA_CORRUPT 等）时显示错误空态、只有「重试」，不提供新建/编辑/删除，存储不被改动；重试成功后恢复列表', async () => {
   const original = [memoOf('keep-1', '重要便签一'), memoOf('keep-2', '重要便签二')]
   seed(original)
   const before = host.storage.get(MEMOS_STORAGE_KEY)
   host.faults.storageRead = Object.assign(new Error('数据库文本不是有效 UTF-8'), { code: 'DATA_CORRUPT' })
   const view = await mount(MemoCommand)
   await tick()
-  const items = view.items()
-  assert.equal(items.length, 1)
-  assert.equal(items[0].props.id, 'load-error')
-  assert.match(items[0].props.title, /读取便签失败/)
+  assert.equal(view.items().length, 0)
+  assert.ok(!view.text().includes('List.Section'))
+  const empty = view.emptyView()
+  assert.ok(empty)
+  assert.match(empty.props.title, /读取便签失败/)
   assert.ok(!view.text().includes('还没有便签'), '不能伪装成正常的空列表')
-  // 行动作与列表级动作都只剩「重试」：读不到原值，不能备份重置
-  assert.deepEqual(view.actions(items[0]).map((a) => a.props.title), ['重试'])
+  // 列表级动作只剩「重试」：读不到原值，不能备份重置
   assert.deepEqual(view.actions(null).map((a) => a.props.title), ['重试'])
   assert.match(String(host.lastToast().title), /读取便签失败/)
-  // 按 Enter（主动作）只会重试；仍失败则仍是错误行
-  await view.run(items[0], '重试')
+  // 按 Enter（主动作）只会重试；仍失败则仍是错误空态
+  await view.run(null, '重试')
   await tick()
-  assert.equal(view.items()[0].props.id, 'load-error')
+  assert.equal(view.items().length, 0)
+  assert.match(view.emptyView().props.title, /读取便签失败/)
   assert.equal(host.storage.get(MEMOS_STORAGE_KEY), before)
   assert.equal(host.pushed.length, 0)
 
   host.faults.storageRead = null
-  await view.run(view.items()[0], '重试')
+  await view.run(null, '重试')
   await tick()
   assert.deepEqual(view.items().map((i) => i.props.title).sort(), ['重要便签一', '重要便签二'])
   assert.equal(host.storage.get(MEMOS_STORAGE_KEY), before)
@@ -178,32 +181,33 @@ test('[破坏性] 存储里是截断的 JSON（读回成字符串）时进入错
   const before = host.storage.get(MEMOS_STORAGE_KEY)
   const view = await mount(MemoCommand)
   await tick()
-  const row = view.items()[0]
-  assert.equal(row.props.id, 'load-error')
-  assert.match(row.props.subtitle, /已损坏/)
-  assert.deepEqual(view.actions(row).map((a) => a.props.title), ['重试', '备份原数据并重新开始'])
+  assert.equal(view.items().length, 0)
+  const empty = view.emptyView()
+  assert.ok(empty)
+  assert.match(empty.props.description, /已损坏/)
+  assert.deepEqual(view.actions(null).map((a) => a.props.title), ['重试', '备份原数据并重新开始'])
 
   host.setConfirm(false)
-  await view.run(row, '备份原数据并重新开始')
+  await view.run(null, '备份原数据并重新开始')
   assert.equal(host.storage.get(MEMOS_STORAGE_KEY), before)
   assert.equal([...host.storage.keys()].length, 1)
-  assert.equal(view.items()[0].props.id, 'load-error')
+  assert.match(view.emptyView().props.title, /读取便签失败/)
 
   // 备份写入失败：原数据不动
   host.setConfirm(true)
   host.faults.storageWrite = new Error('磁盘已满')
-  await view.run(view.items()[0], '备份原数据并重新开始')
+  await view.run(null, '备份原数据并重新开始')
   assert.equal(host.storage.get(MEMOS_STORAGE_KEY), before)
   assert.match(String(host.lastToast().title), /备份或重置失败/)
   host.faults.storageWrite = null
 
-  await view.run(view.items()[0], '备份原数据并重新开始')
+  await view.run(null, '备份原数据并重新开始')
   await tick()
   const backupKey = [...host.storage.keys()].find((k) => k.startsWith(`${MEMOS_STORAGE_KEY}.backup-`))
   assert.ok(backupKey, '原值必须先备份')
   assert.equal(JSON.parse(host.storage.get(backupKey)), truncated)
   assert.deepEqual(stored(), [])
-  assert.equal(view.items()[0].props.title, '还没有便签')
+  assert.equal(view.emptyView().props.title, '还没有便签')
   await createVia(view, '重新开始后的第一条')
   assert.deepEqual(stored().map((m) => m.title), ['重新开始后的第一条'])
   assert.equal(JSON.parse(host.storage.get(backupKey)), truncated)
@@ -215,7 +219,8 @@ test('[破坏性] null、对象等非数组值同样视为损坏，不提供新�
     host.storage.set(MEMOS_STORAGE_KEY, JSON.stringify(bad))
     const view = await mount(MemoCommand)
     await tick()
-    assert.equal(view.items()[0].props.id, 'load-error', `值 ${JSON.stringify(bad)} 应进入错误状态`)
+    assert.equal(view.items().length, 0)
+    assert.match(view.emptyView().props.title, /读取便签失败/, `值 ${JSON.stringify(bad)} 应进入错误状态`)
     assert.ok(!view.actions(null).some((a) => a.props.title === '新建便签'))
   }
 })
@@ -258,7 +263,8 @@ test('[故障注入] 打开后存储才损坏或读取报错：保存被拒绝�
   assert.equal(host.pushed.length, 1)
   assert.match(String(host.lastToast().message), /已损坏/)
   // 列表切到错误状态，不再提供新建
-  assert.equal(view.items()[0].props.id, 'load-error')
+  assert.equal(view.items().length, 0)
+  assert.match(view.emptyView().props.title, /读取便签失败/)
 })
 
 // ---- 两个窗口同时打开时不能互相覆盖 ----

@@ -34,9 +34,11 @@ import {
   fileNameOf,
   formatBytes,
   formatDuration,
+  isAudioDirAuthorized,
   isRealElectronHost,
   openAudioFileLocation,
   pickAudioFolderWithConfirm,
+  pickAudioOutputDir,
   probeAudioCapabilities,
   probeAudioFiles,
   processAudioBatch,
@@ -91,8 +93,10 @@ export function BatchAudioCommand() {
   const [isProvisioning, setIsProvisioning] = useState<boolean>(false)
   const [runningItemId, setRunningItemId] = useState<string | null>(null)
   const [lastResult, setLastResult] = useState<string>('')
+  const [outputDir, setOutputDir] = useState<string>('')
 
   const mountedRef = useRef<boolean>(true)
+  const authorizedDirsRef = useRef<string[]>([])
   const processingRef = useRef<boolean>(false)
   const stopRequestedRef = useRef<boolean>(false)
   const activeTaskIdRef = useRef<string | null>(null)
@@ -196,7 +200,15 @@ export function BatchAudioCommand() {
             message: t('confirmRootMsg'),
             primaryAction: { title: t('confirmRootAction'), style: 'default' }
           }),
-        { signal, onProgress }
+        {
+          signal,
+          onProgress,
+          onFolderAuthorized: (folderPath) => {
+            if (!authorizedDirsRef.current.includes(folderPath)) {
+              authorizedDirsRef.current = [...authorizedDirsRef.current, folderPath]
+            }
+          }
+        }
       )
     )
   }
@@ -288,6 +300,25 @@ export function BatchAudioCommand() {
     })
   }
 
+  const handleSelectOutputDir = async (defaultPath?: string) => {
+    const picked = await pickAudioOutputDir(defaultPath || outputDir || filesRef.current[0]?.parentDir)
+    if (!mountedRef.current) return
+    if (picked.canceled || picked.methodUnavailable) return
+    if (picked.error || !picked.directoryPath) {
+      await showToast({
+        style: Toast.Style.Failure,
+        title: t('selectOutputDirFailedTitle'),
+        message: resolveErrorMessage(picked, t('noFolderSelected'))
+      })
+      return
+    }
+    setOutputDir(picked.directoryPath)
+    if (!authorizedDirsRef.current.includes(picked.directoryPath)) {
+      authorizedDirsRef.current = [...authorizedDirsRef.current, picked.directoryPath]
+    }
+    await showToast({ style: Toast.Style.Success, title: t('outputDirSelectedTitle'), message: picked.directoryPath })
+  }
+
   const runConversion = async (targets: RealAudioFileItem[]) => {
     if (processingRef.current) return
     if (!inClient) {
@@ -307,12 +338,43 @@ export function BatchAudioCommand() {
       return
     }
 
+    // 单选文件导入的源文件父目录未获目录读写授权：未设置自定义输出目录时，先一次性引导用户选择输出目录
+    let effectiveOutputDir = outputDir.trim()
+    const needsOutputAuth =
+      !effectiveOutputDir && targets.some((item) => !isAudioDirAuthorized(item.parentDir, authorizedDirsRef.current))
+    if (needsOutputAuth) {
+      const picked = await pickAudioOutputDir(targets[0]?.parentDir)
+      if (!mountedRef.current) return
+      if (picked.canceled) {
+        await showToast({ style: Toast.Style.Success, title: t('outputDirCanceledTitle') })
+        return
+      }
+      if (picked.directoryPath) {
+        effectiveOutputDir = picked.directoryPath
+        setOutputDir(picked.directoryPath)
+        if (!authorizedDirsRef.current.includes(picked.directoryPath)) {
+          authorizedDirsRef.current = [...authorizedDirsRef.current, picked.directoryPath]
+        }
+      } else if (!picked.methodUnavailable) {
+        await showToast({
+          style: Toast.Style.Failure,
+          title: t('selectOutputDirFailedTitle'),
+          message: resolveErrorMessage(picked, t('noFolderSelected'))
+        })
+        return
+      }
+    }
+
     processingRef.current = true
     stopRequestedRef.current = false
     setIsProcessing(true)
     try {
-      const settings = buildCurrentSettings()
+      const settings: AudioTranscodeSettings = {
+        ...buildCurrentSettings(),
+        ...(effectiveOutputDir ? { outputDir: effectiveOutputDir } : {})
+      }
       const result = await processAudioBatch(targets, settings, capabilityRef.current.extensions, {
+        authorizedOutputDirs: authorizedDirsRef.current,
         shouldSkip: (id) => !filesRef.current.some((item) => item.id === id),
         shouldStop: () => stopRequestedRef.current,
         onStart: (id, taskId) => {
@@ -556,6 +618,13 @@ export function BatchAudioCommand() {
               pickFilesAction(),
               pickFolderAction(),
               Action({
+                title: t('actionSelectOutputDir'),
+                icon: Icon.Folder,
+                onAction: () => {
+                  void handleSelectOutputDir(f.parentDir)
+                }
+              }),
+              Action({
                 title: allFilteredChecked ? t('actionDeselectAll') : t('actionSelectAll'),
                 icon: Icon.CheckCircle,
                 shortcut: { modifiers: ['ctrl'], key: 'a' },
@@ -702,7 +771,7 @@ export function BatchAudioCommand() {
       id: 'wb-outdir',
       label: t('wbOutdirLabel'),
       type: 'info',
-      value: t('wbOutdirValue', { ext: container })
+      value: outputDir || t('wbOutdirValue', { ext: container })
     }
   )
 

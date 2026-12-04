@@ -2,7 +2,7 @@
   "id": "archive-manager",
   "name": "解压与压缩",
   "description": "通过宿主归档薄原语浏览、解压与压缩打包归档文件：支持整包或勾选条目解压、密码输入、自定义压缩级别打包 ZIP，并在宿主支持 7z-family 扩展时开放 7z/RAR/加密归档与引擎按需准备",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "minAppVersion": "1.3.0.4",
   "author": "ZTools Team",
   "entry": "dist/index.js",
@@ -55,15 +55,6 @@
         "压缩打包",
         "创建压缩包",
         "打包zip"
-      ]
-    },
-    {
-      "code": "archive-docs",
-      "explain": "提取压缩包内办公文档",
-      "mode": "view",
-      "cmds": [
-        "提取文档",
-        "压缩包文档"
       ]
     }
   ],
@@ -123,14 +114,6 @@
             "create archive",
             "compress files",
             "pack zip"
-          ]
-        },
-        "archive-docs": {
-          "explain": "Extract office documents from an archive",
-          "cmds": [
-            "extract docs",
-            "archive docs",
-            "unzip documents"
           ]
         }
       },

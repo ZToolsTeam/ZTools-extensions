@@ -15,11 +15,13 @@ import {
   useEffect,
   useRef,
   useLocale,
+  showHUD,
   showToast,
   Toast,
   FilterBar
 } from '@ztools/declarative-ui'
 import { t } from './i18n.js'
+import { resolveErrorMessage } from './error-i18n.js'
 import {
   RECORD_FPS_OPTIONS,
   RECORD_FORMAT_VALUES,
@@ -40,6 +42,7 @@ import {
   parseRegionInput,
   pickOutputDirectoryDialog,
   probeRecordedMedia,
+  selectRecordRegion,
   startScreenRecording,
   stopScreenRecording,
   transcodeRecording,
@@ -199,6 +202,44 @@ export function RecordCommand() {
     setCustomSaveDir(picked.directoryPath)
     showToast({ style: Toast.Style.Success, title: t('saveDirUpdatedTitle'), message: picked.directoryPath })
     await refreshWorkspace(false, picked.directoryPath)
+  }
+
+  async function handleSelectRegion() {
+    const res = await selectRecordRegion()
+    if (res.canceled) {
+      await showHUD(t('selectRegionCanceledTitle'))
+      return
+    }
+    if (!res.ok || !res.region) {
+      showToast({
+        style: Toast.Style.Failure,
+        title: t('selectRegionFailedTitle'),
+        message: resolveErrorMessage(res, t('invalidRegionConfig'))
+      })
+      return
+    }
+    const rect = res.region
+    setMode('region')
+    if (res.displayId) {
+      const matched = allSources.find((s) => s.kind === 'screen' && s.displayId === res.displayId)
+      if (matched) setSelectedSourceId(matched.id)
+    } else if (!allSources.some((s) => s.kind === 'screen' && s.id === selectedSourceId)) {
+      const firstScreen = allSources.find((s) => s.kind === 'screen')
+      if (firstScreen) setSelectedSourceId(firstScreen.id)
+    }
+    setRegionText(`${rect.x},${rect.y},${rect.width},${rect.height}`)
+    setScaleFactorText(String(rect.scaleFactor || 1))
+    showToast({
+      style: Toast.Style.Success,
+      title: t('selectRegionSuccessTitle'),
+      message: t('selectRegionSuccessMsg', {
+        width: rect.width,
+        height: rect.height,
+        x: rect.x,
+        y: rect.y,
+        scale: rect.scaleFactor || 1
+      })
+    })
   }
 
   async function handleStartRecording() {
@@ -516,6 +557,15 @@ export function RecordCommand() {
           }
         },
         {
+          id: 'select-record-region',
+          label: t('selectRegionAction'),
+          title: t('selectRegionAction'),
+          style: 'secondary',
+          onAction: () => {
+            void handleSelectRegion()
+          }
+        },
+        {
           id: 'rescan-record',
           label: t('rescan'),
           title: t('rescan'),
@@ -554,6 +604,7 @@ export function RecordCommand() {
       title: t('panelTitle'),
       children: [
         toggleAction(),
+        Action({ title: t('selectRegionAction'), icon: Icon.Maximize, onAction: handleSelectRegion }),
         Action({ title: t('cancelActiveTask'), icon: Icon.XMarkCircle, onAction: handleCancelTask }),
         Action({ title: t('ensureRuntimeAction'), icon: Icon.Download, onAction: handleEnsureEngines }),
         Action({ title: t('chooseSaveDir'), icon: Icon.Folder, onAction: handleChooseSaveDir }),

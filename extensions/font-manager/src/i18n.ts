@@ -3,7 +3,7 @@ import { createTranslator } from "@ztools/declarative-ui";
 const rawT = createTranslator(
   {
     "zh-CN": {
-      upgradeClient: "请升级客户端后使用字体管理",
+      upgradeClient: "请升级客户端后使用字体预览",
       invalidHostReply: "字体组件未返回有效结果",
       fontListFailed: "字体列表读取失败",
       fontPreviewFailed: "字体预览读取失败",
@@ -30,7 +30,7 @@ const rawT = createTranslator(
       licenseMarkdown: "### 字体内嵌许可信息\n\n{license}\n\n### 版权信息\n\n{copyright}\n\n### 制造商\n\n{manufacturer}\n\n> 仅反映字体文件内嵌元数据，商用前请以官方授权协议为准。",
       licenseNavTitle: "字体许可信息",
       openLicenseUrlAction: "打开字体提供的许可链接",
-      navTitle: "字体管理",
+      navTitle: "字体预览",
       searchPlaceholder: "搜索字体名称或样式",
       filterTooltip: "按字体信息筛选",
       filterAll: "全部字体",
@@ -91,7 +91,7 @@ const rawT = createTranslator(
       emptyNoMatchDesc: "可切换筛选条件、清空搜索词，或点击上方「打开本地字体」导入 .ttf/.otf 文件"
     },
     "en-US": {
-      upgradeClient: "Please upgrade ZTools to use Font Manager",
+      upgradeClient: "Please upgrade ZTools to use Font Preview",
       invalidHostReply: "Font service did not return a valid result",
       fontListFailed: "Failed to load font list",
       fontPreviewFailed: "Failed to render font preview",
@@ -118,7 +118,7 @@ const rawT = createTranslator(
       licenseMarkdown: "### Embedded License Metadata\n\n{license}\n\n### Copyright\n\n{copyright}\n\n### Manufacturer\n\n{manufacturer}\n\n> Reflects embedded font file metadata only; please verify the official license agreement before commercial use.",
       licenseNavTitle: "Font License Info",
       openLicenseUrlAction: "Open License URL",
-      navTitle: "Font Manager",
+      navTitle: "Font Preview",
       searchPlaceholder: "Search font family or style",
       filterTooltip: "Filter by Font Info",
       filterAll: "All Fonts",

@@ -99,16 +99,60 @@ export function buildDownloadUrl(portalUrl: string, id: string, name: string): s
   return `${portalUrl}/download/${encodeURIComponent(id)}/${encodeURIComponent(name)}`
 }
 
+const VIRTUAL_OR_PROXY_NIC_PATTERN =
+  /(?:^|[\s_\-/\\(])(?:mihomo|clash|meta|sing-?box|v2ray|xray|tun\d*|tap\d*|utun\d*|wintun|wireguard|wg\d*|tailscale|zerotier|openvpn|vpn|vethernet|hyper-?v|vmware|vmnet\d*|virtualbox|vbox|wsl|docker\d*|bridge|loopback|nordlynx|cloudflarewarp|warp|hamachi)(?:$|[\s_\-/\\)])|虚拟|代理/i
+
+/** 判断 IPv4 地址是否属于常规私有局域网段（192.168/16、10/8、172.16/12） */
+function isPrivateLanIpv4(ip: string): boolean {
+  const m = ip.trim().match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/)
+  if (!m) return false
+  const a = Number(m[1])
+  const b = Number(m[2])
+  const c = Number(m[3])
+  const d = Number(m[4])
+  if (a > 255 || b > 255 || c > 255 || d > 255) return false
+  if (a === 192 && b === 168) return true
+  if (a === 10) return true
+  if (a === 172 && b >= 16 && b <= 31) return true
+  return false
+}
+
+/** 判断网卡是否命中代理 Fake-IP (198.18.0.0/15)、链路本地 (169.254.0.0/16) 或常见虚拟/代理网卡名 */
+function isVirtualOrLinkLocalInterface(iface: LanInterface): boolean {
+  const addr = iface.address.trim()
+  if (/^198\.1[89]\./.test(addr) || /^169\.254\./.test(addr)) return true
+  return VIRTUAL_OR_PROXY_NIC_PATTERN.test(iface.name.trim())
+}
+
 /**
- * 解析当前生效的广播网卡 IP：优先采用用户已选且仍在网卡列表中的地址，否则回退到宿主主网卡或首个可用网卡
+ * 解析当前生效的广播网卡 IP：
+ * - 用户主动选择且仍在网卡列表中时尊重用户选择；
+ * - 未手动选网卡时，若宿主默认 lanIp 命中 198.18.0.0/15、169.254.* 或常见代理/虚拟网卡，且列表中存在真实私网物理网卡，则优先选用物理网卡；
+ * - 否则按宿主默认网卡 -> 首个可用网卡兜底。
  */
 export function resolveActiveLanIp(status: LanShareStatus, selectedIp?: string): string {
   const candidate = typeof selectedIp === 'string' ? selectedIp.trim() : ''
   if (candidate && status.interfaces.some((iface) => iface.address === candidate)) {
     return candidate
   }
-  if (status.lanIp && status.interfaces.some((iface) => iface.address === status.lanIp)) {
-    return status.lanIp
+  const hostPrimary = status.lanIp
+    ? status.interfaces.find((iface) => iface.address === status.lanIp)
+    : undefined
+  if (hostPrimary && !isVirtualOrLinkLocalInterface(hostPrimary)) {
+    return hostPrimary.address
+  }
+  const physicalPrivate = status.interfaces.find(
+    (iface) => !isVirtualOrLinkLocalInterface(iface) && isPrivateLanIpv4(iface.address)
+  )
+  if (physicalPrivate) {
+    return physicalPrivate.address
+  }
+  const physicalAny = status.interfaces.find((iface) => !isVirtualOrLinkLocalInterface(iface))
+  if (physicalAny) {
+    return physicalAny.address
+  }
+  if (hostPrimary) {
+    return hostPrimary.address
   }
   if (status.interfaces.length > 0) {
     return status.interfaces[0].address

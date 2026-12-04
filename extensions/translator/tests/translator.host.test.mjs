@@ -119,7 +119,7 @@ test('[故障注入] 客户端翻译失败时如实返回失败，不用插件�
       const res = await translator.translateTextWithHost('Please find attached the quarterly financial report for your review.')
       assert.equal(res.ok, false)
       assert.equal(res.error, '宿主内部错误')
-      assert.match(translator.describeTranslateError(res.error), /客户端返回：宿主内部错误。当前只查客户端内置的少量中英词条/)
+      assert.match(translator.describeTranslateError(res.error), /客户端返回：宿主内部错误/)
     }
   )
 })

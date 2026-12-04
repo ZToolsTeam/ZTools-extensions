@@ -20,7 +20,7 @@ export const LocalStorage = {
     async getItem(key) {
         const bridge = getDeclarativeBridge();
         if (bridge?.storageGetItem) {
-            return await bridge.storageGetItem(key);
+            return (await bridge.storageGetItem(key));
         }
         if (typeof localStorage !== "undefined") {
             try {
@@ -119,7 +119,7 @@ export const LocalStorage = {
     async allItems() {
         const bridge = getDeclarativeBridge();
         if (bridge?.storageAll) {
-            return await bridge.storageAll();
+            return (await bridge.storageAll());
         }
         const result = {};
         if (typeof localStorage !== "undefined") {

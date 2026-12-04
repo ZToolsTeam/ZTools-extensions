@@ -4,11 +4,11 @@ const rawT = createTranslator(
   {
     'zh-CN': {
       // index.tsx
-      errPlatformUnsupported: '当前平台不支持热键侦测',
+      errPlatformUnsupported: '当前平台不支持热键侦测与速查',
       checkingPlatform: '正在确认系统平台',
       retryAction: '重试',
       // mac-service.ts
-      errUpgradeForMacHotkey: '请升级客户端后使用 Mac 热键侦测',
+      errUpgradeForMacHotkey: '请升级客户端后使用 Mac 热键侦测与速查',
       errHotkeyRequestFailed: '快捷键请求失败',
       errHotkeyUnconfirmed: '客户端未确认快捷键请求成功',
       errProbeReceiptIncomplete: '热键探测回执不完整，请重新检测',
@@ -215,7 +215,7 @@ const rawT = createTranslator(
       p13Victim: '浏览器 / 办公软件帮助与重命名辅助',
       p13Culprit: 'Snipaste / PixPin 截图触发键',
       p13Guide: '托盘右键 Snipaste / PixPin -> 首选项 -> 热键',
-      p14Victim: '自定义窗口居右分屏热键',
+      p14Victim: 'Windows 系统锁定屏幕（不可被第三方热键覆盖）',
       p14Culprit: 'Windows 系统锁定屏幕保留热键',
       p14Guide: '操作系统内核级保留热键，不支持第三方软件覆盖',
       cs1Title: '呼出系统剪贴板历史记录',
@@ -465,7 +465,7 @@ The cheatsheet lists default bindings; custom app bindings take precedence.`,
       p13Victim: 'Browser / Office Help & Rename Helper',
       p13Culprit: 'Snipaste / PixPin Screenshot Trigger',
       p13Guide: 'Right-click Snipaste / PixPin tray icon -> Preferences -> Hotkey',
-      p14Victim: 'Custom Snap Window Right Hotkey',
+      p14Victim: 'Windows Lock Screen (System Reserved)',
       p14Culprit: 'Windows Lock Screen Reserved Hotkey',
       p14Guide: 'Kernel-reserved OS shortcut; cannot be overridden by third-party apps',
       cs1Title: 'Open Clipboard History',

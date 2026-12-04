@@ -159,4 +159,16 @@ test('目录扫描传 sortBy:mtime-desc，degraded 降级响应记录单条错�
  assert.equal((await checkDroppedDirectoryPath('/tmp/my-folder',dirHost)).ok,true)
  assert.equal((await checkDroppedDirectoryPath('/tmp/report.pdf',{})).ok,false)
  assert.equal((await checkDroppedDirectoryPath('/tmp/plain-folder',{})).ok,true)
+
+ // 未授权手动粘贴目录：收到 PERMISSION_DENIED 优雅提示经系统目录选择框授权，不发起额外 filesystem_* 探测
+ const permCalls=[]
+ const permDeniedHost={transport:{call:async(method,params)=>{
+  permCalls.push([method,params])
+  return {success:false,error:{code:'PERMISSION_DENIED',message:'路径未由当前窗口授权'}}
+ }}}
+ const permRes=await checkDroppedDirectoryPath('/Users/me/PrivateDownloads',permDeniedHost)
+ assert.equal(permRes.ok,false)
+ assert.equal(permRes.errorCode,'PERMISSION_DENIED')
+ assert.match(permRes.error||'',/系统目录选择框授权/)
+ assert.deepEqual(permCalls.map(([m])=>m),['filesystem_directory_exists'])
 })

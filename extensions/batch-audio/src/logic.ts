@@ -24,8 +24,13 @@ import {
 } from './tool-runtime.js'
 import {
   collectFolderFiles,
+  isDirWithinAuthorizedDirs,
   isVolumeRoot,
+  joinOutputDirAndName,
+  normalizeDirForPrefix,
+  pickAuthorizedOutputDir,
   pickFolder,
+  probeFileExistsState,
   type FileImportOptions,
   type FileImportResult,
   type FileImportRules,
@@ -90,6 +95,8 @@ export interface AudioTranscodeSettings {
   fadeSec?: number
   /** 仅当 optionalExtensions 包含 'speed' 时生效 */
   speedFactor?: number
+  /** 已通过目录选择框获取读写授权的自定义输出目录；未传时默认写回源目录 */
+  outputDir?: string
 }
 
 export type AudioItemOutcome =
@@ -330,23 +337,32 @@ export function buildAudioTranscodeRequest(
   return payload
 }
 
-async function checkFileExists(filePath: string, hostOverride?: unknown): Promise<'exists' | 'missing' | 'unknown'> {
-  const res = await callHostTransport<unknown>('filesystem_file_exists', { path: filePath }, hostOverride)
-  if (res.ok) {
-    if (typeof res.data === 'boolean') return res.data ? 'exists' : 'missing'
-    const rec = asRecord(res.data)
-    if (typeof rec?.exists === 'boolean') return rec.exists ? 'exists' : 'missing'
-  }
-  return 'unknown'
+/** 判断目标目录是否位于已授权目录列表（自身或其子目录）内 */
+export function isAudioDirAuthorized(targetDir: string, authorizedDirs: readonly string[]): boolean {
+  return isDirWithinAuthorizedDirs(targetDir, authorizedDirs)
+}
+
+async function checkFileExists(filePath: string, hostOverride?: unknown): Promise<'exists' | 'missing' | 'denied' | 'unknown'> {
+  return probeFileExistsState((method, params) => callHostTransport<unknown>(method, params, hostOverride), filePath)
 }
 
 export async function chooseAudioOutputPath(
   sourcePath: string,
   ext: AudioContainer,
   reserved: Set<string>,
-  hostOverride?: unknown
+  hostOverride?: unknown,
+  options: { outputDir?: string; skipExistsProbe?: boolean; deniedDirs?: Set<string> } = {}
 ): Promise<string> {
-  const { dirWithSep, base } = splitAudioPath(sourcePath)
+  const { dirWithSep, dir, base } = splitAudioPath(sourcePath)
+  const fallbackSep = sourcePath.includes('/') && !sourcePath.includes('\\') ? '/' : '\\'
+  const customOutDir = options.outputDir?.trim() || ''
+  const targetDir = customOutDir || dir
+  const dirKey = normalizeDirForPrefix(targetDir)
+  const buildCandidate = (suffix: string) => {
+    const fileName = `${base}${suffix}.${ext}`
+    return customOutDir ? joinOutputDirAndName(customOutDir, fileName, fallbackSep) : `${dirWithSep}${fileName}`
+  }
+
   const key = (p: string) => p.replace(/\//g, '\\').toLowerCase()
   const sourceKey = key(sourcePath)
   const usable = (candidate: string) => !reserved.has(key(candidate)) && key(candidate) !== sourceKey
@@ -355,25 +371,64 @@ export async function chooseAudioOutputPath(
     return candidate
   }
 
-  for (let n = 1; n <= 30; n++) {
-    const suffix = n === 1 ? OUTPUT_SUFFIX : `${OUTPUT_SUFFIX}_${n}`
-    const candidate = `${dirWithSep}${base}${suffix}.${ext}`
-    if (!usable(candidate)) continue
-    const state = await checkFileExists(candidate, hostOverride)
-    if (state === 'missing') return take(candidate)
-    if (state === 'unknown') break
+  // 未授权目录或同批次已命中 PERMISSION_DENIED 的目录跳过存在性探测，避免连环刷权错日志
+  let canProbe = !options.skipExistsProbe && !(dirKey && options.deniedDirs?.has(dirKey))
+
+  if (canProbe) {
+    for (let n = 1; n <= 30; n++) {
+      const suffix = n === 1 ? OUTPUT_SUFFIX : `${OUTPUT_SUFFIX}_${n}`
+      const candidate = buildCandidate(suffix)
+      if (!usable(candidate)) continue
+      const state = await checkFileExists(candidate, hostOverride)
+      if (state === 'missing') return take(candidate)
+      if (state === 'denied') {
+        if (dirKey) options.deniedDirs?.add(dirKey)
+        canProbe = false
+        break
+      }
+      if (state === 'unknown') {
+        canProbe = false
+        break
+      }
+    }
   }
 
   const stamp = String(Date.now())
   for (let n = 1; n <= 20; n++) {
     const suffix = n === 1 ? `${OUTPUT_SUFFIX}_${stamp}` : `${OUTPUT_SUFFIX}_${stamp}_${n}`
-    const candidate = `${dirWithSep}${base}${suffix}.${ext}`
+    const candidate = buildCandidate(suffix)
     if (!usable(candidate)) continue
-    const state = await checkFileExists(candidate, hostOverride)
-    if (state === 'exists') continue
+    if (canProbe) {
+      const state = await checkFileExists(candidate, hostOverride)
+      if (state === 'exists') continue
+      if (state === 'denied') {
+        if (dirKey) options.deniedDirs?.add(dirKey)
+        canProbe = false
+      } else if (state === 'unknown') {
+        canProbe = false
+      }
+    }
     return take(candidate)
   }
   throw new Error(t('errCannotGenUniqueName'))
+}
+
+/** 通过 window_show_select_folder_dialog 引导用户选择具备递归读写授权的音频输出目录 */
+export async function pickAudioOutputDir(
+  defaultPath?: string,
+  hostOverride?: unknown
+): Promise<{ canceled: boolean; directoryPath?: string; methodUnavailable?: boolean; error?: string }> {
+  return pickAuthorizedOutputDir(
+    (method, params) => callHostTransport<unknown>(method, params, hostOverride),
+    {
+      title: t('pickOutputDirDialogTitle'),
+      defaultPath,
+      forbiddenPattern: FORBIDDEN_TARGET_PATTERN,
+      forbiddenReason: t('forbiddenReason'),
+      fallbackError: t('noFolderSelected'),
+      formatError: (res, fallback) => resolveErrorMessage(res, fallback)
+    }
+  )
 }
 
 /** 取消正在运行的音频转码任务（tool_task_cancel） */
@@ -401,7 +456,12 @@ export async function transcodeAudioFile(
   settings: AudioTranscodeSettings,
   extensions: AudioExtensionsSupport,
   reserved: Set<string>,
-  options: { taskId?: string; hostOverride?: unknown } = {}
+  options: {
+    taskId?: string
+    hostOverride?: unknown
+    authorizedOutputDirs?: readonly string[]
+    deniedDirs?: Set<string>
+  } = {}
 ): Promise<AudioItemOutcome> {
   if (!isRealElectronHost(options.hostOverride)) {
     return { status: 'failed', error: t('errHostDisconnected') }
@@ -412,10 +472,24 @@ export async function transcodeAudioFile(
   if (FORBIDDEN_TARGET_PATTERN.test(file.path)) {
     return { status: 'failed', error: t('forbiddenReason') }
   }
+  const customOutDir = settings.outputDir?.trim() || ''
+  if (customOutDir && FORBIDDEN_TARGET_PATTERN.test(customOutDir)) {
+    return { status: 'failed', error: t('forbiddenReason') }
+  }
+
+  const targetDir = customOutDir || splitAudioPath(file.path).dir
+  const skipExistsProbe =
+    options.authorizedOutputDirs !== undefined &&
+    !customOutDir &&
+    !isAudioDirAuthorized(targetDir, options.authorizedOutputDirs)
 
   let outputPath: string
   try {
-    outputPath = await chooseAudioOutputPath(file.path, settings.container, reserved, options.hostOverride)
+    outputPath = await chooseAudioOutputPath(file.path, settings.container, reserved, options.hostOverride, {
+      ...(customOutDir ? { outputDir: customOutDir } : {}),
+      skipExistsProbe,
+      deniedDirs: options.deniedDirs
+    })
   } catch (err) {
     return { status: 'failed', error: err instanceof Error ? err.message : String(err) }
   }
@@ -454,6 +528,7 @@ export async function processAudioBatch(
   extensions: AudioExtensionsSupport,
   options: {
     hostOverride?: unknown
+    authorizedOutputDirs?: readonly string[]
     shouldSkip?: (id: string) => boolean
     shouldStop?: () => boolean
     onStart?: (id: string, taskId: string) => void
@@ -462,6 +537,7 @@ export async function processAudioBatch(
 ): Promise<AudioBatchResult> {
   const result: AudioBatchResult = { completed: 0, failed: 0, cancelled: 0, outputs: [], errors: [] }
   const reserved = new Set<string>()
+  const deniedDirs = new Set<string>()
 
   for (const file of files) {
     if (options.shouldStop?.()) break
@@ -470,7 +546,9 @@ export async function processAudioBatch(
     options.onStart?.(file.id, taskId)
     const outcome = await transcodeAudioFile(file, settings, extensions, reserved, {
       taskId,
-      hostOverride: options.hostOverride
+      hostOverride: options.hostOverride,
+      authorizedOutputDirs: options.authorizedOutputDirs,
+      deniedDirs
     })
     options.onDone?.(file.id, outcome)
     if (outcome.status === 'done') {
@@ -494,7 +572,7 @@ export function createAudioImportTransport(hostOverride?: unknown): FileImportTr
 export async function pickAudioFolderWithConfirm(
   transport: FileImportTransport,
   confirmVolumeRoot: (folderPath: string) => Promise<boolean>,
-  options: FileImportOptions = {}
+  options: FileImportOptions & { onFolderAuthorized?: (folderPath: string) => void } = {}
 ): Promise<FileImportResult> {
   const folder = await pickFolder(transport, { title: t('pickFolderTitle') })
   if (options.signal?.aborted || folder.canceled) {
@@ -513,6 +591,7 @@ export async function pickAudioFolderWithConfirm(
   if (isVolumeRoot(folder.folderPath) && (!(await confirmVolumeRoot(folder.folderPath)) || options.signal?.aborted)) {
     return { files: [], ignored: 0, truncated: false, failedDirs: [], canceled: true }
   }
+  options.onFolderAuthorized?.(folder.folderPath)
   return collectFolderFiles(transport, folder.folderPath, AUDIO_IMPORT_RULES, options)
 }
 

@@ -1,7 +1,7 @@
 {
   "id": "paste-stack",
   "name": "纯文本与粘贴栈",
-  "version": "1.0.11",
+  "version": "1.0.12",
   "description": "一键清除剪贴板富文本脏格式转为纯文本；支持多项连续复制入栈、跨窗口依次顺序或倒序自动上屏粘贴",
   "author": "ZTools Team",
   "entry": "dist/index.js",
@@ -56,6 +56,18 @@
         "倒序粘贴模式",
         "lifo paste"
       ]
+    },
+    {
+      "code": "paste-stack-pop-next",
+      "explain": "从粘贴栈顺次出栈并自动粘贴下一条（支持绑定全局热键）",
+      "mode": "no-view",
+      "cmds": [
+        "顺次粘贴",
+        "粘贴下一条",
+        "出栈粘贴",
+        "paste next",
+        "pop paste"
+      ]
     }
   ],
   "targets": [
@@ -72,7 +84,7 @@
       "arch": "any"
     }
   ],
-  "minAppVersion": "1.1.8.3",
+  "minAppVersion": "1.3.1.0",
   "defaultLocale": "zh-CN",
   "i18n": {
     "en-US": {
@@ -124,6 +136,14 @@
             "lifo paste",
             "lifo stack",
             "reverse paste"
+          ]
+        },
+        "paste-stack-pop-next": {
+          "explain": "Pop and paste the next item from the paste stack (supports global hotkey)",
+          "cmds": [
+            "paste next",
+            "pop paste",
+            "next paste item"
           ]
         }
       },

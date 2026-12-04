@@ -96,7 +96,7 @@ export const HIGH_CONFLICT_HOTKEY_PRESETS: readonly HotkeyProbePreset[] = Object
   {
     id: 'hk-win-l',
     keyCombo: 'Win+L',
-    commonVictim: '自定义窗口居右分屏热键',
+    commonVictim: 'Windows 系统锁定屏幕（不可被第三方热键覆盖）',
     typicalCulprit: 'Windows 系统锁定屏幕保留热键',
     modifyGuide: '操作系统内核级保留热键，不支持第三方软件覆盖'
   }

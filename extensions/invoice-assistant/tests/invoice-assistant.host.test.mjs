@@ -189,3 +189,48 @@ test('invoice-assistant: 零假默认值铁律（未识别字段严格为 null�
     assert.equal(validZero.values.taxAmount, 0)
   }
 })
+
+test('invoice-assistant: 导出报销明细 CSV 经 window_show_save_dialog 选定路径并支持取消', async () => {
+  const { host } = makeInvoiceHost()
+  const parsed = await invoice.parseInvoiceFiles(['D:\\Inv\\zero.xml'], '', host)
+  assert.equal(parsed.invoices.length, 1)
+
+  const writeCalls = []
+  const saveCalls = []
+
+  // 1. 用户取消保存对话框：安全返回 canceled: true 且绝不触发写文件
+  const cancelHost = {
+    window_show_save_dialog: async (params) => {
+      saveCalls.push(params)
+      return { canceled: true }
+    },
+    filesystem_write_file: async (params) => {
+      writeCalls.push(params)
+      return { success: true }
+    }
+  }
+  const canceledRes = await invoice.exportInvoicesCsv(parsed.invoices, 'tpl-standard', cancelHost)
+  assert.equal(canceledRes.ok, false)
+  assert.equal(canceledRes.canceled, true)
+  assert.equal(saveCalls.length, 1)
+  assert.match(saveCalls[0].defaultPath, /^D:\\Inv\\Reimbursement_Summary_\d{8}_\d{6}\.csv$/)
+  assert.equal(writeCalls.length, 0)
+
+  // 2. 用户确认保存路径：向选定路径写入 UTF-8 BOM CSV
+  const saveHost = {
+    window_show_save_dialog: async () => ({
+      canceled: false,
+      filePath: 'D:\\Exports\\报销汇总_2026.csv'
+    }),
+    filesystem_write_file: async (params) => {
+      writeCalls.push(params)
+      return { success: true }
+    }
+  }
+  const okRes = await invoice.exportInvoicesCsv(parsed.invoices, 'tpl-standard', saveHost)
+  assert.equal(okRes.ok, true)
+  assert.equal(okRes.csvPath, 'D:\\Exports\\报销汇总_2026.csv')
+  assert.equal(writeCalls.length, 1)
+  assert.equal(writeCalls[0].path, 'D:\\Exports\\报销汇总_2026.csv')
+  assert.equal(writeCalls[0].content.startsWith('\uFEFF'), true)
+})

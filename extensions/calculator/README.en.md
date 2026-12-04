@@ -15,7 +15,7 @@ Evaluate expressions as you type with built-in scientific functions, unit conver
   - Switch among 9 categories from the dropdown to list the value in every unit of that category, labeled by measurement system (metric, US/imperial, Chinese, etc.).
   - Enter a number, scientific notation, or an expression (`3*12`); typing `5 kg` switches the category and base unit directly.
   - Copy each row with or without the unit, copy the conversion equation, set it as the base unit (`⌘/Ctrl+B`), and adjust 0–10 decimal places from the action panel.
-- RMB uppercase & Chinese numerals (`rmb uppercase` command or **RMB Uppercase...** in the calculator action panel; press `⌘/Ctrl+U` on a plain numeric result to bring it in):
+- RMB uppercase & Chinese numerals (`rmb uppercase` command or **RMB Uppercase...** in the calculator action panel; press `⌘/Ctrl+Shift+U` on a plain numeric result to bring it in):
   - Arabic numbers produce invoice-grade RMB uppercase, Chinese financial uppercase, and everyday Chinese numerals at once.
   - Chinese numerals convert back to digits, including uppercase, lowercase, invoice amounts, negatives, decimals, digit-by-digit writing, and colloquial shorthand (the standard reading is shown for verification).
   - Invoice rules can be toggled from the action panel or the rules section: the Renminbi prefix, yuan character variant, whole-amount suffix variant, whether amounts below one yuan start with zero yuan, and cent handling (exact to the cent by default with an error beyond two decimals; switch to round half up or truncate). The integer part supports up to 16 digits.

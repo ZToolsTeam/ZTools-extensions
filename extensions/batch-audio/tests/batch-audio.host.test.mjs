@@ -158,3 +158,73 @@ test('batch-audio 决策 7 降级: 旧宿主未上报 audio-filters 与 speed �
   assert.equal(sent.container, 'flac')
   assert.equal(sent.audioCodec, 'flac')
 })
+
+test('batch-audio: PERMISSION_DENIED 立即短路停止重名探测循环，未授权父目录跳过预探测，自定义输出目录正常探测', async () => {
+  // 1. 遇到 PERMISSION_DENIED 时只发 1 次 filesystem_file_exists 即短路（包括时间戳分支和同目录后续文件均不再重复调用）
+  const deniedHost = createHostStub({
+    filesystem_file_exists: () => ({
+      success: false,
+      errorCode: 'PERMISSION_DENIED',
+      error: 'Path is not authorized'
+    }),
+    tool_media_transcode_run: (params) => ({
+      taskId: params.taskId,
+      outputBytes: 1024,
+      durationMs: 100,
+      container: params.container
+    })
+  })
+  const batchRes = await batchAudio.processAudioBatch(
+    [
+      { id: 'a1', name: 'one.wav', path: 'D:\\UnauthAudio\\one.wav', parentDir: 'D:\\UnauthAudio', extension: '.wav', sizeBytes: 100 },
+      { id: 'a2', name: 'two.wav', path: 'D:\\UnauthAudio\\two.wav', parentDir: 'D:\\UnauthAudio', extension: '.wav', sizeBytes: 100 }
+    ],
+    { container: 'mp3' },
+    { audioFilters: false, speed: false },
+    { hostOverride: deniedHost }
+  )
+  assert.equal(batchRes.completed, 2)
+  assert.equal(callsOf(deniedHost, 'filesystem_file_exists').length, 1, 'PERMISSION_DENIED 后应立即短路同目录所有后续探测')
+
+  // 2. 传入 authorizedOutputDirs: [] 且未选自定义输出目录时，跳过对未授权父目录的预探测（0 次调用）
+  const skipHost = createHostStub({
+    filesystem_file_exists: () => {
+      throw new Error('不应探测未授权父目录')
+    },
+    tool_media_transcode_run: (params) => ({
+      taskId: params.taskId,
+      outputBytes: 2048,
+      durationMs: 100,
+      container: params.container
+    })
+  })
+  const skipRes = await batchAudio.processAudioBatch(
+    [{ id: 'a3', name: 'solo.wav', path: 'D:\\SingleAudio\\solo.wav', parentDir: 'D:\\SingleAudio', extension: '.wav', sizeBytes: 100 }],
+    { container: 'mp3' },
+    { audioFilters: false, speed: false },
+    { hostOverride: skipHost, authorizedOutputDirs: [] }
+  )
+  assert.equal(skipRes.completed, 1)
+  assert.equal(callsOf(skipHost, 'filesystem_file_exists').length, 0)
+
+  // 3. 指定自定义输出目录时正常执行重名避让探测
+  const existing = new Set(['d:\\outaudio\\solo_audio.mp3'])
+  const customHost = createHostStub({
+    filesystem_file_exists: ({ path: p }) => existing.has(p.toLowerCase()),
+    tool_media_transcode_run: (params) => ({
+      taskId: params.taskId,
+      outputBytes: 2048,
+      durationMs: 100,
+      container: params.container
+    })
+  })
+  const customRes = await batchAudio.processAudioBatch(
+    [{ id: 'a4', name: 'solo.wav', path: 'D:\\SingleAudio\\solo.wav', parentDir: 'D:\\SingleAudio', extension: '.wav', sizeBytes: 100 }],
+    { container: 'mp3', outputDir: 'D:\\OutAudio' },
+    { audioFilters: false, speed: false },
+    { hostOverride: customHost, authorizedOutputDirs: [] }
+  )
+  assert.equal(customRes.completed, 1)
+  assert.equal(customRes.outputs[0], 'D:\\OutAudio\\solo_audio_2.mp3')
+  assert.ok(callsOf(customHost, 'filesystem_file_exists').length >= 2)
+})

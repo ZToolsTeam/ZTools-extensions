@@ -506,13 +506,29 @@ async function mapWithConcurrency<T, R>(items: T[], limit: number, task: (item: 
   return results
 }
 
-/** 读取文件大小；宿主未授权或接口不可用时返回 null，不填默认值 */
-export async function readFileSize(transport: FileImportTransport, filePath: string): Promise<number | null> {
+function isPermissionDeniedResponse(res: { ok: boolean; error?: string; errorCode?: string }): boolean {
+  if (res.ok) return false
+  if (res.errorCode === 'PERMISSION_DENIED') return true
+  const msg = String(res.error || '')
+  return /PERMISSION_DENIED|not authorized for the current window/i.test(msg)
+}
+
+/** 读取文件大小；宿主未授权时返回 permissionDenied 标记，避免把未授权手动粘贴路径误加入有效队列 */
+async function readFileSizeWithAuth(
+  transport: FileImportTransport,
+  filePath: string
+): Promise<{ size: number | null; permissionDenied: boolean }> {
   const res = await transport('filesystem_get_file_size', { path: filePath })
-  if (!res.ok) return null
+  if (!res.ok) return { size: null, permissionDenied: isPermissionDeniedResponse(res) }
   const record = asRecord(res.data)
   const size = typeof res.data === 'number' ? res.data : Number(record?.size)
-  return Number.isFinite(size) && size >= 0 ? size : null
+  return { size: Number.isFinite(size) && size >= 0 ? size : null, permissionDenied: false }
+}
+
+/** 读取文件大小；宿主未授权或接口不可用时返回 null，不填默认值 */
+export async function readFileSize(transport: FileImportTransport, filePath: string): Promise<number | null> {
+  const { size } = await readFileSizeWithAuth(transport, filePath)
+  return size
 }
 
 function extractDialogPaths(data: unknown): string[] {
@@ -548,9 +564,14 @@ async function acceptFilePaths(
     }
     candidates.push(filePath)
   }
-  const sizes = await mapWithConcurrency(candidates, SIZE_QUERY_CONCURRENCY, (p) => readFileSize(transport, p))
+  const sizes = await mapWithConcurrency(candidates, SIZE_QUERY_CONCURRENCY, (p) => readFileSizeWithAuth(transport, p))
   candidates.forEach((filePath, index) => {
-    const size = sizes[index] ?? null
+    const info = sizes[index]
+    if (info?.permissionDenied) {
+      result.failedDirs.push({ path: filePath, error: fileImportStrings().authExpired })
+      return
+    }
+    const size = info?.size ?? null
     if (resolved.skipEmptyFiles && size === 0) {
       result.ignored += 1
       return
@@ -624,16 +645,20 @@ export async function pickFolderFiles(
   return { ...collected, folderPath: picked.folderPath }
 }
 
-async function probeIsDirectory(transport: FileImportTransport, p: string): Promise<boolean> {
+async function probeIsDirectory(
+  transport: FileImportTransport,
+  p: string
+): Promise<{ isDir: boolean; permissionDenied: boolean }> {
   const res = await transport('filesystem_directory_exists', { path: p })
-  if (!res.ok) return false
+  if (!res.ok) return { isDir: false, permissionDenied: isPermissionDeniedResponse(res) }
   const record = asRecord(res.data)
-  return res.data === true || record?.exists === true
+  return { isDir: res.data === true || record?.exists === true, permissionDenied: false }
 }
 
 /**
  * 展开拖入 / 粘贴的路径：文件夹按规则收集其中的文件，单个文件按同一规则过滤，结果去重。
  * knownDirectories 为宿主确认的文件夹列表；不提供时（旧版客户端）逐个向宿主查询是否为文件夹。
+ * 若手动粘贴路径未获窗口授权（PERMISSION_DENIED），立即终止对该路径的二次探测并记入 failedDirs 引导用户重新授权。
  */
 export async function expandInputPaths(
   transport: FileImportTransport,
@@ -646,9 +671,21 @@ export async function expandInputPaths(
   const known = options.knownDirectories ? new Set(options.knownDirectories.map(pathKey)) : null
   const result = emptyResult()
   const plainFiles: string[] = []
+  let permissionDeniedCount = 0
   for (const p of list) {
     if (options.signal?.aborted) return abortedResult()
-    const isDir = known ? known.has(pathKey(p)) : await probeIsDirectory(transport, p)
+    let isDir = false
+    if (known) {
+      isDir = known.has(pathKey(p))
+    } else {
+      const probed = await probeIsDirectory(transport, p)
+      if (probed.permissionDenied) {
+        permissionDeniedCount += 1
+        result.failedDirs.push({ path: p, error: fileImportStrings().authExpired })
+        continue
+      }
+      isDir = probed.isDir
+    }
     if (!isDir) {
       plainFiles.push(p)
       continue
@@ -682,6 +719,9 @@ export async function expandInputPaths(
     seen.add(key)
     return true
   })
+  if (result.files.length === 0 && (permissionDeniedCount > 0 || result.failedDirs.some((d) => d.error === fileImportStrings().authExpired))) {
+    result.error = fileImportStrings().authExpired
+  }
   return result
 }
 
@@ -956,4 +996,93 @@ export function summarizeImport(
     title: s.noImportableFilesTitle,
     message: [supportedText ? s.supportedFormats(supportedText) : '', ...notes].filter(Boolean).join(s.noteSep) || undefined
   }
+}
+
+/** 归一化目录路径用于同前缀授权判定（统一大小写与反斜杠） */
+export function normalizeDirForPrefix(dirPath: string): string {
+  const normalized = String(dirPath || '').trim().replace(/\//g, '\\')
+  if (!normalized) return ''
+  if (/^[A-Za-z]:\\?$/.test(normalized)) return `${normalized[0]!.toLowerCase()}:\\`
+  if (normalized === '\\') return '\\'
+  return normalized.replace(/\\+$/, '').toLowerCase()
+}
+
+/** 判断目标目录是否位于已授权目录列表（自身或其子目录）内 */
+export function isDirWithinAuthorizedDirs(targetDir: string, authorizedDirs: readonly string[]): boolean {
+  const target = normalizeDirForPrefix(targetDir)
+  if (!target || authorizedDirs.length === 0) return false
+  for (const rawAuth of authorizedDirs) {
+    const auth = normalizeDirForPrefix(rawAuth)
+    if (!auth) continue
+    if (target === auth) return true
+    const prefix = auth.endsWith('\\') ? auth : `${auth}\\`
+    if (target.startsWith(prefix)) return true
+  }
+  return false
+}
+
+/** 将目录路径与文件名按原路径分隔符风格安全拼接 */
+export function joinOutputDirAndName(dir: string, fileName: string, fallbackSep: string): string {
+  const trimmed = dir.trim()
+  if (!trimmed) return fileName
+  const sep = trimmed.includes('\\') ? '\\' : trimmed.includes('/') ? '/' : fallbackSep
+  const cleaned = trimmed === '/' || /^[A-Za-z]:[\\/]$/.test(trimmed) ? trimmed : trimmed.replace(/[\\/]+$/, '')
+  return cleaned.endsWith('\\') || cleaned.endsWith('/') ? `${cleaned}${fileName}` : `${cleaned}${sep}${fileName}`
+}
+
+export type FileExistsProbeState = 'exists' | 'missing' | 'denied' | 'unknown'
+
+/** 探测文件是否存在，明确区分 missing 与 PERMISSION_DENIED 供批量输出目录短路止损 */
+export async function probeFileExistsState(
+  transport: FileImportTransport,
+  filePath: string
+): Promise<FileExistsProbeState> {
+  const res = await transport('filesystem_file_exists', { path: filePath })
+  if (!res.ok) {
+    return isPermissionDeniedResponse(res) || /permission denied|access denied/i.test(String(res.error || ''))
+      ? 'denied'
+      : 'unknown'
+  }
+  if (typeof res.data === 'boolean') return res.data ? 'exists' : 'missing'
+  const rec = asRecord(res.data)
+  return rec && typeof rec.exists === 'boolean' ? (rec.exists ? 'exists' : 'missing') : 'unknown'
+}
+
+export interface PickOutputDirOptions {
+  title: string
+  defaultPath?: string
+  forbiddenPattern?: RegExp
+  forbiddenReason?: string
+  fallbackError?: string
+  formatError?: (res: { ok: boolean; error?: string; errorCode?: string; errorDetails?: Record<string, unknown> }, fallback: string) => string
+}
+
+/** 弹出系统选择文件夹对话框获取具备递归读写授权的输出目录，并兼容旧宿主方法缺失状态 */
+export async function pickAuthorizedOutputDir(
+  transport: FileImportTransport,
+  options: PickOutputDirOptions
+): Promise<{ canceled: boolean; directoryPath?: string; methodUnavailable?: boolean; error?: string }> {
+  const params: Record<string, unknown> = { title: options.title }
+  if (options.defaultPath?.trim()) params.defaultPath = options.defaultPath.trim()
+  const res = await transport('window_show_select_folder_dialog', params)
+  if (!res.ok) {
+    const combined = `${res.errorCode || ''} ${res.error || ''}`
+    if (/METHOD_NOT_AVAILABLE|NOT_SUPPORTED|METHOD_NOT_FOUND|CHANNEL_NOT_IMPLEMENTED/i.test(combined)) {
+      return { canceled: false, methodUnavailable: true }
+    }
+    const fallback = options.fallbackError || fileImportStrings().noFolderSelected
+    const error = options.formatError ? options.formatError(res, fallback) : friendlyFileError(res, fallback)
+    return { canceled: false, error }
+  }
+  const rec = asRecord(res.data)
+  if (!rec || rec.canceled === true) return { canceled: true }
+  const dir =
+    (typeof rec.folderPath === 'string' && rec.folderPath.trim()) ||
+    (typeof rec.filePath === 'string' && rec.filePath.trim()) ||
+    (Array.isArray(rec.filePaths) && typeof rec.filePaths[0] === 'string' ? rec.filePaths[0].trim() : '')
+  if (!dir) return { canceled: true }
+  if (options.forbiddenPattern && options.forbiddenPattern.test(dir)) {
+    return { canceled: false, error: options.forbiddenReason || fileImportStrings().protectedSystemDir }
+  }
+  return { canceled: false, directoryPath: dir }
 }

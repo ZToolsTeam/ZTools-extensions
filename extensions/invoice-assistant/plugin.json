@@ -1,8 +1,8 @@
 {
   "id": "invoice-assistant",
   "name": "发票助手",
-  "description": "通过宿主文档、归档薄原语与本地 OCR 编排四类电子发票输入：XML/OFD 结构化解析、PDF 文本提取、图片扫描件 OCR 与合并报销单 PDF；未识别字段一律返回 null 并标示未识别支持人工补录，支持发票号查重、金额 0 合法校验与导出报销明细 CSV",
-  "version": "2.0.0",
+  "description": "支持导入 XML、OFD、PDF 与扫描图片四类电子发票：自动解析结构化字段、识别扫描件内容并合并报销单 PDF；未识别字段自动标记以便人工补录，支持发票号查重、0 元票据校验与导出报销明细 CSV",
+  "version": "2.0.1",
   "minAppVersion": "1.3.0.4",
   "author": "ZTools Team",
   "entry": "dist/index.js",
@@ -48,16 +48,6 @@
       ]
     },
     {
-      "code": "invoice-rename",
-      "explain": "按模板复制规范命名的电子发票副本",
-      "mode": "view",
-      "cmds": [
-        "发票重命名",
-        "发票改名",
-        "归档重命名"
-      ]
-    },
-    {
       "code": "invoice-travel",
       "explain": "差旅交通与住宿发票筛选",
       "mode": "view",
@@ -96,7 +86,7 @@
   "i18n": {
     "en-US": {
       "name": "Invoice Assistant",
-      "description": "Import XML, OFD, PDF, and scanned image e-invoices via host document/archive primitives and local OCR. Keeps unrecognized fields strictly null for manual review, detects duplicates, merges reimbursement PDFs, and exports CSV summaries.",
+      "description": "Import XML, OFD, PDF, and scanned image e-invoices with local OCR. Marks unrecognized fields for manual review, detects duplicates, merges reimbursement PDFs, and exports CSV summaries.",
       "keywords": [
         "invoice",
         "fapiao",
@@ -121,14 +111,6 @@
             "reimbursement",
             "expense report",
             "invoice summary"
-          ]
-        },
-        "invoice-rename": {
-          "explain": "Copy e-invoices with standardized filenames using templates",
-          "cmds": [
-            "rename invoice",
-            "invoice archive",
-            "invoice naming"
           ]
         },
         "invoice-travel": {

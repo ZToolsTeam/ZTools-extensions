@@ -232,3 +232,67 @@ test('定位成功提示使用对应平台的文件管理器名称', async () =>
   assert.equal((await mgr.showInExplorer(item('a.png'))).message, '已在访达中定位: a.png')
   assert.equal((await mgr.showInExplorer({ ...item('b.png'), path: 'C:\\x\\b.png' })).message, '已在资源管理器中定位: b.png')
 })
+
+test('loadPreviewDataUrl：30 分钟授权过期触发 PERMISSION_DENIED 时静默重扫续签并恢复；续签仍失败给出双语过期提示', async () => {
+  const content = png(640, 480)
+  let renewed = false
+  host.ipc.screenshots_scan = async () => {
+    renewed = true
+    return [{ id: 'screenshot-expired.png', filename: 'expired.png', path: `${DIR}/expired.png`, size: 2048, createdAt: 1, modifiedAt: 2, pinned: false }]
+  }
+  host.ipc.filesystem_read_file = async ({ path: p }) => {
+    if (p === `${DIR}/expired.png` && renewed) return { success: true, content, size: 2048 }
+    throw fail(DENIED, 'PERMISSION_DENIED')
+  }
+
+  const mgr = new ScreenshotsManager()
+  const okRes = await mgr.loadPreviewDataUrl(item('expired.png'))
+  assert.equal(okRes.ok, true, '静默触发 screenshots_scan 续签后应成功加载预览')
+  assert.equal(okRes.dataUrl, `data:image/png;base64,${content}`)
+  assert.equal(calls('screenshots_scan').length, 1)
+
+  // 若续签后依旧 PERMISSION_DENIED，返回清晰双语提示
+  host.ipcCalls.length = 0
+  const stillDenied = await mgr.loadPreviewDataUrl(item('still-locked.png'))
+  assert.equal(stillDenied.ok, false)
+  assert.match(stillDenied.reason, /截图访问授权已过期/)
+  assert.match(stillDenied.reason, /刷新列表重试/)
+})
+
+test('deleteScreenshot：非缓存目录截图严禁兜底调 filesystem_delete_file，只允许走 shell_trash_item', async () => {
+  const mgr = new ScreenshotsManager()
+  const nonCacheCapture = item('region_saved.png', {
+    path: 'C:\\Users\\me\\Pictures\\Screenshots\\region_saved.png',
+    source: 'capture'
+  })
+
+  host.ipc.screenshots_delete = async () => ({
+    success: false,
+    error: 'NOT_IN_SCAN: 不在扫描索引中',
+    errorCode: 'NOT_IN_SCAN'
+  })
+  let fsDeleteCalled = false
+  host.ipc.filesystem_delete_file = async () => {
+    fsDeleteCalled = true
+    return { success: true }
+  }
+  const trashedPaths = []
+  host.ipc.shell_trash_item = async ({ fullPath }) => {
+    trashedPaths.push(fullPath)
+    return { success: true }
+  }
+
+  const res = await mgr.deleteScreenshot(nonCacheCapture)
+  assert.equal(res.success, true)
+  assert.equal(fsDeleteCalled, false, '非缓存目录截图严禁兜底调用 filesystem_delete_file')
+  assert.deepEqual(trashedPaths, [nonCacheCapture.path], '非缓存目录截图应走 shell_trash_item 移入回收站')
+
+  // 确认位于缓存目录的本次截屏仍走 filesystem_delete_file
+  const cacheCapture = item('temp_cap.png', {
+    path: 'C:\\Users\\me\\AppData\\Local\\ZTools\\Cache\\main\\temp_cap.png',
+    source: 'capture'
+  })
+  const cacheRes = await mgr.deleteScreenshot(cacheCapture)
+  assert.equal(cacheRes.success, true)
+  assert.equal(fsDeleteCalled, true)
+})

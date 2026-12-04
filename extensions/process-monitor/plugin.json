@@ -1,17 +1,22 @@
 {
   "id": "process-monitor",
-  "name": "进程监控",
-  "description": "查看本机进程的 CPU 与内存占用、查询本地端口被哪个进程占用，可定位程序文件，确认后结束进程",
-  "version": "2.0.14",
+  "name": "进程与端口监控",
+  "description": "查看本机进程的 CPU 与内存占用、本地端口占用与进程联网连接（TCP/UDP 公网/局域网/回环审计），可定位程序文件并确认后结束进程",
+  "version": "2.1.0",
   "minAppVersion": "1.1.8.0",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
   "category": [
-    "系统工具"
+    "系统工具",
+    "网络工具"
   ],
-  "categoryId": "system",
+  "categoryId": [
+    "system",
+    "network"
+  ],
   "keywords": [
+    "进程与端口监控",
     "进程监控",
     "任务管理器",
     "结束进程",
@@ -23,6 +28,14 @@
     "杀掉程序",
     "端口占用",
     "查端口",
+    "进程联网",
+    "网络连接",
+    "联网监控",
+    "外联审计",
+    "TCP连接",
+    "UDP连接",
+    "network connections",
+    "flow-guard",
     "port",
     "process",
     "kill",
@@ -66,6 +79,20 @@
         "8080",
         "3000"
       ]
+    },
+    {
+      "code": "network-connections",
+      "explain": "查看本机各进程 TCP / UDP 联网连接、公网外联与监听端点审计",
+      "cmds": [
+        "进程联网",
+        "网络连接",
+        "联网监控",
+        "外联审计",
+        "TCP连接",
+        "UDP连接",
+        "network connections",
+        "flow-guard"
+      ]
     }
   ],
   "permissions": [
@@ -94,7 +121,7 @@
   "i18n": {
     "en-US": {
       "name": "Process & Port Monitor",
-      "description": "Inspect CPU and memory usage by process, look up which process owns a local port, reveal executables in folder, and terminate processes after confirmation.",
+      "description": "Inspect CPU and memory usage by process, look up local port bindings, audit per-process TCP/UDP network connections (public, LAN, loopback), reveal executables, and terminate processes after confirmation.",
       "keywords": [
         "process",
         "port",
@@ -113,6 +140,11 @@
         "process monitor",
         "port lookup",
         "kill port",
+        "network connections",
+        "tcp",
+        "udp",
+        "outbound audit",
+        "flow-guard",
         "top",
         "pid",
         "activity monitor"
@@ -141,6 +173,16 @@
             "free port",
             "8080",
             "3000"
+          ]
+        },
+        "network-connections": {
+          "explain": "Audit active TCP/UDP network connections and public outbound endpoints per process",
+          "cmds": [
+            "network connections",
+            "tcp connections",
+            "udp connections",
+            "outbound audit",
+            "flow-guard"
           ]
         }
       },

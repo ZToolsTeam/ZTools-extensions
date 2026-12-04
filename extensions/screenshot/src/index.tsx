@@ -15,13 +15,15 @@ import React, {
   Icon,
   Color,
   showToast,
+  showHUD,
   Toast,
   Clipboard,
   confirmAlert,
   useLocale,
   useState,
   useMemo,
-  useEffect
+  useEffect,
+  useRef
 } from "@ztools/declarative-ui";
 import { t } from "./i18n.js";
 import {
@@ -34,12 +36,19 @@ import {
   defaultScreenshotsManager,
   ScreenshotsManager,
   INITIAL_SCREENSHOTS,
+  DEFAULT_SCREENSHOT_CAPTURE_PREFS,
+  loadScreenshotCapturePrefs,
+  saveScreenshotCapturePrefs,
+  type ScreenshotToolbarMode,
+  type ScreenshotCopyAfterCapture,
   buildScreenshotDetailMarkdown,
   fileManagerName,
   type ScreenshotPreviewState,
   getAuthorizeFolderActionTitle,
   formatScreenshotSize,
   isOcrSupported,
+  resolveScreenshotRowIcon,
+  SCREENSHOT_THUMBNAIL_BATCH_SIZE,
   trashName
 } from "./screenshots-service.js";
 import { isRealElectronHost } from "./native-ipc.js";
@@ -160,12 +169,20 @@ export function ScreenshotDetailView({
               title={t("actionCopyOcr")}
               icon={Icon.Text}
               onAction={async () => {
-                const res = await defaultScreenshotsManager.copyOcrText(item);
+                const res = await manager.copyOcrText(item);
                 if (res.success && res.ocrText) await Clipboard.copy(res.ocrText);
                 await toastResult(res);
               }}
             />
           ) : null}
+          <Action
+            title={t("actionPinToScreen")}
+            icon={Icon.Window}
+            shortcut={{ modifiers: ["ctrl", "alt"], key: "p" }}
+            onAction={async () => {
+              await toastResult(await manager.pinScreenshotToScreen(item));
+            }}
+          />
         </ActionPanel>
       }
     />
@@ -185,19 +202,47 @@ export function ScreenshotsCommand() {
   const [scanFailures, setScanFailures] = useState<ScreenshotScanFailure[]>([]);
   const [searchText, setSearchText] = useState("");
   const [category, setCategory] = useState<ScreenshotCategory>("all");
-  const [copyAfterCapture, setCopyAfterCapture] = useState<"copy" | "none">("copy");
+  const [toolbarMode, setToolbarMode] = useState<ScreenshotToolbarMode>(DEFAULT_SCREENSHOT_CAPTURE_PREFS.toolbarMode);
+  const [copyAfterCapture, setCopyAfterCapture] = useState<ScreenshotCopyAfterCapture>(DEFAULT_SCREENSHOT_CAPTURE_PREFS.copyAfterCapture);
+  const prefsDirtyRef = useRef(false);
   const [refreshCount] = useState(0);
+  const [thumbnailEpoch, setThumbnailEpoch] = useState(0);
+  const [thumbnails, setThumbnails] = useState<Record<string, string | null>>({});
   const [, setSelectedId] = useState<string | null>(null);
 
-  const applyList = (list: ScreenshotItem[]) => {
+  const applyList = (list: ScreenshotItem[], resetThumbnails = false) => {
     const nextList = list.length > 0 ? list : isRealElectronHost() ? [] : [...INITIAL_SCREENSHOTS];
     setScanError("");
     setScanFailures(defaultScreenshotsManager.getScanFailures());
     setItems(nextList);
-    // 重新扫描后只保留仍存在的勾选项
+    // 重新扫描后只保留仍存在的勾选项与缩略图缓存
     const alive = new Set(nextList.map((s) => s.id));
     setCheckedIds((prev) => prev.filter((id) => alive.has(id)));
+    if (resetThumbnails) {
+      setThumbnails({});
+      setThumbnailEpoch((epoch) => epoch + 1);
+    } else {
+      setThumbnails((prev) => {
+        const next: Record<string, string | null> = {};
+        for (const s of nextList) {
+          if (s.id in prev) next[s.id] = prev[s.id];
+        }
+        return next;
+      });
+    }
   };
+
+  useEffect(() => {
+    let active = true;
+    void loadScreenshotCapturePrefs().then((prefs) => {
+      if (!active || prefsDirtyRef.current) return;
+      setToolbarMode(prefs.toolbarMode);
+      setCopyAfterCapture(prefs.copyAfterCapture);
+    });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     let active = true;
@@ -214,9 +259,49 @@ export function ScreenshotsCommand() {
     };
   }, [refreshCount]);
 
+  useEffect(() => {
+    if (!isRealElectronHost() || items.length === 0) return;
+    let active = true;
+    const initial: Record<string, string | null> = {};
+    const toLoad: ScreenshotItem[] = [];
+    for (const item of items) {
+      const cached = defaultScreenshotsManager.getCachedThumbnail(item);
+      if (cached !== undefined) {
+        initial[item.id] = cached;
+      } else {
+        toLoad.push(item);
+      }
+    }
+    if (Object.keys(initial).length > 0) {
+      setThumbnails((prev) => ({ ...prev, ...initial }));
+    }
+    if (toLoad.length === 0) return;
+
+    void (async () => {
+      for (let i = 0; i < toLoad.length; i += SCREENSHOT_THUMBNAIL_BATCH_SIZE) {
+        if (!active) return;
+        const batch = toLoad.slice(i, i + SCREENSHOT_THUMBNAIL_BATCH_SIZE);
+        try {
+          const loaded = await defaultScreenshotsManager.loadThumbnails(batch);
+          if (!active) return;
+          setThumbnails((prev) => ({ ...prev, ...loaded }));
+        } catch {
+          if (!active) return;
+          const fallbackBatch: Record<string, null> = {};
+          for (const item of batch) fallbackBatch[item.id] = null;
+          setThumbnails((prev) => ({ ...prev, ...fallbackBatch }));
+        }
+      }
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [items, thumbnailEpoch]);
+
   const reloadScreenshots = (force = false) => {
     setIsLoading(true);
-    defaultScreenshotsManager.loadScreenshots(force).then(applyList).catch((error) => {
+    defaultScreenshotsManager.loadScreenshots(force).then((list) => applyList(list, force)).catch((error) => {
       const message = error instanceof Error ? error.message : String(error);
       setScanError(message);
       void showToast({ style: Toast.Style.Failure, title: t("scanFailedToast"), message });
@@ -227,6 +312,36 @@ export function ScreenshotsCommand() {
 
   const handleCaptureScreenNow = async () => {
     const res = await defaultScreenshotsManager.captureScreenNow({ copyToClipboard: copyAfterCapture === "copy" });
+    if (res.screenshot) reloadScreenshots(false);
+    await toastResult(res);
+  };
+
+  const handleToolbarModeChange = (val: string) => {
+    const next: ScreenshotToolbarMode = val === "quick" ? "quick" : "toolbar";
+    prefsDirtyRef.current = true;
+    setToolbarMode(next);
+    void saveScreenshotCapturePrefs({ toolbarMode: next, copyAfterCapture });
+  };
+
+  const handleCopyAfterCaptureChange = (val: string) => {
+    const next: ScreenshotCopyAfterCapture = val === "none" ? "none" : "copy";
+    prefsDirtyRef.current = true;
+    setCopyAfterCapture(next);
+    void saveScreenshotCapturePrefs({ toolbarMode, copyAfterCapture: next });
+  };
+
+  const handleCaptureRegion = async () => {
+    const res = await defaultScreenshotsManager.captureRegionScreen({
+      copyToClipboard: copyAfterCapture === "copy",
+      restoreWindow: true,
+      showToolbar: toolbarMode === "toolbar",
+      autoFinishOnSelect: toolbarMode === "quick"
+    });
+    if (res.canceled) {
+      // 用户主动取消不算失败，且禁止使用 Animated（加载态永不自动关闭），统一走自动消散的 HUD 轻提示
+      await showHUD(res.message);
+      return;
+    }
     if (res.screenshot) reloadScreenshots(false);
     await toastResult(res);
   };
@@ -290,6 +405,10 @@ export function ScreenshotsCommand() {
     } catch (err: unknown) {
       await showToast(Toast.Style.Failure, t("ocrFailedToast"), errorText(err));
     }
+  };
+
+  const handlePinToScreen = async (item: ScreenshotItem) => {
+    await toastResult(await defaultScreenshotsManager.pinScreenshotToScreen(item));
   };
 
   const handleShowInExplorer = async (item: ScreenshotItem) => {
@@ -403,6 +522,12 @@ export function ScreenshotsCommand() {
           onAction={() => handleCopyOcr(item)}
         />
       ) : null}
+      <Action
+        title={t("actionPinToScreen")}
+        icon={Icon.Window}
+        shortcut={{ modifiers: ["ctrl", "alt"], key: "p" }}
+        onAction={() => handlePinToScreen(item)}
+      />
       <Action.Push
         title={t("actionViewPreview")}
         icon={Icon.Eye}
@@ -473,9 +598,7 @@ export function ScreenshotsCommand() {
           setCheckedIds(checkedIds.filter((id) => id !== item.id));
         }
       },
-      icon: {
-        source: Icon.Image
-      },
+      icon: resolveScreenshotRowIcon(thumbnails[item.id]),
       accessories: [
         ...(sizeRatio === null ? [] : [{
           progress: {
@@ -507,11 +630,21 @@ export function ScreenshotsCommand() {
             }),
         actions: [
           {
+            id: "capture-region",
+            label: t("btnCaptureRegion"),
+            title: t("actionCaptureRegion"),
+            icon: Icon.Maximize,
+            style: "primary",
+            onAction: () => {
+              void handleCaptureRegion();
+            }
+          },
+          {
             id: "capture-now",
             label: t("btnCaptureNow"),
             title: t("actionCaptureNow"),
             icon: Icon.Camera,
-            style: "primary",
+            style: "secondary",
             onAction: () => {
               void handleCaptureScreenNow();
             }
@@ -533,11 +666,22 @@ export function ScreenshotsCommand() {
         subtitle: t("wbSubtitle"),
         fields: [
           {
+            id: "wb-toolbar-mode",
+            label: t("wbToolbarModeLabel"),
+            type: "select",
+            value: toolbarMode,
+            onChange: handleToolbarModeChange,
+            options: [
+              { label: t("wbOptToolbar"), value: "toolbar" },
+              { label: t("wbOptQuick"), value: "quick" }
+            ]
+          },
+          {
             id: "wb-post-action",
             label: t("wbPostActionLabel"),
             type: "select",
             value: copyAfterCapture,
-            onChange: (val) => setCopyAfterCapture(val === "none" ? "none" : "copy"),
+            onChange: handleCopyAfterCaptureChange,
             options: [
               { label: t("wbOptCopy"), value: "copy" },
               { label: t("wbOptNone"), value: "none" }
@@ -589,6 +733,11 @@ export function ScreenshotsCommand() {
       actions={
         <ActionPanel title={t("globalActionsTitle")}>
           <Action
+            title={t("actionCaptureRegion")}
+            icon={Icon.Maximize}
+            onAction={handleCaptureRegion}
+          />
+          <Action
             title={t("actionCaptureNow")}
             icon={Icon.Camera}
             onAction={handleCaptureScreenNow}
@@ -625,6 +774,7 @@ export function ScreenshotsCommand() {
             id={item.id}
             title={item.filename}
             subtitle={item.dimensions}
+            icon={resolveScreenshotRowIcon(thumbnails[item.id])}
             accessories={[
               ...(item.pinned ? [{ tag: t("tagPinned") }] : []),
               { text: item.formattedSize },
@@ -660,5 +810,35 @@ export function ScreenshotsCommand() {
     </List>
   );
 }
+
+/**
+ * 全局热键直达框选区域截图（no-view 子命令 capture-region）
+ */
+export async function captureRegion(hostOverride?: unknown): Promise<ScreenshotActionResult> {
+  const prefs = await loadScreenshotCapturePrefs();
+  const res = await defaultScreenshotsManager.captureRegionScreen(
+    {
+      copyToClipboard: prefs.copyAfterCapture === "copy",
+      restoreWindow: false,
+      showToolbar: prefs.toolbarMode === "toolbar",
+      autoFinishOnSelect: prefs.toolbarMode === "quick"
+    },
+    hostOverride
+  );
+  if (res.canceled) {
+    await showHUD(res.message);
+    return res;
+  }
+  if (res.success) {
+    await showHUD(res.message);
+    return res;
+  }
+  await toastResult(res);
+  return res;
+}
+
+export const commands = {
+  "capture-region": captureRegion
+};
 
 export default ScreenshotsCommand;

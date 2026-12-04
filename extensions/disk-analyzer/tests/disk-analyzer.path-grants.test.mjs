@@ -257,3 +257,30 @@ test('错误说明边界：只有错误码时不显示码；未知错误原样�
   assert.equal(res.ok, false)
   assert.equal(host.ipcCalls.some(([m]) => m === 'shell_trash_item'), false)
 })
+
+test('盘符根与系统目录扫描失败时绝不回落未授权的 filesystem_get_directory_contents', async () => {
+  installGrantHost()
+  let fsListCalls = 0
+  host.ipc.filesystem_get_directory_contents = async () => {
+    fsListCalls += 1
+    throw Object.assign(new Error('PERMISSION_DENIED'), { code: 'PERMISSION_DENIED' })
+  }
+  host.ipc.system_search_files = async ({ query }) => {
+    const dir = String(query || '').slice(4)
+    if (dir === '/' || dir.endsWith('/Desktop')) {
+      throw Object.assign(new Error('PERMISSION_DENIED'), { code: 'PERMISSION_DENIED' })
+    }
+    return {
+      files: [{ name: 'big-video.mp4', path: BIG, size: 600 * 1024 * 1024, mtime: 1_700_000_000, is_dir: false }],
+      subdirs: [],
+      total_matches: 1,
+      truncated: false,
+      visited_entries: 1
+    }
+  }
+  const { fetchDiskAnalysisSnapshot } = await import('../dist/logic.js')
+  const snap = await fetchDiskAnalysisSnapshot()
+  assert.equal(fsListCalls, 0, '未授权盘符根或系统目录扫描失败不得回落 filesystem_get_directory_contents')
+  assert.ok(snap.failedScans.length > 0)
+  assert.equal(snap.files.length, 1)
+})

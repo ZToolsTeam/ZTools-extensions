@@ -9,7 +9,7 @@
 
 import { getLocale } from '@ztools/declarative-ui'
 import { t } from './i18n.js'
-import { resolveErrorMessage } from './error-i18n.js'
+import { extractErrorCode, extractHostCode, resolveErrorMessage } from './error-i18n.js'
 import {
   asRecord,
   callHostTransport,
@@ -494,20 +494,60 @@ export async function getRecordingStatus(hostOverride?: unknown): Promise<Record
   return { ok: true, recording, sessions }
 }
 
-async function recordingsDirExists(videosDir: string, hostOverride?: unknown): Promise<boolean | null> {
-  if (!videosDir) return null
+function isPermissionDeniedResult(res: {
+  error?: string
+  errorCode?: string
+  errorDetails?: Record<string, unknown>
+}): boolean {
+  const code = extractErrorCode(res).toUpperCase()
+  const hostCode = extractHostCode(res).toUpperCase()
+  if (code === 'PERMISSION_DENIED' || code === 'EACCES' || code === 'EPERM' || hostCode === 'PERMISSION_DENIED' || hostCode === 'EACCES' || hostCode === 'EPERM') {
+    return true
+  }
+  const raw = String(res.error || '')
+  // i18n-allow: legacy host fallback
+  return /\b(?:PERMISSION_DENIED|EACCES|EPERM)\b|permission denied|access denied/i.test(raw) || /未由当前窗口授权|路径未授权|拒绝访问/.test(raw)
+}
+
+/** 每次列出/刷新录像目录前主动续签 system_get_path('videos') 的 30 分钟结果授权 */
+async function refreshVideosDirGrant(fallbackVideosDir: string, hostOverride?: unknown): Promise<string> {
+  const fallback = String(fallbackVideosDir || '').trim()
+  try {
+    const refreshed = String((await getRealSystemPath('videos', hostOverride)) || '').trim()
+    if (refreshed) return refreshed
+  } catch (err) {
+    // 宿主暂不可用或未模拟 system_get_path 时回退已传入路径，后续由实际读取统一汇报错误
+    void err
+  }
+  return fallback
+}
+
+async function recordingsDirExists(
+  videosDir: string,
+  hostOverride?: unknown
+): Promise<{ exists: boolean | null; permissionError?: string }> {
+  if (!videosDir) return { exists: null }
   const res = await callHostTransport<unknown>('filesystem_get_directory_contents', { path: videosDir }, hostOverride)
-  if (!res.ok) return null
+  if (!res.ok) {
+    if (isPermissionDeniedResult(res)) {
+      return {
+        exists: null,
+        permissionError: resolveErrorMessage(res, t('videosDirPermissionDenied'))
+      }
+    }
+    return { exists: null }
+  }
   const filesField = asRecord(res.data)?.files
   const list: unknown[] | null = Array.isArray(res.data) ? res.data : Array.isArray(filesField) ? filesField : null
-  if (!list) return null
+  if (!list) return { exists: null }
   const target = RECORDINGS_FOLDER_NAME.toLowerCase()
-  return list.some((entry) => {
+  const exists = list.some((entry) => {
     if (!entry || typeof entry !== 'object') return false
     const e = entry as Record<string, unknown>
     const isDir = Boolean(e.isDirectory ?? e.isDir ?? e.is_dir)
     return isDir && baseNameOf(String(e.name ?? '')).toLowerCase() === target
   })
+  return { exists }
 }
 
 export async function listRecordingFiles(
@@ -518,9 +558,15 @@ export async function listRecordingFiles(
   const dir = String(saveDir || '').trim()
   if (!dir) return { files: [], partial: false, missing: false, error: t('noVideosFolder') }
 
-  if (videosDir && comparablePath(dir) === comparablePath(resolveRecordingsDir(videosDir))) {
-    const exists = await recordingsDirExists(String(videosDir || '').trim(), hostOverride)
-    if (exists === false) return { files: [], partial: false, missing: true }
+  // 主动续签 system_get_path('videos') 的 30 分钟结果授权，防止缓存的 videosDir 过期后报 PERMISSION_DENIED
+  const activeVideosDir = await refreshVideosDirGrant(videosDir, hostOverride)
+
+  if (activeVideosDir && comparablePath(dir) === comparablePath(resolveRecordingsDir(activeVideosDir))) {
+    const check = await recordingsDirExists(activeVideosDir, hostOverride)
+    if (check.permissionError) {
+      return { files: [], partial: false, missing: false, error: check.permissionError }
+    }
+    if (check.exists === false) return { files: [], partial: false, missing: true }
   }
 
   const res = await callHostTransport<unknown>(
@@ -528,7 +574,10 @@ export async function listRecordingFiles(
     { query: `dir:${dir}`, limit: RECORDING_SCAN_LIMIT, sortBy: 'mtime-desc' },
     hostOverride
   )
-  if (!res.ok) return { files: [], partial: false, missing: false, error: resolveErrorMessage(res, t('readSaveDirFailed')) }
+  if (!res.ok) {
+    const fallback = isPermissionDeniedResult(res) ? t('videosDirPermissionDenied') : t('readSaveDirFailed')
+    return { files: [], partial: false, missing: false, error: resolveErrorMessage(res, fallback) }
+  }
   const data = asRecord(res.data)
   const rawFiles = data?.files
   if (!data || !Array.isArray(rawFiles)) {
@@ -950,6 +999,69 @@ export async function transcodeRecording(
     }
   } finally {
     if (activeTaskId === taskId) activeTaskId = ''
+  }
+}
+
+export interface SelectRecordRegionResult {
+  ok: boolean
+  canceled?: boolean
+  region?: CaptureRegion
+  displayId?: string
+  error?: string
+}
+
+/** 唤起宿主跨平台屏幕区域框选（screen_select_region），取消时不视为错误 */
+export async function selectRecordRegion(hostOverride?: unknown): Promise<SelectRecordRegionResult> {
+  const res = await callHostTransport<unknown>(
+    'screen_select_region',
+    { restoreWindow: true },
+    hostOverride
+  )
+  if (!res.ok) {
+    return {
+      ok: false,
+      error: resolveErrorMessage(res, t('selectRegionFailedTitle'))
+    }
+  }
+  const data = asRecord(res.data)
+  if (!data) {
+    return { ok: false, error: t('hostInvalidResult', { method: 'screen_select_region' }) }
+  }
+  if (data.canceled === true || data.cancelled === true) {
+    return { ok: false, canceled: true }
+  }
+  if (data.ok === false) {
+    return {
+      ok: false,
+      error: resolveErrorMessage(data, t('selectRegionFailedTitle'))
+    }
+  }
+  const rect = asRecord(data.rect)
+  const x = parseFiniteNumber(rect?.x)
+  const y = parseFiniteNumber(rect?.y)
+  const width = parseFiniteNumber(rect?.width)
+  const height = parseFiniteNumber(rect?.height)
+  if (x === null || y === null || width === null || height === null || width <= 0 || height <= 0) {
+    return { ok: false, error: t('invalidRegionConfig') }
+  }
+  const rawScale = parseFiniteNumber(data.scaleFactor)
+  const scaleFactor = rawScale !== null && rawScale > 0 && rawScale <= 8 ? rawScale : 1
+  const displayId =
+    typeof data.displayId === 'string' && data.displayId.trim()
+      ? data.displayId.trim()
+      : typeof data.displayId === 'number' && Number.isFinite(data.displayId)
+        ? String(data.displayId)
+        : undefined
+  return {
+    ok: true,
+    region: {
+      x: Math.round(x),
+      y: Math.round(y),
+      width: Math.round(width),
+      height: Math.round(height),
+      scaleFactor
+    },
+    ...(displayId ? { displayId } : {})
   }
 }
 

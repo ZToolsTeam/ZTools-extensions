@@ -5,7 +5,7 @@ import React, {
 import {
   addCustomScanDir, cancelMacProjects, CUSTOM_SCAN_DIRS_STORAGE_KEY, describeOpenError,
   filterMacProjects, mergeProjectsWithCustom, normalizeCustomScanDirs, normalizePinnedProjectIds,
-  openMacProject, openPathInSystem, openProjectWithOtherEditor, OTHER_EDITORS,
+  normalizeProjectPath, openMacProject, openPathInSystem, openProjectWithOtherEditor, OTHER_EDITORS,
   PINNED_PROJECTS_STORAGE_KEY, projectOperationId, removeCustomScanDir, revealMacProjectInFolder,
   scanCustomScanDirs, scanMacProjects, selectCustomScanFolder, sortProjectsWithPinned,
   togglePinnedProjectId, type MacProject, type MacProjectsReport, type OtherEditorId
@@ -64,14 +64,17 @@ function AddCustomScanDirForm({ onAdd }: { onAdd: (dirPath: string) => Promise<b
 
 function CustomScanDirsView({
   initialDirs,
+  unauthorizedDirs = [],
   onChange
 }: {
   initialDirs: string[]
+  unauthorizedDirs?: string[]
   onChange: (nextDirs: string[]) => void
 }) {
   useLocale()
   const { push } = useNavigation()
   const [dirs, setDirs] = useState<string[]>(initialDirs)
+  const [unauthNormSet, setUnauthNormSet] = useState<Set<string>>(() => new Set(unauthorizedDirs.map(d => normalizeProjectPath(d) || d)))
   const [query, setQuery] = useState('')
   const alive = useRef(true)
 
@@ -114,12 +117,48 @@ function CustomScanDirsView({
     }
   }
 
+  const reauthorizeDir = async (dirPath: string) => {
+    try {
+      const folderPath = await selectCustomScanFolder(t('scanDirsReauthDialogTitle'), dirPath)
+      if (!folderPath || !alive.current) return
+      const oldNorm = normalizeProjectPath(dirPath) || dirPath
+      const nextNorm = normalizeProjectPath(folderPath) || folderPath
+      let nextDirs = dirs
+      if (oldNorm !== nextNorm) {
+        const replaced = dirs.map(d => ((normalizeProjectPath(d) || d) === oldNorm ? folderPath : d))
+        nextDirs = normalizeCustomScanDirs(replaced)
+        await LocalStorage.setItem(CUSTOM_SCAN_DIRS_STORAGE_KEY, nextDirs)
+      }
+      if (alive.current) {
+        setDirs(nextDirs)
+        setUnauthNormSet(prev => {
+          const nextSet = new Set(prev)
+          nextSet.delete(oldNorm)
+          nextSet.delete(nextNorm)
+          return nextSet
+        })
+        onChange(nextDirs)
+        await showToast({ style: Toast.Style.Success, title: t('scanDirsReauthSuccess'), message: folderPath })
+      }
+    } catch (e) {
+      if (alive.current) {
+        await showToast({ style: Toast.Style.Failure, title: t('scanDirsReauthFailed'), message: e instanceof Error ? e.message : String(e) })
+      }
+    }
+  }
+
   const removeDir = async (dirPath: string) => {
     const next = removeCustomScanDir(dirs, dirPath)
     try {
       await LocalStorage.setItem(CUSTOM_SCAN_DIRS_STORAGE_KEY, next)
       if (alive.current) {
+        const oldNorm = normalizeProjectPath(dirPath) || dirPath
         setDirs(next)
+        setUnauthNormSet(prev => {
+          const nextSet = new Set(prev)
+          nextSet.delete(oldNorm)
+          return nextSet
+        })
         onChange(next)
         await showToast({ style: Toast.Style.Success, title: t('scanDirsRemoved'), message: dirPath })
       }
@@ -156,21 +195,34 @@ function CustomScanDirsView({
       }}
       actions={globalActions}
     >
-      {filtered.map(dir => (
-        <List.Item
-          key={dir}
-          id={`custom-dir:${dir}`}
-          title={dir}
-          icon={Icon.Folder}
-          accessories={[{ tag: t('tagCustomDir') }]}
-          actions={
-            <ActionPanel>
-              <Action title={t('scanDirsRemove')} icon={Icon.Trash} style={Action.Style.Destructive} onAction={() => removeDir(dir)} />
-              <Action.CopyToClipboard title={t('actionCopyPath')} content={dir} shortcut={{ modifiers: ['ctrl', 'shift'], key: 'c' }} />
-            </ActionPanel>
-          }
-        />
-      ))}
+      {filtered.map(dir => {
+        const needsReauth = unauthNormSet.has(normalizeProjectPath(dir) || dir)
+        return (
+          <List.Item
+            key={dir}
+            id={`custom-dir:${dir}`}
+            title={dir}
+            subtitle={needsReauth ? t('scanDirsReauthItemSub') : undefined}
+            icon={Icon.Folder}
+            accessories={[
+              ...(needsReauth ? [{ tag: t('tagNeedsReauth') }] : []),
+              { tag: t('tagCustomDir') }
+            ]}
+            actions={
+              <ActionPanel>
+                {needsReauth && (
+                  <Action title={t('actionReauthorizeDir')} icon={Icon.Folder} onAction={() => reauthorizeDir(dir)} />
+                )}
+                <Action title={t('scanDirsRemove')} icon={Icon.Trash} style={Action.Style.Destructive} onAction={() => removeDir(dir)} />
+                {!needsReauth && (
+                  <Action title={t('actionReauthorizeDir')} icon={Icon.Folder} onAction={() => reauthorizeDir(dir)} />
+                )}
+                <Action.CopyToClipboard title={t('actionCopyPath')} content={dir} shortcut={{ modifiers: ['ctrl', 'shift'], key: 'c' }} />
+              </ActionPanel>
+            }
+          />
+        )
+      })}
       {!filtered.length && (
         <List.EmptyView
           title={t('scanDirsEmptyTitle')}
@@ -191,6 +243,7 @@ export default function MacProjectsCommand({ featureCode, platform = 'macos' }: 
   const [customDirs, setCustomDirs] = useState<string[]>([])
   const [customProjects, setCustomProjects] = useState<MacProject[]>([])
   const [customWarnings, setCustomWarnings] = useState<string[]>([])
+  const [unauthorizedCustomDirs, setUnauthorizedCustomDirs] = useState<string[]>([])
   const customDirsRef = useRef<string[]>([])
   const alive = useRef(true), guard = useRef(false), pending = useRef<string | null>(null), pendingAction = useRef<'scan' | 'open' | null>(null), cancelled = useRef(false)
 
@@ -199,6 +252,7 @@ export default function MacProjectsCommand({ featureCode, platform = 'macos' }: 
     if (alive.current) {
       setCustomProjects(res.projects)
       setCustomWarnings(res.warnings)
+      setUnauthorizedCustomDirs(res.unauthorizedDirs)
     }
   }
 
@@ -216,6 +270,7 @@ export default function MacProjectsCommand({ featureCode, platform = 'macos' }: 
         setReport(data)
         setCustomProjects(customRes.projects)
         setCustomWarnings(customRes.warnings)
+        setUnauthorizedCustomDirs(customRes.unauthorizedDirs)
       }
     } catch (e) {
       if (alive.current && !cancelled.current) {
@@ -327,10 +382,54 @@ export default function MacProjectsCommand({ featureCode, platform = 'macos' }: 
     }
   }
 
+  const reauthorizeCustomDir = async (dirPath: string) => {
+    try {
+      const folderPath = await selectCustomScanFolder(t('scanDirsReauthDialogTitle'), dirPath)
+      if (!folderPath || !alive.current) return
+      const currentDirs = customDirsRef.current
+      const oldNorm = normalizeProjectPath(dirPath) || dirPath
+      const nextNorm = normalizeProjectPath(folderPath) || folderPath
+      let nextDirs = currentDirs
+      if (oldNorm !== nextNorm) {
+        const replaced = currentDirs.map(d => ((normalizeProjectPath(d) || d) === oldNorm ? folderPath : d))
+        nextDirs = normalizeCustomScanDirs(replaced)
+        await LocalStorage.setItem(CUSTOM_SCAN_DIRS_STORAGE_KEY, nextDirs)
+        customDirsRef.current = nextDirs
+        if (alive.current) setCustomDirs(nextDirs)
+      }
+      if (alive.current) {
+        await showToast({ style: Toast.Style.Success, title: t('scanDirsReauthSuccess'), message: folderPath })
+        await refreshCustomProjects(nextDirs)
+      }
+    } catch (e) {
+      if (alive.current) {
+        await showToast({ style: Toast.Style.Failure, title: t('scanDirsReauthFailed'), message: e instanceof Error ? e.message : String(e) })
+      }
+    }
+  }
+
+  const removeCustomDirFromMain = async (dirPath: string) => {
+    const nextDirs = removeCustomScanDir(customDirsRef.current, dirPath)
+    try {
+      await LocalStorage.setItem(CUSTOM_SCAN_DIRS_STORAGE_KEY, nextDirs)
+      customDirsRef.current = nextDirs
+      if (alive.current) {
+        setCustomDirs(nextDirs)
+        await showToast({ style: Toast.Style.Success, title: t('scanDirsRemoved'), message: dirPath })
+        await refreshCustomProjects(nextDirs)
+      }
+    } catch (e) {
+      if (alive.current) {
+        await showToast({ style: Toast.Style.Failure, title: t('scanDirsSaveFailed'), message: e instanceof Error ? e.message : String(e) })
+      }
+    }
+  }
+
   const openManageScanDirs = () => {
     push(
       <CustomScanDirsView
         initialDirs={customDirs}
+        unauthorizedDirs={unauthorizedCustomDirs}
         onChange={nextDirs => {
           customDirsRef.current = nextDirs
           if (alive.current) {
@@ -401,11 +500,28 @@ export default function MacProjectsCommand({ featureCode, platform = 'macos' }: 
         <Action title={hideMissing ? t('actionShowMissing') : t('actionHideMissing')} icon={Icon.Eye} onAction={() => setHideMissing(!hideMissing)} />
       </ActionPanel>} />
     })}
-    {!rows.length && !busy && <List.Item id="empty" title={error || (mergedProjects.length ? t('emptyNoMatch') : t('emptyNoHistory'))} subtitle={error ? t('emptyErrorSub') : t('emptyDefaultSub')}
+    {!rows.length && !busy && !unauthorizedCustomDirs.length && <List.Item id="empty" title={error || (mergedProjects.length ? t('emptyNoMatch') : t('emptyNoHistory'))} subtitle={error ? t('emptyErrorSub') : t('emptyDefaultSub')}
       actions={<ActionPanel>
         <Action title={t('actionRescan')} icon={Icon.ArrowClockwise} onAction={() => scan()} />
         <Action title={manageScanDirsTitle} icon={Icon.Folder} onAction={openManageScanDirs} />
       </ActionPanel>} />}
+    {unauthorizedCustomDirs.map((dir, index) => (
+      <List.Item
+        key={`unauth-${dir}`}
+        id={`unauthorized-dir-${index}`}
+        title={t('scanDirsReauthItemTitle', { dir })}
+        subtitle={t('scanDirsReauthItemSub')}
+        icon={Icon.Folder}
+        accessories={[{ tag: t('tagNeedsReauth') }]}
+        actions={
+          <ActionPanel>
+            <Action title={t('actionReauthorizeDir')} icon={Icon.Folder} onAction={() => reauthorizeCustomDir(dir)} />
+            <Action title={t('scanDirsRemove')} icon={Icon.Trash} style={Action.Style.Destructive} onAction={() => removeCustomDirFromMain(dir)} />
+            <Action title={manageScanDirsTitle} icon={Icon.Folder} onAction={openManageScanDirs} />
+          </ActionPanel>
+        }
+      />
+    ))}
     {allWarnings.map((warning, index) => <List.Item key={index} id={`warning-${index}`} title={t('warningPartialHistory')} subtitle={warning} />)}
   </List>
 }

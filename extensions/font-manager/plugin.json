@@ -1,7 +1,7 @@
 {
   "id": "font-manager",
-  "name": "字体管理",
-  "version": "1.0.10",
+  "name": "字体预览",
+  "version": "1.0.11",
   "description": "检索本机已安装字体，输入文字查看真实字形，查看字体文件附带的许可与版权说明。",
   "author": "ZTools Team",
   "category": [
@@ -35,6 +35,7 @@
       "code": "font-manager-all",
       "explain": "检索并预览本机全部已安装字体",
       "cmds": [
+        "看字体",
         "字体管理",
         "字体预览",
         "系统字体",
@@ -64,7 +65,7 @@
   "defaultLocale": "zh-CN",
   "i18n": {
     "en-US": {
-      "name": "Font Manager",
+      "name": "Font Preview",
       "description": "Search installed system fonts, preview custom text with live glyphs, and inspect embedded license and copyright metadata.",
       "keywords": [
         "fonts",
@@ -124,6 +125,7 @@
     }
   ],
   "keywords": [
+    "本机字体",
     "字体管理",
     "看字体",
     "预览字体",

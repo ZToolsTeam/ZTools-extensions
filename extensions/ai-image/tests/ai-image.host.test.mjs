@@ -485,3 +485,73 @@ test('ai-image: 输出文件名规则（Windows / POSIX 路径、无扩展名、
   assert.equal(aiImage.isAiImageOutputFile(`photo_4x_${STAMP}_2.jpg`), true)
   assert.equal(aiImage.isAiImageOutputFile('photo_2x.png'), false)
 })
+
+test('ai-image: PERMISSION_DENIED 短路同目录后续探测，未授权父目录且未设输出目录时跳过预探测', async () => {
+  const stampNow = new Date(2026, 9, 28, 16, 45, 10)
+  // 1. 同一未授权目录下多张图首次命中 PERMISSION_DENIED 后立即短路，后续图片不再重复探测
+  await withRealElectronWindow(
+    {
+      filesystem_file_exists: () => ({
+        success: false,
+        errorCode: 'PERMISSION_DENIED',
+        error: 'Path is not authorized for current window'
+      }),
+      dllplugin_call: ({ params }) => hostSuccess(params)
+    },
+    async calls => {
+      const res = await aiImage.executeAiImageBatch(
+        [makeFile('D:\\UnauthDir\\p1.png'), makeFile('D:\\UnauthDir\\p2.png')],
+        BASIC,
+        undefined,
+        stampNow
+      )
+      assert.equal(res.ok, true)
+      assert.equal(res.processedCount, 2)
+      const existsCalls = calls.filter(c => c.channel === 'filesystem_file_exists')
+      assert.equal(existsCalls.length, 1, '命中 PERMISSION_DENIED 后应立即短路同目录后续重名探测')
+    }
+  )
+
+  // 2. 传入 authorizedOutputDirs: [] 且未指定 outputDir 时，零 filesystem_file_exists 调用
+  await withRealElectronWindow(
+    {
+      filesystem_file_exists: () => {
+        throw new Error('不应探测未授权父目录')
+      },
+      dllplugin_call: ({ params }) => hostSuccess(params)
+    },
+    async calls => {
+      const res = await aiImage.executeAiImageBatch(
+        [makeFile('D:\\SingleOnly\\s1.png')],
+        BASIC,
+        undefined,
+        stampNow,
+        { authorizedOutputDirs: [] }
+      )
+      assert.equal(res.ok, true)
+      assert.equal(calls.filter(c => c.channel === 'filesystem_file_exists').length, 0)
+    }
+  )
+
+  // 3. 指定自定义 outputDir 时，应正常执行重名探测避让
+  const customStamp = '20261028-164510'
+  const existing = new Set([`D:\\CustomOut\\s2_2x_${customStamp}.png`])
+  await withRealElectronWindow(
+    {
+      filesystem_file_exists: ({ path: p }) => existsReply(existing.has(p)),
+      dllplugin_call: ({ params }) => hostSuccess(params)
+    },
+    async calls => {
+      const res = await aiImage.executeAiImageBatch(
+        [makeFile('D:\\SingleOnly\\s2.png')],
+        { ...BASIC, outputDir: 'D:\\CustomOut' },
+        undefined,
+        stampNow,
+        { authorizedOutputDirs: [] }
+      )
+      assert.equal(res.ok, true)
+      assert.equal(res.outputs[0].outputPath, `D:\\CustomOut\\s2_2x_${customStamp}_2.png`)
+      assert.ok(calls.filter(c => c.channel === 'filesystem_file_exists').length >= 1)
+    }
+  )
+})

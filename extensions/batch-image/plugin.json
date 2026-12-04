@@ -1,8 +1,8 @@
 {
   "id": "batch-image",
-  "name": "图片压缩与工具",
+  "name": "图片批量处理",
   "description": "通过宿主图像与文档薄原语提供单图深度检查与批量图片处理：单图查看尺寸、色彩空间与完整 EXIF/GPS 标签、一键抹除隐私 EXIF、转 Base64 复制、生成 ICO/Favicon；多图批量压缩、缩放、改格式（PNG/JPG/WebP/AVIF/BMP）与真实嵌图合并为 PDF，输出绝不覆盖原图",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "minAppVersion": "1.3.0.4",
   "author": "ZTools Team",
   "entry": "dist/index.js",
@@ -17,6 +17,8 @@
     "productivity"
   ],
   "keywords": [
+    "图片批量处理",
+    "图片压缩与转换",
     "image",
     "compress",
     "exif",
@@ -118,7 +120,7 @@
   "defaultLocale": "zh-CN",
   "i18n": {
     "en-US": {
-      "name": "Batch Image & Inspector",
+      "name": "Batch Image Toolkit",
       "description": "Inspect single images (dimensions, color space, EXIF/GPS tags, strip EXIF, copy Base64, generate ICO/Favicon) and batch compress, resize, convert (PNG/JPG/WebP/AVIF/BMP), or embed multiple images into a PDF via host thin primitives without overwriting originals.",
       "keywords": [
         "image",
@@ -146,7 +148,7 @@
           "cmds": [
             "compress image",
             "image inspector",
-            "strip exif",
+            "batch strip exif",
             "image metadata"
           ]
         },

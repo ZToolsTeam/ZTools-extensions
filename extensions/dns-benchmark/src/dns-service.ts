@@ -73,6 +73,31 @@ function nextDnsOperationId(): string {
   return `dns_${Date.now()}_${dnsOpSeq}`
 }
 
+/** 生成用于测速与取消追踪的唯一操作 ID */
+export function createDnsOperationId(): string {
+  return nextDnsOperationId()
+}
+
+/** 静默取消宿主中正在进行的 DNS 测速/操作（常用于组件卸载或重跑抢占） */
+export async function cancelDnsOperation(
+  operationId: string,
+  hostOverride?: unknown
+): Promise<void> {
+  if (!operationId) return
+  try {
+    await callHostTransport<Record<string, unknown>>(
+      'dns_benchmark',
+      {
+        action: 'cancel',
+        operationId
+      },
+      hostOverride
+    )
+  } catch {
+    // 卸载取消属于静默清理，宿主不支持或已结束时忽略异常避免产生未处理拒绝
+  }
+}
+
 /** 缓存最近一次 list 返回的网卡静态 DNS，用于乐观并发校验（expectedServers） */
 const cachedServiceServers = new Map<string, string[]>()
 
@@ -161,7 +186,8 @@ export function sortAndMarkDnsItems(
 export async function runDnsBenchmark(
   activeDnsList: readonly string[] = [],
   hostOverride?: unknown,
-  presets: readonly DnsProviderPreset[] = getPublicDnsPresets()
+  presets: readonly DnsProviderPreset[] = getPublicDnsPresets(),
+  operationId?: string
 ): Promise<{ items: DnsBenchmarkItem[]; fastestDns: DnsBenchmarkItem | null; allTimeout: boolean }> {
   const uniqueServers: string[] = []
   const seen = new Set<string>()
@@ -179,7 +205,7 @@ export async function runDnsBenchmark(
     'dns_benchmark',
     {
       action: 'benchmark',
-      operationId: nextDnsOperationId(),
+      operationId: operationId || nextDnsOperationId(),
       servers: uniqueServers.slice(0, 40)
     },
     hostOverride

@@ -1,6 +1,6 @@
 {
   "name": "@ztools/plugin-pdf",
-  "version": "1.0.0",
+  "version": "2.1.1",
   "description": "提取 PDF 中未压缩的文字并导出为 TXT 或 HTML",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

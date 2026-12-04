@@ -1,5 +1,5 @@
 import React from "@ztools/declarative-ui";
-import { List, ActionPanel, Action, Icon, Clipboard, showToast, Toast, useLocale } from "@ztools/declarative-ui";
+import { List, ActionPanel, Action, Icon, Clipboard, showHUD, showToast, Toast, useLocale } from "@ztools/declarative-ui";
 import { useState, useMemo } from "@ztools/declarative-ui";
 import {
   SystemActionItem,
@@ -44,7 +44,7 @@ async function runAction(item: SystemActionItem): Promise<void> {
   const title = item.title;
   const res = await executeSystemAction(item);
   if (res.canceled) {
-    await showToast({ style: Toast.Style.Animated, title: t("canceledTitle"), message: t("canceledMessage", { title }) });
+    await showHUD(t("canceledTitle"));
     return;
   }
   await showToast(
@@ -82,20 +82,27 @@ function renderActionPanel(item: SystemActionItem, title: string) {
     );
   }
 
-  if (item.timeoutSeconds !== undefined && item.equivalentCommand) {
+  if (item.equivalentCommand) {
     const cmd = item.equivalentCommand;
+    const isCancel = item.id === "cancel-shutdown";
     return (
       <ActionPanel title={title}>
         <Action
-          title={t("actionConfirm", { title })}
-          icon={Icon.ExclamationMark}
+          title={item.destructive || item.timeoutSeconds !== undefined ? t("actionConfirm", { title }) : title}
+          icon={item.destructive || item.timeoutSeconds !== undefined ? Icon.ExclamationMark : Icon.Checkmark}
           onAction={() => runAction(item)}
         />
         <Action
-          title={t("copyEquivalentCmdAction")}
+          title={isCancel ? t("copyCancelCmdAction") : t("copyEquivalentCmdAction")}
           icon={Icon.Clipboard}
           shortcut={{ modifiers: ["ctrl"], key: "return" }}
-          onAction={() => copyWithToast(cmd, t("copiedCmdTitle"), cmd)}
+          onAction={() =>
+            copyWithToast(
+              cmd,
+              isCancel ? t("copiedCancelCmdTitle") : t("copiedCmdTitle"),
+              isCancel ? t("copiedCancelCmdMessage") : cmd
+            )
+          }
         />
       </ActionPanel>
     );

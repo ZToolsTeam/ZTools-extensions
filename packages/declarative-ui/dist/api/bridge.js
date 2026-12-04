@@ -12,8 +12,11 @@ export function getDeclarativeBridge() {
     if (customBridge) {
         return customBridge;
     }
-    if (typeof globalThis !== "undefined" && globalThis.__ZTOOLS_RAYCAST_BRIDGE__) {
-        return globalThis.__ZTOOLS_RAYCAST_BRIDGE__;
+    const globalScope = typeof globalThis !== "undefined"
+        ? globalThis
+        : undefined;
+    if (globalScope?.__ZTOOLS_RAYCAST_BRIDGE__) {
+        return globalScope.__ZTOOLS_RAYCAST_BRIDGE__;
     }
     return null;
 }

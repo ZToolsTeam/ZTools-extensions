@@ -532,6 +532,9 @@ async function readHostFileHead(
     hostOverride
   );
   if (!res.ok) {
+    if (classifyHostFileError(res) === "permission") {
+      return { ok: false, error: t("errPreviewPermissionDenied") };
+    }
     return { ok: false, error: resolveErrorMessage(res, t("errHostDeniedRead")) };
   }
   const content = res.data?.content;
@@ -571,17 +574,25 @@ export async function getFileQuickLook(
     try {
       if (hostOverride || isRealElectronHost()) {
         // 只列直接子项（子目录在前），不能用 dir: 扫描的深层 Top-N 大文件冒充文件夹内容
-        const { entries, partial, error } = await listDirectChildren(file.path, hostOverride);
+        const direct = await listDirectChildren(file.path, hostOverride);
+        if (direct.empty === true) {
+          return {
+            path: file.path,
+            name: file.name,
+            isDir: true,
+            size: file.size,
+            mtime: file.mtime,
+            category,
+            previewType: "directory",
+            dirEntries: [],
+            totalLines: 0,
+            truncated: false,
+            partial: false
+          };
+        }
+        const { entries, partial, error } = direct;
         if (error && !(partial && error === DIRECTORY_EMPTY_OR_UNREADABLE)) {
-          if (error !== DIRECTORY_EMPTY_OR_UNREADABLE) throw new Error(error);
-          // 索引无结果不能证明目录为空；用已授权的目录读取确认，失败则保留真实原因。
-          const listing = await callHostTransport<{ success?: boolean; files?: unknown[] } | unknown[]>(
-            "filesystem_get_directory_contents", { path: file.path }, hostOverride
-          );
-          if (!listing.ok) throw new Error(resolveErrorMessage(listing, t("errDirCannotRead")));
-          const data = listing.data;
-          const files = Array.isArray(data) ? data : data?.success !== false ? data?.files : undefined;
-          if (!Array.isArray(files) || files.length !== 0) throw new Error(t("errDirReadUnconfirmed"));
+          throw new Error(error);
         }
         {
           const dirEntries = entries.slice(0, 25).map((e) => ({
@@ -604,6 +615,10 @@ export async function getFileQuickLook(
         }
       }
     } catch (err: unknown) {
+      const friendlyError =
+        classifyHostFileError(err) === "permission"
+          ? t("errPreviewPermissionDenied")
+          : t("errDirReadWithReason", { error: resolveErrorMessage(err, t("errDirCannotRead")) });
       return {
         path: file.path,
         name: file.name,
@@ -612,7 +627,7 @@ export async function getFileQuickLook(
         mtime: file.mtime,
         category,
         previewType: "error",
-        error: t("errDirReadWithReason", { error: errorText(err) })
+        error: friendlyError
       };
     }
 
@@ -983,17 +998,21 @@ export async function loadCommonFolders(hostOverride?: unknown): Promise<CommonF
 }
 
 /**
- * 探测本机真实挂载磁盘分区用于左侧盘符范围导航
+ * 探测本机真实挂载磁盘分区用于左侧盘符范围导航（经 system_list_volumes 枚举全部真实挂载卷）
  */
 export async function loadMountedVolumes(hostOverride?: unknown): Promise<VolumeScope[]> {
   if (!hostOverride && !isRealElectronHost()) return [];
-  const drives = await probeRealDiskDrives(["C", "D", "E", "F", "G", "H", "I", "J"], hostOverride);
+  const drives = await probeRealDiskDrives(undefined, hostOverride);
   return drives.map((d) => {
     const isPosix = d.drive.startsWith("/");
+    const volumePath = isPosix ? d.drive : `${d.drive}\\`;
+    const rawLabel = (d.label || "").trim();
+    // 宿主或共享层无卷标时会回填路径本身，此处统一回退到默认本地化磁盘标签避免重复展示盘符
+    const isFallbackPath = !rawLabel || rawLabel === d.drive || rawLabel === volumePath;
     return {
-      path: isPosix ? d.drive : `${d.drive}\\`,
-      label: t("navDriveDefaultLabel"),
-      fileSystem: "",
+      path: volumePath,
+      label: isFallbackPath ? t("navDriveDefaultLabel") : rawLabel,
+      fileSystem: (d.fileSystem || "").trim(),
       totalBytes: d.totalBytes,
       availableBytes: d.availableBytes
     };

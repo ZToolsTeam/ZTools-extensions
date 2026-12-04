@@ -16,7 +16,8 @@ export const SYSTEM_ACTION_ZH_KEYWORDS: Readonly<Record<string, readonly string[
   "volume-down": ["调低音量", "音量减", "小声"],
   "toggle-hidden-files": ["隐藏文件", "显示隐藏文件"],
   "empty-trash": ["清空回收站"],
-  "toggle-caffeinate": ["防休眠", "防止熄屏", "常亮"]
+  "toggle-caffeinate": ["防休眠", "防止熄屏", "常亮"],
+  "toggle-dark-mode": ["暗黑模式", "深色模式", "浅色模式", "深浅色切换", "外观切换", "主题切换"]
 });
 
 /** 生成动态或预设定时关机的中文检索词条 */

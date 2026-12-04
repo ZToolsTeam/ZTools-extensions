@@ -13,18 +13,19 @@ test.beforeEach(() => {
 
 test('i18n: 中英文热切换实时更新列表与表单全部文案，英文模式下无中文残留', async () => {
   const view = await mount(MemoCommand)
-  assert.equal(view.items()[0].props.title, '还没有便签')
+  assert.equal(view.items().length, 0)
+  assert.equal(view.emptyView().props.title, '还没有便签')
   assert.match(String(view.tree().props.searchBarPlaceholder), /搜索便签/)
 
   // 运行时热切换至 en-US
   setRuntimeLocale('en-US')
   await tick()
-  assert.equal(view.items()[0].props.title, 'No notes yet')
+  assert.equal(view.emptyView().props.title, 'No notes yet')
   assert.match(String(view.tree().props.searchBarPlaceholder), /Search note titles/i)
   assert.ok(!/[\u4e00-\u9fa5]/.test(view.text()), `en-US list should not contain CJK: ${view.text()}`)
 
   // 打开新建表单并验证英文提示与空提交校验
-  await view.run(view.item('empty'), 'New Note')
+  await view.run(null, 'New Note')
   const form = await mountPushed(host)
   assert.equal(form.tree().props.navigationTitle, 'New Note')
   await form.run(null, 'Save')

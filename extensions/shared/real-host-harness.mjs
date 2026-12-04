@@ -19,9 +19,12 @@ import { mount, tick } from './test-harness.mjs'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(__dirname, '../..')
 const MAIN_OUT = path.join(REPO_ROOT, 'electron-client/out/main')
+const CONTRACTS_OUT = path.join(REPO_ROOT, 'electron-client/out/contracts')
 
 // 独立公开插件仓（ZTools-extensions）不含 electron-client 编译产物，仅主仓 monorepo 环境装配真实 Electron 主进程服务
-export const HAS_REAL_ELECTRON_HOST = fs.existsSync(path.join(MAIN_OUT, 'services/file-system-service.js'))
+export const HAS_REAL_ELECTRON_HOST =
+  fs.existsSync(path.join(MAIN_OUT, 'services/file-system-service.js')) &&
+  fs.existsSync(path.join(CONTRACTS_OUT, 'method-params.js'))
 export const REAL_HOST_SKIP_REASON = HAS_REAL_ELECTRON_HOST
   ? false
   : 'Skipped outside monorepo: electron-client/out/main build output is not available'
@@ -35,8 +38,10 @@ let listSystemVolumes
 let FolderSyncService
 let NativePathAccessAdapter
 let resolvePathAccessBroker
+let validateMethodParams
 
 if (HAS_REAL_ELECTRON_HOST) {
+  ;({ validateMethodParams } = await import(new URL(`file:///${path.join(CONTRACTS_OUT, 'method-params.js').replace(/\\/g, '/')}`)))
   ;({ FileSystemService } = await import(new URL(`file:///${path.join(MAIN_OUT, 'services/file-system-service.js').replace(/\\/g, '/')}`)))
   ;({ BuiltinPluginHostService } = await import(new URL(`file:///${path.join(MAIN_OUT, 'services/builtin-plugin-host-service.js').replace(/\\/g, '/')}`)))
   ;({ SidecarManager } = await import(new URL(`file:///${path.join(MAIN_OUT, 'services/sidecar-manager.js').replace(/\\/g, '/')}`)))
@@ -165,6 +170,8 @@ export function createRealHost(options = {}) {
 
   async function dispatchRealMethod(method, params = {}) {
     ipcCalls.push([method, params])
+    // 严格复用主进程真实契约校验，防止测试替身绕过参数校验导致线上报错
+    validateMethodParams(method, params)
     switch (method) {
       case 'system_list_volumes': {
         if (options.volumesOverride) {
@@ -207,13 +214,24 @@ export function createRealHost(options = {}) {
       }
       case 'window_show_open_dialog': {
         const next = dialogQueues.openFiles.shift()
-        if (!next || next.canceled) return { canceled: true, filePaths: [] }
+        if (!next || next.canceled) return { canceled: true }
         const filePaths = Array.isArray(next.filePaths) ? next.filePaths : [next]
         // 100% 真实宿主行为：showOpenDialog 调用 grantOpenPath（只签发 read: true, write: false！）
-        for (const p of filePaths) {
-          await files.grantOpenPath(p, caller)
+        const fileUrls = await Promise.all(filePaths.map((p) => files.grantOpenPath(p, caller)))
+        if (filePaths.length === 1) {
+          return {
+            canceled: false,
+            filePath: filePaths[0],
+            ...(fileUrls[0] ? { fileUrl: fileUrls[0] } : {})
+          }
         }
-        return { canceled: false, filePaths }
+        return {
+          canceled: false,
+          filePaths: filePaths.map((p, index) => ({
+            path: p,
+            ...(fileUrls[index] ? { fileUrl: fileUrls[index] } : {})
+          }))
+        }
       }
       case 'window_show_select_folder_dialog': {
         const next = dialogQueues.selectFolder.shift()
@@ -329,7 +347,11 @@ export function createRealHost(options = {}) {
               return {
                 messageId: req.messageId,
                 success: false,
-                error: { code: err?.code || 'FAILED', message: err instanceof Error ? err.message : String(err) }
+                error: {
+                  code: err?.code || 'FAILED',
+                  message: err instanceof Error ? err.message : String(err),
+                  ...(err?.details !== undefined ? { details: err.details } : {})
+                }
               }
             }
           }

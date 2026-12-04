@@ -176,9 +176,126 @@ export async function fetchTranslationHistoryFromHost(hostOverride?: unknown): P
   return { ok: true, items }
 }
 
+export type TranslatorEngineMode = 'auto' | 'online' | 'ai' | 'offline'
+
+export interface TranslatorConfigSnapshot {
+  mode: TranslatorEngineMode
+  enableOnline?: boolean
+  aiConfigured?: boolean
+}
+
+export type InteractiveTranslateOutcome =
+  | { ok: true; selectedText: string; result: TranslationResult }
+  | { ok: false; canceled: true; reason: string; error?: string }
+  | { ok: false; canceled?: false; error: string }
+
+export async function translateSelectedWithHost(hostOverride?: unknown): Promise<TranslateOutcome & { selectedText?: string }> {
+  if (!hostOverride && !isRealElectronHost()) return { ok: false, error: t('notInClient') }
+  const ipcRes = await callHostTransport<{
+    originalText?: unknown
+    translatedText?: unknown
+    sourceLanguage?: unknown
+    targetLanguage?: unknown
+    engine?: unknown
+  }>('translator_translate_selected', {}, hostOverride)
+
+  if (!ipcRes.ok) return { ok: false, error: resolveErrorMessage(ipcRes, t('errTranslateIpcFailed')) }
+  const data = ipcRes.data
+  const original = data && typeof data.originalText === 'string' ? data.originalText.trim() : ''
+  const translated = data && typeof data.translatedText === 'string' ? data.translatedText.trim() : ''
+  if (!original || !translated) return { ok: false, error: t('errInvalidTranslateResult') }
+
+  return {
+    ok: true,
+    selectedText: original,
+    result: {
+      originalText: original,
+      translatedText: translated,
+      sourceLanguage: typeof data!.sourceLanguage === 'string' && data!.sourceLanguage ? data!.sourceLanguage : detectLanguageLocal(original),
+      targetLanguage: typeof data!.targetLanguage === 'string' && data!.targetLanguage ? data!.targetLanguage : resolveLanguagePair(original).targetLanguage,
+      engineLabel: engineLabelOf(data!.engine)
+    }
+  }
+}
+
 /**
- * 把客户端的报错整理成给用户看的说明。客户端离线词库查不到时只返回通用的内部错误，插件无法与其他失败区分，
- * 所以在原因后面说明词库收录有限。
+ * 交互式划词翻译：隐藏窗口并等待用户在外部应用拖选或双击文字，松手后自动抓取并翻译。
+ */
+export async function startInteractiveSelectionTranslate(
+  options: { timeoutMs?: number } = {},
+  hostOverride?: unknown
+): Promise<InteractiveTranslateOutcome> {
+  if (!hostOverride && !isRealElectronHost()) return { ok: false, error: t('notInClient') }
+  const params: Record<string, unknown> = { interactive: true }
+  if (typeof options.timeoutMs === 'number' && Number.isFinite(options.timeoutMs)) {
+    params.timeoutMs = options.timeoutMs
+  }
+
+  const ipcRes = await callHostTransport<{
+    canceled?: unknown
+    reason?: unknown
+    message?: unknown
+    originalText?: unknown
+    translatedText?: unknown
+    sourceLanguage?: unknown
+    targetLanguage?: unknown
+    engine?: unknown
+  }>('translator_translate_selected', params, hostOverride)
+
+  if (!ipcRes.ok) return { ok: false, error: resolveErrorMessage(ipcRes, t('errTranslateIpcFailed')) }
+  const data = ipcRes.data
+  if (data && data.canceled === true) {
+    const reason = typeof data.reason === 'string' && data.reason ? data.reason : 'escape'
+    const msg = typeof data.message === 'string' && data.message.trim() ? data.message.trim() : undefined
+    return { ok: false, canceled: true, reason, ...(msg ? { error: msg } : {}) }
+  }
+
+  const original = data && typeof data.originalText === 'string' ? data.originalText.trim() : ''
+  const translated = data && typeof data.translatedText === 'string' ? data.translatedText.trim() : ''
+  if (!original || !translated) return { ok: false, error: t('errInvalidTranslateResult') }
+
+  return {
+    ok: true,
+    selectedText: original,
+    result: {
+      originalText: original,
+      translatedText: translated,
+      sourceLanguage: typeof data!.sourceLanguage === 'string' && data!.sourceLanguage ? data!.sourceLanguage : detectLanguageLocal(original),
+      targetLanguage: typeof data!.targetLanguage === 'string' && data!.targetLanguage ? data!.targetLanguage : resolveLanguagePair(original).targetLanguage,
+      engineLabel: engineLabelOf(data!.engine)
+    }
+  }
+}
+
+export async function triggerQuickTranslatePopup(
+  params: { selectedText?: string } = {},
+  hostOverride?: unknown
+): Promise<{ ok: boolean; error?: string }> {
+  if (!hostOverride && !isRealElectronHost()) return { ok: false, error: t('notInClient') }
+  const res = await callHostTransport<{ shown?: boolean }>('translator_show_quick_popup', params, hostOverride)
+  if (!res.ok) return { ok: false, error: resolveErrorMessage(res, t('errTranslateIpcFailed')) }
+  return { ok: true }
+}
+
+export async function getTranslatorConfigFromHost(hostOverride?: unknown): Promise<TranslatorConfigSnapshot | null> {
+  if (!hostOverride && !isRealElectronHost()) return null
+  const res = await callHostTransport<TranslatorConfigSnapshot>('translator_get_config', {}, hostOverride)
+  if (!res.ok || !res.data || typeof res.data.mode !== 'string') return null
+  return res.data
+}
+
+export async function setTranslatorConfigToHost(
+  patch: Partial<TranslatorConfigSnapshot>,
+  hostOverride?: unknown
+): Promise<TranslatorConfigSnapshot | null> {
+  if (!hostOverride && !isRealElectronHost()) return null
+  const res = await callHostTransport<TranslatorConfigSnapshot>('translator_set_config', patch, hostOverride)
+  if (!res.ok || !res.data || typeof res.data.mode !== 'string') return null
+  return res.data
+}
+
+/**
+ * 把客户端的报错整理成给用户看的说明。
  */
 export function describeTranslateError(error: string): string {
   const reason = String(error || '').trim() || t('errUnknownReason')

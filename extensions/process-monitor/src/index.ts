@@ -44,7 +44,13 @@ import {
   getProcessListeningPorts,
   getLocalBrowsablePort,
   extractCommandSummary,
-  type ProcessPort
+  buildProcessNetworkGroups,
+  formatEndpointTuple,
+  formatGroupAuditList,
+  type ProcessPort,
+  type PortEndpointItem,
+  type ProcessNetworkGroup,
+  type RemoteIpScope
 } from './logic.js'
 
 import { isRealElectronHost } from './native-ipc.js'
@@ -52,7 +58,7 @@ import { resolveErrorMessage } from './error-i18n.js'
 
 export * from './logic.js'
 
-type ProcessViewFilter = 'memory' | 'cpu' | 'name' | 'port' | 'high-load' | 'user' | 'system' | 'pid'
+type ProcessViewFilter = 'memory' | 'cpu' | 'name' | 'port' | 'network' | 'high-load' | 'user' | 'system' | 'pid'
 
 /** 系统文件管理器名称：Windows 路径为资源管理器，其余（macOS）为访达 */
 function fileManagerName(samplePath: string): string {
@@ -184,6 +190,75 @@ function buildProcessDetail(
   })
 }
 
+function getNetScopeLabel(scope: RemoteIpScope): string {
+  if (scope === 'public') return t('netScopePublic')
+  if (scope === 'lan') return t('netScopeLan')
+  if (scope === 'loopback') return t('netScopeLoopback')
+  return t('netScopeListening')
+}
+
+/** 构建联网进程聚合项的右侧 Detail 面板 */
+function buildNetworkGroupDetail(group: ProcessNetworkGroup) {
+  const sections: string[] = [`# ${group.processName} (PID: ${group.pid})`]
+  if (group.pid === 0) {
+    sections.push(`> ${t('netKernelTimeWaitHint')}`)
+  } else if (group.isProtected) {
+    sections.push(t('detailCriticalBanner'))
+  }
+  if (group.processPath) {
+    sections.push(`### ${t('detailSectionExecPath')}\n${formatCodeBlock(group.processPath)}`)
+  }
+  const lines = group.endpoints
+    .slice(0, 24)
+    .map((e) => `- \`${e.protocol}\` \`${e.localAddress}:${e.localPort}\` -> \`${e.remoteAddress}:${e.remotePort}\` (${e.state} · ${getNetScopeLabel(e.remoteScope)})`)
+    .join('\n')
+  if (lines) {
+    sections.push(`### ${t('netDetailSectionConns')}\n${lines}`)
+  }
+  return Detail({
+    markdown: sections.join('\n\n'),
+    metadata: Detail.Metadata(
+      {},
+      Detail.Metadata.Label({ title: t('detailMetaPid'), text: String(group.pid) }),
+      Detail.Metadata.Label({ title: t('netDetailMetaTotal'), text: String(group.endpoints.length) }),
+      Detail.Metadata.Label({ title: t('netDetailMetaProtocol'), text: `TCP ${group.tcpCount} / UDP ${group.udpCount}` }),
+      Detail.Metadata.Label({
+        title: t('netDetailMetaScope'),
+        text: `${t('netScopePublic')} ${group.publicCount} / ${t('netScopeLan')} ${group.lanCount} / ${t('netScopeLoopback')} ${group.loopbackCount} / ${t('netScopeListening')} ${group.listeningCount}`
+      }),
+      Detail.Metadata.Label({ title: t('netDetailMetaState'), text: `ESTABLISHED ${group.establishedCount} / LISTEN ${group.listeningCount}` })
+    )
+  })
+}
+
+/** 构建单条联网连接明细的右侧 Detail 面板 */
+function buildEndpointDetail(ep: PortEndpointItem, group: ProcessNetworkGroup) {
+  const scopeText = getNetScopeLabel(ep.remoteScope)
+  const sections: string[] = [
+    `# ${ep.processName} (PID: ${ep.pid})`,
+    formatCodeBlock(formatEndpointTuple(ep))
+  ]
+  if (ep.pid === 0) {
+    sections.push(`> ${t('netKernelTimeWaitHint')}`)
+  } else if (group.isProtected) {
+    sections.push(t('detailCriticalBanner'))
+  }
+  if (group.processPath) {
+    sections.push(`### ${t('detailSectionExecPath')}\n${formatCodeBlock(group.processPath)}`)
+  }
+  return Detail({
+    markdown: sections.join('\n\n'),
+    metadata: Detail.Metadata(
+      {},
+      Detail.Metadata.Label({ title: t('detailMetaPid'), text: String(ep.pid) }),
+      Detail.Metadata.Label({ title: t('netDetailMetaLocal'), text: `${ep.localAddress}:${ep.localPort}` }),
+      Detail.Metadata.Label({ title: t('netDetailMetaRemote'), text: `${ep.remoteAddress}:${ep.remotePort}` }),
+      Detail.Metadata.Label({ title: t('netDetailMetaState'), text: `${ep.protocol} · ${ep.state}` }),
+      Detail.Metadata.Label({ title: t('netDetailMetaDomain'), text: scopeText })
+    )
+  })
+}
+
 export default function ProcessMonitorCommand({ initialView = 'memory' }: { initialView?: ProcessViewFilter } = {}) {
   useLocale()
   const { push } = useNavigation()
@@ -191,6 +266,7 @@ export default function ProcessMonitorCommand({ initialView = 'memory' }: { init
   const notInClientMsg = getNotInClientMessage()
   const [searchText, setSearchText] = useState('')
   const [viewFilter, setViewFilter] = useState<ProcessViewFilter>(initialView)
+  const [focusPid, setFocusPid] = useState<number | null>(null)
   const [autoRefresh, setAutoRefresh] = useState<boolean>(true)
   // 不在客户端里运行时列表保持为空并提示，不显示任何示例进程
   const [processes, setProcesses] = useState<ProcessItem[]>([])
@@ -343,7 +419,7 @@ export default function ProcessMonitorCommand({ initialView = 'memory' }: { init
 
   useEffect(() => {
     if (!inRealHost) return
-    const portMode = viewFilter === 'port' || isPortQuery(searchText)
+    const portMode = viewFilter === 'port' || viewFilter === 'network' || isPortQuery(searchText)
     const query = portMode ? JSON.stringify([viewFilter, searchText]) : 'background'
     const queryChanged = query !== portsQueryRef.current
     portsQueryRef.current = query
@@ -530,7 +606,8 @@ export default function ProcessMonitorCommand({ initialView = 'memory' }: { init
       ? 'pid'
       : 'memory'
 
-  const portMode = viewFilter === 'port' || isPortQuery(searchText)
+  const networkMode = viewFilter === 'network'
+  const portMode = !networkMode && (viewFilter === 'port' || isPortQuery(searchText))
   const portRows = portMode ? matchPortRows(ports, searchText) : []
   const baseFiltered = portMode
     ? filterProcessesByPort(processes, ports, searchText)
@@ -542,9 +619,291 @@ export default function ProcessMonitorCommand({ initialView = 'memory' }: { init
         )
       : baseFiltered
 
+  const procByPid = new Map<number, ProcessItem>()
   const procNameByPid = new Map<number, string>()
   for (const p of processes) {
+    procByPid.set(p.pid, p)
     procNameByPid.set(p.pid, p.name)
+  }
+
+  const netSnapshot = networkMode ? buildProcessNetworkGroups(ports, processes, portsPartial) : null
+  const netQuery = searchText.trim().toLowerCase()
+  const filteredNetGroups = netSnapshot
+    ? netSnapshot.groups.filter((g) => {
+        if (focusPid !== null && g.pid !== focusPid) return false
+        if (!netQuery) return true
+        if (
+          g.processName.toLowerCase().includes(netQuery) ||
+          String(g.pid).includes(netQuery) ||
+          g.processPath.toLowerCase().includes(netQuery)
+        ) {
+          return true
+        }
+        return g.endpoints.some(
+          (ep) =>
+            String(ep.localPort).includes(netQuery) ||
+            String(ep.remotePort).includes(netQuery) ||
+            ep.remoteAddress.toLowerCase().includes(netQuery) ||
+            ep.localAddress.toLowerCase().includes(netQuery) ||
+            ep.protocol.toLowerCase().includes(netQuery) ||
+            ep.state.toLowerCase().includes(netQuery)
+        )
+      })
+    : []
+  const filteredNetEndpoints = filteredNetGroups.flatMap((g) =>
+    g.endpoints
+      .filter((ep) => {
+        if (!netQuery) return true
+        if (
+          g.processName.toLowerCase().includes(netQuery) ||
+          String(g.pid).includes(netQuery) ||
+          g.processPath.toLowerCase().includes(netQuery)
+        ) {
+          return true
+        }
+        return (
+          String(ep.localPort).includes(netQuery) ||
+          String(ep.remotePort).includes(netQuery) ||
+          ep.remoteAddress.toLowerCase().includes(netQuery) ||
+          ep.localAddress.toLowerCase().includes(netQuery) ||
+          ep.protocol.toLowerCase().includes(netQuery) ||
+          ep.state.toLowerCase().includes(netQuery)
+        )
+      })
+      .map((ep) => ({ ep, group: g }))
+  )
+
+  function buildSyntheticProcess(group: ProcessNetworkGroup): ProcessItem {
+    const existing = procByPid.get(group.pid)
+    if (existing) return existing
+    return {
+      pid: group.pid,
+      name: group.processName,
+      parentPid: 0,
+      path: group.processPath,
+      workingSetBytes: 0,
+      memoryBytes: 0,
+      privateBytes: 0,
+      cpuPercent: 0,
+      isSystem: group.isProtected
+    }
+  }
+
+  function renderNetworkChildren() {
+    if (portsError && ports.length === 0) {
+      return [
+        List.Item({
+          id: 'net-load-error',
+          title: t('summaryNetworkError', { error: portsError }),
+          subtitle: t('emptyNetDesc'),
+          icon: Icon.ExclamationMark
+        })
+      ]
+    }
+    if (filteredNetGroups.length === 0 && !isLoading) {
+      return [
+        List.EmptyView({
+          title: t('emptyNetTitle'),
+          description: t('emptyNetDesc'),
+          icon: Icon.Globe
+        })
+      ]
+    }
+
+    const sections: ReturnType<typeof List.Section>[] = []
+
+    if (focusPid === null) {
+      sections.push(
+        List.Section({
+          title: t('sectionNetProcsTitle', { count: filteredNetGroups.length }),
+          children: filteredNetGroups.map((g) => {
+            const firstEp = g.endpoints[0]
+            const epSummary = firstEp
+              ? `${firstEp.protocol} ${firstEp.localAddress}:${firstEp.localPort} -> ${firstEp.remoteAddress}:${firstEp.remotePort}`
+              : g.processPath || t('netLocalService')
+            const scopeTag =
+              g.publicCount > 0
+                ? t('netScopePublic')
+                : g.listeningCount > 0
+                  ? t('netScopeListening')
+                  : g.lanCount > 0
+                    ? t('netScopeLan')
+                    : t('netScopeLoopback')
+            const subBase = t('netProcSubtitle', {
+              summary: epSummary,
+              pub: g.publicCount,
+              lan: g.lanCount,
+              listen: g.listeningCount
+            })
+            const procSub = g.pid === 0 ? `${t('netKernelTimeWaitHint')} · ${subBase}` : subBase
+            const targetProc = buildSyntheticProcess(g)
+
+            return List.Item({
+              id: `net-proc-${g.pid}`,
+              title: `${g.processName} (PID: ${g.pid})`,
+              subtitle: procSub,
+              icon: g.isProtected ? Icon.Shield : Icon.Globe,
+              accessories: [
+                {
+                  tag: {
+                    value: scopeTag,
+                    ...(g.pid > 0 && g.activePublicCount > 25 ? { color: Color.Red } : {})
+                  }
+                },
+                { text: `ESTABLISHED ${g.establishedCount} / LISTEN ${g.listeningCount}` }
+              ],
+              detail: buildNetworkGroupDetail(g),
+              actions: ActionPanel({
+                title: `${g.processName} (PID: ${g.pid})`,
+                children: [
+                  Action({
+                    title: t('netActionViewProcConns', { count: g.endpoints.length }),
+                    icon: Icon.MagnifyingGlass,
+                    onAction: () => {
+                      setFocusPid(g.pid)
+                    }
+                  }),
+                  Action({
+                    title: t('netActionCopyAudit'),
+                    icon: Icon.Clipboard,
+                    shortcut: { modifiers: ['ctrl'], key: 'c' },
+                    onAction: () =>
+                      copyWithToast(
+                        formatGroupAuditList(g),
+                        t('netToastCopiedAudit'),
+                        t('netToastCopiedAuditMsg', { name: g.processName, count: g.endpoints.length })
+                      )
+                  }),
+                  ...(g.pid > 0 && !g.isProtected
+                    ? [
+                        Action({
+                          title: t('actionEndProcess'),
+                          icon: Icon.XMarkCircle,
+                          style: 'destructive',
+                          shortcut: { modifiers: ['ctrl'], key: 'return' },
+                          onAction: () => handleTerminate(targetProc, 'force')
+                        })
+                      ]
+                    : []),
+                  ...(g.processPath
+                    ? [
+                        Action({
+                          title: t('actionLocateDir'),
+                          icon: Icon.Folder,
+                          shortcut: { modifiers: ['ctrl'], key: 'o' },
+                          onAction: () => handleOpenLocation(targetProc)
+                        })
+                      ]
+                    : []),
+                  Action({
+                    title: t('refreshListBtn'),
+                    icon: Icon.ArrowClockwise,
+                    shortcut: { modifiers: ['ctrl'], key: 'r' },
+                    onAction: handleRefresh
+                  })
+                ]
+              })
+            })
+          })
+        })
+      )
+    }
+
+    sections.push(
+      List.Section({
+        title: t('sectionNetEndpointsTitle', { count: filteredNetEndpoints.length }),
+        children: filteredNetEndpoints.slice(0, 200).map(({ ep, group }, idx) => {
+          const scopeLabel = getNetScopeLabel(ep.remoteScope)
+          const epSubtitle =
+            ep.pid === 0
+              ? `${ep.protocol} ${ep.localAddress}:${ep.localPort} -> ${ep.remoteAddress}:${ep.remotePort} (${scopeLabel} · ${t('netKernelTimeWaitHint')})`
+              : `${ep.protocol} ${ep.localAddress}:${ep.localPort} -> ${ep.remoteAddress}:${ep.remotePort} (${scopeLabel})`
+          const targetProc = buildSyntheticProcess(group)
+
+          return List.Item({
+            id: `net-ep-${idx}-${ep.pid}-${ep.localPort}-${ep.remotePort}`,
+            title: `${ep.processName} (PID: ${ep.pid})`,
+            subtitle: epSubtitle,
+            icon: group.isProtected ? Icon.Shield : Icon.Globe,
+            accessories: [
+              { tag: { value: scopeLabel } },
+              { text: ep.state === 'LISTENING' ? 'LISTEN' : ep.state }
+            ],
+            detail: buildEndpointDetail(ep, group),
+            actions: ActionPanel({
+              title: `${ep.processName} (:${ep.localPort})`,
+              children: [
+                Action({
+                  title: t('netActionCopyTuple'),
+                  icon: Icon.Clipboard,
+                  shortcut: { modifiers: ['ctrl'], key: 'c' },
+                  onAction: () => copyWithToast(formatEndpointTuple(ep), t('netToastCopiedTuple'))
+                }),
+                Action({
+                  title: t('netActionCopyAudit'),
+                  icon: Icon.Document,
+                  shortcut: { modifiers: ['ctrl', 'shift'], key: 'c' },
+                  onAction: () =>
+                    copyWithToast(
+                      formatGroupAuditList(group),
+                      t('netToastCopiedAudit'),
+                      t('netToastCopiedAuditMsg', { name: group.processName, count: group.endpoints.length })
+                    )
+                }),
+                ...(focusPid !== ep.pid
+                  ? [
+                      Action({
+                        title: t('netActionFocusProc'),
+                        icon: Icon.MagnifyingGlass,
+                        onAction: () => {
+                          setFocusPid(ep.pid)
+                        }
+                      })
+                    ]
+                  : [
+                      Action({
+                        title: t('netBtnExitFocusPid', { pid: ep.pid }),
+                        icon: Icon.XMarkCircle,
+                        onAction: () => {
+                          setFocusPid(null)
+                        }
+                      })
+                    ]),
+                ...(ep.pid > 0 && !group.isProtected
+                  ? [
+                      Action({
+                        title: t('actionEndProcess'),
+                        icon: Icon.XMarkCircle,
+                        style: 'destructive',
+                        shortcut: { modifiers: ['ctrl'], key: 'return' },
+                        onAction: () => handleTerminate(targetProc, 'force')
+                      })
+                    ]
+                  : []),
+                ...(group.processPath
+                  ? [
+                      Action({
+                        title: t('actionLocateDir'),
+                        icon: Icon.Folder,
+                        shortcut: { modifiers: ['ctrl'], key: 'o' },
+                        onAction: () => handleOpenLocation(targetProc)
+                      })
+                    ]
+                  : []),
+                Action({
+                  title: t('refreshListBtn'),
+                  icon: Icon.ArrowClockwise,
+                  shortcut: { modifiers: ['ctrl'], key: 'r' },
+                  onAction: handleRefresh
+                })
+              ]
+            })
+          })
+        })
+      })
+    )
+
+    return sections
   }
 
   const totalMem = systemInfo.totalMemoryBytes || systemInfo.totalMemory || 0
@@ -567,7 +926,11 @@ export default function ProcessMonitorCommand({ initialView = 'memory' }: { init
 
   return List({
     navigationTitle: t('navTitle'),
-    searchBarPlaceholder: portMode ? t('searchPortPlaceholder') : t('searchDefaultPlaceholder'),
+    searchBarPlaceholder: networkMode
+      ? t('searchNetworkPlaceholder')
+      : portMode
+        ? t('searchPortPlaceholder')
+        : t('searchDefaultPlaceholder'),
     onSearchTextChange: setSearchText,
     onSelectionChange: handleSelectionChange,
     isShowingDetail: true,
@@ -575,12 +938,17 @@ export default function ProcessMonitorCommand({ initialView = 'memory' }: { init
     searchBarAccessory: List.Dropdown({
       tooltip: t('viewDropdownTooltip'),
       value: viewFilter,
-      onChange: (val: string) => setViewFilter(val as ProcessViewFilter),
+      onChange: (val: string) => {
+        const next = val as ProcessViewFilter
+        setViewFilter(next)
+        if (next !== 'network') setFocusPid(null)
+      },
       children: [
         List.Dropdown.Item({ title: t('viewMemory'), value: 'memory' }),
         List.Dropdown.Item({ title: t('viewCpu'), value: 'cpu' }),
         List.Dropdown.Item({ title: t('viewName'), value: 'name' }),
         List.Dropdown.Item({ title: t('viewPort'), value: 'port' }),
+        List.Dropdown.Item({ title: t('viewNetwork'), value: 'network' }),
         List.Dropdown.Item({ title: t('viewHighLoad'), value: 'high-load' }),
         List.Dropdown.Item({ title: t('viewUser'), value: 'user' }),
         List.Dropdown.Item({ title: t('viewSystem'), value: 'system' }),
@@ -590,20 +958,48 @@ export default function ProcessMonitorCommand({ initialView = 'memory' }: { init
     filterBar: {
       summaryText: !inRealHost
         ? notInClientMsg
-        : loadError
-          ? t('summaryError', { error: loadError })
-          : portMode
-            ? portsError
-              ? t('summaryPortsError', { error: portsError })
-              : t('summaryPorts', { count: filtered.length, partial: portsPartial ? t('portsPartialNote') : '' })
-            : t('summaryStats', {
-                cpu: totalCpuPercent,
-                used: formatBytes(usedMem),
-                total: formatBytes(totalMem),
-                pct: memPercent,
-                count: filtered.length
-              }),
+        : networkMode
+          ? portsError
+            ? t('summaryNetworkError', { error: portsError })
+            : t('summaryNetwork', {
+                total: netSnapshot?.totalEndpoints ?? 0,
+                tcp: (netSnapshot?.totalEndpoints ?? 0) - (netSnapshot?.totalUdp ?? 0),
+                udp: netSnapshot?.totalUdp ?? 0,
+                publicCount: netSnapshot?.totalPublic ?? 0,
+                established: netSnapshot?.totalEstablished ?? 0,
+                listening: netSnapshot?.totalListening ?? 0,
+                lan: netSnapshot?.totalLan ?? 0,
+                loopback: netSnapshot?.totalLoopback ?? 0,
+                procs: netSnapshot?.activeProcessCount ?? 0,
+                partial: portsPartial ? t('portsPartialNote') : ''
+              })
+          : loadError
+            ? t('summaryError', { error: loadError })
+            : portMode
+              ? portsError
+                ? t('summaryPortsError', { error: portsError })
+                : t('summaryPorts', { count: filtered.length, partial: portsPartial ? t('portsPartialNote') : '' })
+              : t('summaryStats', {
+                  cpu: totalCpuPercent,
+                  used: formatBytes(usedMem),
+                  total: formatBytes(totalMem),
+                  pct: memPercent,
+                  count: filtered.length
+                }),
       actions: [
+        ...(networkMode && focusPid !== null
+          ? [
+              {
+                id: 'clear-focus-pid',
+                label: t('netBtnExitFocusPid', { pid: focusPid }),
+                title: t('netBtnExitFocusPid', { pid: focusPid }),
+                style: 'secondary' as const,
+                onAction: () => {
+                  setFocusPid(null)
+                }
+              }
+            ]
+          : []),
         {
           id: 'toggle-auto-refresh',
           label: autoRefresh ? t('pauseAutoRefreshBtn') : t('resumeAutoRefreshBtn'),
@@ -625,7 +1021,7 @@ export default function ProcessMonitorCommand({ initialView = 'memory' }: { init
       ]
     },
     children: [
-      ...(loadError && processes.length === 0
+      ...(loadError && processes.length === 0 && !networkMode
         ? [
             List.Item({
               id: 'load-error',
@@ -634,7 +1030,18 @@ export default function ProcessMonitorCommand({ initialView = 'memory' }: { init
               icon: Icon.ExclamationMark
             })
           ]
-        : filtered.length === 0 && !isLoading
+        : networkMode
+          ? !inRealHost
+            ? [
+                List.Item({
+                  id: 'load-error',
+                  title: notInClientMsg,
+                  subtitle: t('openInClientHint'),
+                  icon: Icon.ExclamationMark
+                })
+              ]
+            : renderNetworkChildren()
+          : filtered.length === 0 && !isLoading
           ? [
               List.EmptyView({
                 title: portMode ? t('emptyPortTitle') : t('emptyTitle'),
@@ -791,3 +1198,6 @@ export default function ProcessMonitorCommand({ initialView = 'memory' }: { init
 
 /** 插件清单 port-lookup 子命令由宿主按导出名选择。 */
 export function portLookup() { return ProcessMonitorCommand({ initialView: 'port' }) }
+
+/** 插件清单 network-connections 子命令由宿主按导出名选择。 */
+export function networkConnections() { return ProcessMonitorCommand({ initialView: 'network' }) }

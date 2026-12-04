@@ -15,12 +15,13 @@ import {
   nextMessageId,
   openDialogSelectPaths,
   openRealPath,
+  pickOutputDirectoryDialog,
   showRealItemInFolder
 } from './tool-runtime.js'
 import { t } from './i18n.js'
 import { resolveErrorMessage } from './error-i18n.js'
 
-export { formatBytes, openDialogSelectPaths }
+export { formatBytes, openDialogSelectPaths, pickOutputDirectoryDialog }
 
 export const SNAPSHOT_MANIFEST_FILENAME = 'ztools-snapshot-manifest.json'
 
@@ -605,7 +606,7 @@ export async function restoreBackupSnapshot(
     const backupPath = joinPath(rollbackDir, conflict.entryPath)
     const copyRes = await callHostTransport<unknown>(
       'filesystem_copy_file',
-      { sourcePath: conflict.targetPath, destinationPath: backupPath },
+      { sourcePath: conflict.targetPath, destPath: backupPath },
       hostOverride
     )
     if (!copyRes.ok) {
@@ -648,7 +649,7 @@ export async function restoreBackupSnapshot(
     for (const pair of backedUpPairs) {
       const rb = await callHostTransport<unknown>(
         'filesystem_copy_file',
-        { sourcePath: pair.backupPath, destinationPath: pair.originalPath },
+        { sourcePath: pair.backupPath, destPath: pair.originalPath },
         hostOverride
       )
       if (rb.ok) restoredCount += 1
@@ -682,7 +683,7 @@ export async function restoreBackupSnapshot(
     for (const pair of backedUpPairs) {
       const rb = await callHostTransport<unknown>(
         'filesystem_copy_file',
-        { sourcePath: pair.backupPath, destinationPath: pair.originalPath },
+        { sourcePath: pair.backupPath, destPath: pair.originalPath },
         hostOverride
       )
       if (rb.ok) restoredCount += 1

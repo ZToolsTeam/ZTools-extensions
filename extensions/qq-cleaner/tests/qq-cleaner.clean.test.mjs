@@ -285,7 +285,8 @@ test('回归：可选目录 ENOENT 不误报 error、documentsDir 为空不扫�
   assert.deepEqual(snap.detectedAccounts, ['10002'])
   assert.equal(snap.accountStats.find(a => a.accountId === '10002')?.rootDir, 'D:\\Tencent Files\\10002')
 
-  // 权限拒绝仍必须报错
+  // 权限拒绝仍必须报错，且新版 native-ipc 严禁自动回落调用未授权的 filesystem_get_directory_contents
+  let fsListCalls = 0
   host.ipc.system_search_files = async ({ query }) => {
     const dir = String(query).slice(4)
     if (dir.endsWith('\\Tencent\\Logs')) {
@@ -294,10 +295,12 @@ test('回归：可选目录 ENOENT 不误报 error、documentsDir 为空不扫�
     throw Object.assign(new Error('Directory does not exist'), { code: 'ENOENT' })
   }
   host.ipc.filesystem_get_directory_contents = async () => {
+    fsListCalls += 1
     throw Object.assign(new Error('PERMISSION_DENIED: logs'), { code: 'PERMISSION_DENIED' })
   }
   const denied = await logic.fetchQQCleanSnapshot()
   assert.match(denied.error || '', /PERMISSION_DENIED/)
+  assert.equal(fsListCalls, 0, 'QQ 清理扫描链必须全走 system_search_files(dir:...)，禁止回落未授权 filesystem_get_directory_contents')
 })
 
 test('回归：Roaming 与 Local 下同名 Tencent 相对路径不误去重，且 extraGroupTotals 不重复累加已去重体积', async () => {
@@ -354,4 +357,56 @@ test('回归：Roaming 与 Local 下同名 Tencent 相对路径不误去重，�
   // 注意 localMiscFile 路径为 AppData\Local\Tencent\Misc\shared.bin，分类落在 202（未识别）
   assert.equal(g209.totalSizeBytes, 9000, 'extraGroupTotals 不应把已去重的 dupFile(5000) 重复加回 209 分组')
   assert.equal(g209.fileCount, 3, '209 分组文件数应为 2 个已入列 + 1 个未采样文件 = 3')
+})
+
+test('回归 [SYS-05]：QQ 大目录抽样截断不弹 Failure Toast，左栏隐藏空分类并在重扫变空时回退全部', async () => {
+  const host = createHost()
+  let hasVideo = true
+  host.ipc.system_get_path = async ({ name }) => {
+    const map = { home: HOME, documents: DOCS, appData: `${HOME}\\AppData\\Roaming` }
+    return { path: map[name] || '' }
+  }
+  host.ipc.system_search_files = async ({ query }) => {
+    if (query === `dir:${TF}`) {
+      const files = [
+        fileEntry(`${TF}\\10001\\AppWebCache\\c1.bin`, 2048),
+        ...(hasVideo ? [fileEntry(`${TF}\\10001\\Video\\v1.mp4`, 8192)] : [])
+      ]
+      return {
+        files,
+        subdirs: [{ name: '10001', path: `${TF}\\10001`, file_count: files.length, total_bytes: 10240 }],
+        total_matches: 60000,
+        total_bytes: 10240,
+        truncated: true
+      }
+    }
+    return { files: [], subdirs: [], total_matches: 0, total_bytes: 0 }
+  }
+
+  const snap = await logic.fetchQQCleanSnapshot()
+  assert.equal(snap.error, undefined)
+  assert.equal(snap.truncatedDirCount, 1)
+
+  const view = await mount(QQCleanerCommand)
+  await waitFor(view, loaded)
+  assert.equal(host.toasts.some(t => t.style === Toast.Style.Failure), false)
+  assert.match(view.tree().props.filterBar.summaryText, /部分大目录已抽样/)
+
+  // 仅显示有数据的分组 205 和 202，不显示其余 0 B 空分组
+  const groupItemIds = view.items().map(i => i.props.id).filter(id => id.startsWith('qq-nav-group-'))
+  assert.deepEqual(groupItemIds.sort(), ['qq-nav-group-202', 'qq-nav-group-205'])
+
+  // 选中分组 205 后重扫且 205 变空，应自动回退到全部
+  view.item('qq-nav-group-205').props.onSelect()
+  await tick(5)
+  assert.match(view.tree().props.subList.title, /聊天短视频/)
+
+  hasVideo = false
+  const rescanBtn = view.tree().props.filterBar.actions.find(a => a.id === 'qq-act-rescan')
+  await rescanBtn.onAction()
+  await waitFor(view, t => t.props.isLoading === false)
+  await tick(5)
+  assert.match(view.tree().props.subList.title, /全部 QQ/)
+  const afterIds = view.items().map(i => i.props.id).filter(id => id.startsWith('qq-nav-group-'))
+  assert.deepEqual(afterIds, ['qq-nav-group-202'])
 })

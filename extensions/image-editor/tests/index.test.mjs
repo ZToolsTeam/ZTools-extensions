@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHost, mount, tick } from '../../shared/test-harness.mjs'
+import { createRealHost, HAS_REAL_ELECTRON_HOST, REAL_HOST_SKIP_REASON } from '../../shared/real-host-harness.mjs'
 import {
   DEFAULT_EDITOR_SETTINGS,
   buildImageProcessPayload,
@@ -188,3 +189,79 @@ test('支持读取剪贴板图片导入；处理失败时如实标记失败态�
   const tag = view.tree().props.subList.items[0].props.accessories[0].tag
   assert.equal(tag.value, '失败')
 })
+
+test('选择图片对话框异常时展示失败 Toast，用户主动取消时不提示错误', async () => {
+  host.ipc.window_show_open_dialog = async () => {
+    throw new Error('filters is invalid')
+  }
+  const view = await open()
+  await view.tree().props.filterBar.actions.find((a) => a.id === 'add-images').onAction()
+  await tick(20)
+  assert.equal(host.lastToast()?.style, 'FAILURE')
+  assert.equal(host.lastToast()?.title, '选择图片失败')
+  assert.equal(host.lastToast()?.message, '无法打开图片选择对话框')
+
+  const toastCountBeforeCancel = host.toasts.length
+  host.ipc.window_show_open_dialog = async () => ({ canceled: true })
+  await view.tree().props.filterBar.actions.find((a) => a.id === 'add-images').onAction()
+  await tick(20)
+  assert.equal(host.toasts.length, toastCountBeforeCancel, '用户取消选择不应弹出错误提示')
+})
+
+test(
+  '真实宿主测试替身强制执行主进程契约校验并对齐单选/多选返回形态',
+  { skip: REAL_HOST_SKIP_REASON },
+  async () => {
+    const realHost = createRealHost({ pluginId: 'image-editor' })
+    try {
+      const f1 = realHost.writeTempFile('photos/a.png', 'fake-png-1')
+      const f2 = realHost.writeTempFile('photos/b.jpg', 'fake-jpg-2')
+      const callOpen = globalThis.__ztoolsElectron.transport.methods.window_show_open_dialog
+
+      // 1. 合法数组 filters + 单选 -> 真实返回 filePath
+      realHost.queueOpenDialog([f1])
+      const singleRes = await callOpen({
+        messageId: 'm1',
+        params: {
+          title: '选择图片',
+          filters: [{ name: '图片文件', extensions: ['png', 'jpg'] }],
+          properties: ['openFile', 'multiSelections']
+        }
+      })
+      assert.equal(singleRes.success, true)
+      assert.equal(singleRes.data.canceled, false)
+      assert.equal(singleRes.data.filePath, f1)
+
+      // 2. 合法数组 filters + 多选 -> 真实返回 filePaths: [{ path, fileUrl? }]
+      realHost.queueOpenDialog([f1, f2])
+      const multiRes = await callOpen({
+        messageId: 'm2',
+        params: {
+          title: '选择图片',
+          filters: [{ name: '图片文件', extensions: ['png', 'jpg'] }],
+          properties: ['openFile', 'multiSelections']
+        }
+      })
+      assert.equal(multiRes.success, true)
+      assert.equal(multiRes.data.canceled, false)
+      assert.equal(Array.isArray(multiRes.data.filePaths), true)
+      assert.deepEqual(
+        multiRes.data.filePaths.map((entry) => entry.path),
+        [f1, f2]
+      )
+
+      // 3. 非法 filters 必须被真实 validateMethodParams 拦截返回 INVALID_REQUEST
+      const badRes = await callOpen({
+        messageId: 'm3',
+        params: { title: '非法', filters: 123 }
+      })
+      assert.equal(badRes.success, false)
+      assert.equal(badRes.error?.code, 'INVALID_REQUEST')
+      assert.equal(badRes.error?.details?.path, 'filters')
+    } finally {
+      await realHost.dispose()
+      // 恢复全局测试宿主给后续同进程用例使用
+      assert.equal(HAS_REAL_ELECTRON_HOST, true)
+    }
+  }
+)

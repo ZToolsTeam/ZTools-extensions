@@ -2,12 +2,12 @@ import { createTranslator } from "@ztools/declarative-ui";
 
 const MESSAGES = {
   "zh-CN": {
-    unsupportedPlatform: "当前平台不支持主机与代理",
+    unsupportedPlatform: "当前平台不支持 SSH 与开发代理",
     cannotConfirmPlatform: "无法确认系统平台",
     checkingPlatform: "正在确认系统平台",
     retry: "重试",
     opIncomplete: "操作未完成",
-    opIncompleteTitle: "主机与代理操作未完成",
+    opIncompleteTitle: "SSH 与开发代理操作未完成",
     cancelUnconfirmedPrefix: "取消未确认：{error}",
     cancelUnconfirmedTitle: "取消未确认",
     refreshBeforeMutate: "请刷新代理配置后再操作",
@@ -26,7 +26,7 @@ const MESSAGES = {
     batchProxyTitle: "批量设置 Git 与 NPM 代理",
     newTerminalProxy: "新终端代理",
     sourceTitle: "{tool} · 配置来源",
-    navTitle: "主机与代理",
+    navTitle: "SSH 与开发代理",
     searchPlaceholder: "搜索主机别名、IP、用户、代理或隧道...",
     viewDropdownTooltip: "筛选视图",
     catAll: "全部",
@@ -130,7 +130,7 @@ const MESSAGES = {
     tunnelDesc: "仅在本机 127.0.0.1 监听；目标主机从 SSH 服务器访问。保持终端打开，Ctrl+C 结束。",
     dynamicTunnelDesc: "宿主终端接口当前仅支持自动启动 -L 本地转发；动态 SOCKS5 (-D) 将生成标准命令并复制到剪贴板。",
     proxyDesc: "请先启动对应端口的 HTTP 代理服务。写入前会先预览差异并备份原文件，设置代理不会代替你启动代理软件。",
-    upgradeClient: "请升级客户端后使用主机与代理",
+    upgradeClient: "请升级客户端后使用 SSH 与开发代理",
     hostOpUnconfirmed: "客户端未确认操作结果，请刷新后检查",
     scanIncomplete: "主机读取结果不完整，请刷新",
     invalidHostEntry: "主机条目无效",

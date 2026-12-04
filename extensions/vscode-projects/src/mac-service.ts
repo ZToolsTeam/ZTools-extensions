@@ -1,6 +1,6 @@
 import { Clipboard } from '@ztools/declarative-ui'
 import { t } from './i18n.js'
-import { resolveErrorMessage } from './error-i18n.js'
+import { extractErrorCode, extractHostCode, extractRawErrorText, resolveErrorMessage } from './error-i18n.js'
 export interface MacProject { id: string; path: string; name: string; editor: string; editorName: string; family: 'vsc' | 'jetbrains'; kind: 'folder' | 'workspace'; lastOpenedMs: number | null; gitBranch: string | null; pathState: 'available' | 'missing' | 'unreadable'; pathError: string | null; isCustom?: boolean }
 export interface MacProjectsReport { projects: MacProject[]; warnings: string[]; sourcesRead: number; skippedRemote: number }
 
@@ -198,16 +198,28 @@ export function removeCustomScanDir(dirs: readonly string[], dirPath: string): s
   return dirs.filter(d => normalizeProjectPath(d) !== norm)
 }
 
-export async function selectCustomScanFolder(title: string): Promise<string | null> {
+export async function selectCustomScanFolder(title: string, defaultPath?: string): Promise<string | null> {
   const invoke = (globalThis as unknown as { __ztoolsElectron?: Bridge }).__ztoolsElectron?.transport?.methods?.window_show_select_folder_dialog
   if (!invoke) throw new Error(t('scanDirsPickerUnavailable'))
-  const result = await invoke({ messageId: projectOperationId(), params: { title }, timeoutMs: 120000 })
+  const params = defaultPath ? { title, defaultPath } : { title }
+  const result = await invoke({ messageId: projectOperationId(), params, timeoutMs: 120000 })
   if (result?.success !== true || !record(result.data)) {
     throw new Error(resolveErrorMessage(result?.error ?? result?.data, t('scanDirsPickerUnavailable')))
   }
   if (result.data.canceled === true) return null
   const folderPath = typeof result.data.folderPath === 'string' ? result.data.folderPath.trim() : ''
   return folderPath || null
+}
+
+function isPermissionDeniedError(source: unknown): boolean {
+  const code = extractErrorCode(source).toUpperCase()
+  const hostCode = extractHostCode(source).toUpperCase()
+  if (code === 'PERMISSION_DENIED' || code === 'EACCES' || code === 'EPERM' || hostCode === 'PERMISSION_DENIED' || hostCode === 'EACCES' || hostCode === 'EPERM') {
+    return true
+  }
+  const raw = extractRawErrorText(source)
+  // i18n-allow: legacy host fallback
+  return /\b(?:PERMISSION_DENIED|EACCES|EPERM)\b|permission denied|access denied/i.test(raw) || /未由当前窗口授权|拒绝访问|未授权/.test(raw)
 }
 
 const IGNORED_CUSTOM_DIR_NAMES = new Set([
@@ -222,20 +234,33 @@ function joinChildPath(parent: string, name: string): string {
 
 export async function scanCustomScanDirs(
   dirs: readonly string[]
-): Promise<{ projects: MacProject[]; warnings: string[] }> {
-  if (!dirs.length) return { projects: [], warnings: [] }
+): Promise<{ projects: MacProject[]; warnings: string[]; unauthorizedDirs: string[] }> {
+  if (!dirs.length) return { projects: [], warnings: [], unauthorizedDirs: [] }
   const invoke = (globalThis as unknown as { __ztoolsElectron?: Bridge }).__ztoolsElectron?.transport?.methods?.filesystem_get_directory_contents
-  if (!invoke) return { projects: [], warnings: [] }
+  if (!invoke) return { projects: [], warnings: [], unauthorizedDirs: [] }
 
   const projects: MacProject[] = []
   const warnings: string[] = []
+  const unauthorizedDirs: string[] = []
   const seen = new Set<string>()
+  const seenUnauthorized = new Set<string>()
+  const recordUnauthorized = (dir: string) => {
+    const norm = normalizeProjectPath(dir) || dir
+    if (seenUnauthorized.has(norm)) return
+    seenUnauthorized.add(norm)
+    unauthorizedDirs.push(dir)
+  }
 
   for (const dir of dirs) {
     try {
       const result = await invoke({ messageId: projectOperationId(), params: { path: dir }, timeoutMs: 15000 })
       if (result?.success !== true || !record(result.data) || !Array.isArray(result.data.files)) {
-        warnings.push(t('scanDirsReadFailed', { dir, reason: resolveErrorMessage(result?.error ?? result?.data, t('errOperationUnconfirmed')) }))
+        const errSource = result?.error ?? result?.data ?? result
+        if (isPermissionDeniedError(result) || isPermissionDeniedError(errSource)) {
+          recordUnauthorized(dir)
+        } else {
+          warnings.push(t('scanDirsReadFailed', { dir, reason: resolveErrorMessage(errSource, t('errOperationUnconfirmed')) }))
+        }
         continue
       }
       for (const rawEntry of result.data.files) {
@@ -269,11 +294,15 @@ export async function scanCustomScanDirs(
         })
       }
     } catch (e) {
-      warnings.push(t('scanDirsReadFailed', { dir, reason: e instanceof Error ? e.message : String(e) }))
+      if (isPermissionDeniedError(e)) {
+        recordUnauthorized(dir)
+      } else {
+        warnings.push(t('scanDirsReadFailed', { dir, reason: e instanceof Error ? e.message : String(e) }))
+      }
     }
   }
 
-  return { projects, warnings }
+  return { projects, warnings, unauthorizedDirs }
 }
 
 export function mergeProjectsWithCustom(

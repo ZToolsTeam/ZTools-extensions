@@ -157,5 +157,8 @@ test('system-backup: 恢复前路径穿越拦截、同名冲突 diff 预览与�
   // 第 1 次复制：原文件 -> 回滚目录；第 2 次复制：回滚目录 -> 原文件（自动回滚）
   assert.equal(copyCalls.length, 2)
   assert.equal(copyCalls[0].sourcePath, 'D:\\Restore\\.gitconfig')
-  assert.equal(copyCalls[1].destinationPath, 'D:\\Restore\\.gitconfig')
+  assert.equal(typeof copyCalls[0].destPath, 'string')
+  assert.equal('destinationPath' in copyCalls[0], false)
+  assert.equal(copyCalls[1].destPath, 'D:\\Restore\\.gitconfig')
+  assert.equal('destinationPath' in copyCalls[1], false)
 })

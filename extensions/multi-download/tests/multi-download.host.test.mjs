@@ -187,11 +187,11 @@ test('multi-download: magnet 与 ftp 链接明确拒绝并提示一期仅支持 
   assert.equal(host.calls.length, 0)
 })
 
-test('multi-download: 通过 window_show_open_dialog 选择目录并拦截受保护系统目录', async () => {
+test('multi-download: 通过 window_show_select_folder_dialog 选择目录并拦截受保护系统目录', async () => {
   const host = createHostStub({
-    window_show_open_dialog: (params) => {
-      assert.ok(params.properties.includes('openDirectory'))
-      return { canceled: false, filePaths: ['/Users/demo/Downloads'] }
+    window_show_select_folder_dialog: (params) => {
+      assert.equal(params.defaultPath, '/Users/demo')
+      return { canceled: false, folderPath: '/Users/demo/Downloads' }
     }
   })
   const picked = await multiDownload.selectDownloadOutputDir('/Users/demo', host)
@@ -199,7 +199,7 @@ test('multi-download: 通过 window_show_open_dialog 选择目录并拦截受保
   assert.equal(picked.data.directoryPath, '/Users/demo/Downloads')
 
   const sysHost = createHostStub({
-    window_show_open_dialog: () => ({ canceled: false, filePaths: ['C:\\Windows\\System32'] })
+    window_show_select_folder_dialog: () => ({ canceled: false, folderPath: 'C:\\Windows\\System32' })
   })
   const blocked = await multiDownload.selectDownloadOutputDir('', sysHost)
   assert.equal(blocked.ok, false)

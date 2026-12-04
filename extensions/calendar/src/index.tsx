@@ -688,32 +688,13 @@ export async function updateCalendarEvent(
     ...(link.url ? { conferenceUrl: link.url } : {})
   };
 
-  const updateRes = await callHostTransport<HostRecord>("calendar_update_event", payload, hostOverride);
-  if (updateRes.ok && updateRes.data && (updateRes.data.id || cleanId)) {
-    const saved = mapHostEvent({ ...payload, ...updateRes.data, id: updateRes.data.id || cleanId }, 0);
-    const merged: CalendarEventItem = {
-      ...saved,
-      id: String(updateRes.data.id || cleanId),
-      isAllDay:
-        updateRes.data.isAllDay !== undefined || updateRes.data.allDay !== undefined
-          ? Boolean(updateRes.data.isAllDay ?? updateRes.data.allDay)
-          : isAllDay
-    };
-    memoryCalendarEvents = memoryCalendarEvents.map((e) => (e.id === cleanId ? merged : e));
-    return merged;
+  // 宿主当前采用创建+删除的原子替代策略更新日程，避免调用未注册方法
+  const created = await createCalendarEvent({ ...input, isAllDay }, hostOverride);
+  const deletedOld = await deleteCalendarEvent(cleanId, hostOverride);
+  if (!deletedOld) {
+    throw new Error(`UPDATE_EVENT_CLEANUP_FAILED: ${t("errUpdateCleanupFailed")}`);
   }
-
-  if (!updateRes.ok && isUnsupportedHostMethod(updateRes)) {
-    // 宿主尚未实现 calendar_update_event：安全先创建新记录校验成功，再删除旧记录
-    const created = await createCalendarEvent({ ...input, isAllDay }, hostOverride);
-    const deletedOld = await deleteCalendarEvent(cleanId, hostOverride);
-    if (!deletedOld) {
-      throw new Error(`UPDATE_EVENT_CLEANUP_FAILED: ${t("errUpdateCleanupFailed")}`);
-    }
-    return created;
-  }
-
-  throw new Error(`UPDATE_EVENT_FAILED: ${resolveErrorMessage(updateRes, t("errUpdateNoId"))}`);
+  return created;
 }
 
 export async function deleteCalendarEvent(id: string, hostOverride?: unknown): Promise<boolean> {

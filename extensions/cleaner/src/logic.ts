@@ -217,7 +217,7 @@ async function scanRealCleanRuleTree(
   }
 }
 
-/** 读取 C 盘总容量与可用空间；读取失败时返回 0，不用估算值代替 */
+/** 读取当前系统卷总容量与可用空间（省略 drive 由主进程按平台自动解析）；读取失败时返回 0 */
 export async function fetchSystemDiskInfo(hostOverride?: DynamicBridge): Promise<{
   diskFreeBytes: number
   diskTotalBytes: number
@@ -227,7 +227,7 @@ export async function fetchSystemDiskInfo(hostOverride?: DynamicBridge): Promise
     used: number
     available: number
     percent: number
-  }>('system_get_disk_usage', { drive: 'C:/' }, hostOverride)
+  }>('system_get_disk_usage', {}, hostOverride)
   if (cRes.ok && cRes.data && typeof cRes.data.total === 'number' && cRes.data.total > 0) {
     return {
       diskTotalBytes: cRes.data.total,
@@ -245,6 +245,7 @@ export async function fetchCleanRulesAndScan(hostOverride?: DynamicBridge): Prom
   groups: CleanGroupItem[]
   summary: CleanSummaryData
   error?: string
+  truncatedDirCount: number
 }> {
   const scanner = createDirectoryScanner(hostOverride)
   const homeDir = await getRealSystemPath('home', hostOverride)
@@ -442,7 +443,12 @@ export async function fetchCleanRulesAndScan(hostOverride?: DynamicBridge): Prom
     })
   )
   const groups = scannedResults.filter((g): g is CleanGroupItem => g !== null)
-  return { groups, summary: computeCleanSummary(groups, diskInfo), error: scanner.error }
+  return {
+    groups,
+    summary: computeCleanSummary(groups, diskInfo),
+    error: scanner.error,
+    truncatedDirCount: scanner.truncatedCount
+  }
 }
 
 /**

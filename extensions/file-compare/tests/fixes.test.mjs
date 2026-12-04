@@ -239,7 +239,7 @@ test('搜索框占位在首屏与结果态展示新版引导文案；actionPanel
       const view = await mount(FileCompareCommand)
       try {
         const idlePlaceholder = view.tree().props.searchBarPlaceholder
-        assert.equal(idlePlaceholder, '选择下方对比方式，或点击右上角按钮开始…')
+        assert.equal(idlePlaceholder, '搜索对比方式，或点击右上角按钮开始…')
         assert.doesNotMatch(idlePlaceholder, /⌘K|Ctrl\+K/)
       } finally { view.unmount() }
     }
@@ -248,7 +248,7 @@ test('搜索框占位在首屏与结果态展示新版引导文案；actionPanel
     assert.equal(actionPanelKey(), 'Ctrl+K')
     const view = await mount(FileCompareCommand)
     try {
-      assert.equal(view.tree().props.searchBarPlaceholder, '选择下方对比方式，或点击右上角按钮开始…')
+      assert.equal(view.tree().props.searchBarPlaceholder, '搜索对比方式，或点击右上角按钮开始…')
       await view.run(view.item('start-edit'), '编辑对比文本')
       const form = await mountPushed(host)
       try {
@@ -258,7 +258,7 @@ test('搜索框占位在首屏与结果态展示新版引导文案；actionPanel
       } finally { form.unmount() }
       await tick()
       const resultPlaceholder = view.tree().props.searchBarPlaceholder
-      assert.equal(resultPlaceholder, '按回车复制差异报告，或点击行尾 ⋯ 查看更多操作')
+      assert.equal(resultPlaceholder, '搜索差异行号或内容，按回车复制差异报告')
       assert.doesNotMatch(resultPlaceholder, /⌘K|Ctrl\+K/)
     } finally { view.unmount() }
   } finally {

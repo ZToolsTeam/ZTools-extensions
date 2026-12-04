@@ -25,7 +25,9 @@ export interface ScreenshotItem {
 export type ScreenshotCategory = "all" | "pinned" | "recent" | "ocr";
 
 export interface ScreenshotActionResult {
+  readonly ok?: boolean | undefined;
   readonly success: boolean;
+  readonly canceled?: boolean | undefined;
   readonly message: string;
   readonly screenshot?: ScreenshotItem | undefined;
   readonly ocrText?: string | undefined;

@@ -96,7 +96,7 @@ test('[故障注入] 未收录或接口失败：列表显示“未能翻译”�
   const failed = view.item('translation-failed')
   assert.equal(failed.props.title, '未能翻译')
   assert.match(failed.props.subtitle, /宿主内部错误/)
-  assert.match(failed.props.subtitle, /未收录的内容无法翻译/)
+  assert.match(failed.props.subtitle, /客户端返回：/)
   assert.throws(() => view.item('translation-result'))
   assert.equal(view.tree().props.isLoading, false)
 
@@ -260,4 +260,70 @@ test('不在客户端里运行：只显示“需要在 ZTools 客户端中使用
   } finally {
     globalThis.__ztoolsElectron = saved
   }
+})
+
+test('顶栏「开始划词」主按钮：交互式划词成功回填译文并写入历史，不重复发翻译请求', async () => {
+  installTranslator()
+  host.ipc.translator_translate_selected = async (params) => {
+    assert.equal(params.interactive, true)
+    return {
+      originalText: 'pull request',
+      translatedText: '拉取请求',
+      sourceLanguage: 'en',
+      targetLanguage: 'zh-CN',
+      engine: 'offline'
+    }
+  }
+  const view = await mount(TranslatorCommand, host)
+  await tick(5)
+
+  const pickBtn = view.tree().props.filterBar.props.actions.find((a) => a.id === 'start-selection-btn')
+  assert.ok(pickBtn, '顶栏必须提供「开始划词」按钮')
+  assert.equal(pickBtn.label, '开始划词')
+  assert.equal(pickBtn.style, 'primary')
+
+  await pickBtn.onAction()
+  await tick(10)
+
+  assert.equal(view.tree().props.searchText, 'pull request')
+  assert.equal(view.item('translation-result').props.title, '拉取请求')
+  assert.equal(translateCalls().length, 0, '交互划词已直接返回译文，不应再防抖重复请求 translator_translate')
+  assert.equal(view.items().some((i) => i.props.title === '拉取请求' && i.props.id.startsWith('hist-')), true)
+  view.unmount()
+})
+
+test('[异常与取消] 「开始划词」取消时静默恢复；超时/不支持/报错时给出明确提示且不伪造译文', async () => {
+  installTranslator()
+  const view = await mount(TranslatorCommand, host)
+  const pickBtn = () => view.tree().props.filterBar.props.actions.find((a) => a.id === 'start-selection-btn')
+
+  // 1) Esc / 右键主动取消：静默恢复，不弹错误 Toast
+  host.ipc.translator_translate_selected = async () => ({ canceled: true, reason: 'escape' })
+  const toastCountBefore = host.toasts.length
+  await pickBtn().onAction()
+  await tick(5)
+  assert.equal(host.toasts.length, toastCountBefore)
+  assert.equal(view.tree().props.isLoading, false)
+
+  // 2) 等待超时：明确提示超时
+  host.ipc.translator_translate_selected = async () => ({ canceled: true, reason: 'timeout' })
+  await pickBtn().onAction()
+  await tick(5)
+  assert.equal(host.lastToast().title, '等待划词超时')
+
+  // 3) 平台不支持：提示不支持
+  host.ipc.translator_translate_selected = async () => ({ canceled: true, reason: 'unsupported', message: '当前平台暂不支持' })
+  await pickBtn().onAction()
+  await tick(5)
+  assert.equal(host.lastToast().title, '当前平台暂不支持交互式划词')
+
+  // 4) IPC 报错：弹出失败提示，不伪造结果
+  host.ipc.translator_translate_selected = async () => {
+    throw Object.assign(new Error('sidecar unavailable'), { code: 'INTERNAL_ERROR' })
+  }
+  await pickBtn().onAction()
+  await tick(5)
+  assert.equal(host.lastToast().title, '未检测到外部选中文本')
+  assert.throws(() => view.item('translation-result'))
+  view.unmount()
 })

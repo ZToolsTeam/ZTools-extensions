@@ -1,7 +1,7 @@
 {
   "id": "hotkey-radar",
-  "name": "热键侦测",
-  "version": "1.0.10",
+  "name": "热键侦测与速查",
+  "version": "1.0.11",
   "description": "检测全局快捷键注册情况，离线查询系统与常用软件快捷键；Mac 区分 ⌘ 与 ⌃，不推测占用进程",
   "author": "ZTools Team",
   "entry": "dist/index.js",
@@ -24,7 +24,8 @@
         "热键侦测",
         "热键冲突",
         "快捷键冲突",
-        "谁占用了快捷键",
+        "热键冲突检测",
+        "检测快捷键占用",
         "hotkey"
       ]
     },
@@ -36,7 +37,10 @@
         "常用快捷键",
         "excel快捷键",
         "vscode快捷键",
-        "windows快捷键"
+        "windows快捷键",
+        "mac快捷键",
+        "ps快捷键",
+        "浏览器快捷键"
       ]
     }
   ],
@@ -85,9 +89,10 @@
           "explain": "Browse offline shortcut cheatsheets for Windows/macOS, VS Code, Excel, Photoshop, and browsers",
           "cmds": [
             "cheatsheet",
-            "shortcuts",
+            "keyboard shortcuts",
             "vscode shortcuts",
-            "excel shortcuts"
+            "excel shortcuts",
+            "mac shortcuts"
           ]
         }
       },
@@ -107,10 +112,12 @@
     }
   ],
   "keywords": [
+    "热键侦测与速查",
     "热键侦测",
     "快捷键冲突",
     "热键冲突",
-    "谁占了快捷键",
+    "热键冲突检测",
+    "检测快捷键占用",
     "查看快捷键",
     "热键占用",
     "快捷键速查"

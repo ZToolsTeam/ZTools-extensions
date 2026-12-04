@@ -49,7 +49,9 @@ export const t = createTranslator(
       reasonSecureInput: "进入系统安全输入，输入锁已解除",
       reasonError: "输入锁发生异常并已退出，请检查权限后重试",
       reasonProcessExit: "输入锁进程已退出，输入已恢复",
-      warnUnlockUnconfirmed: "解除清洁锁未获确认，独立进程将按租约自动退出"
+      warnUnlockUnconfirmed: "解除清洁锁未获确认，独立进程将按租约自动退出",
+      emptySearchTitle: "没有匹配的清洁时长预设",
+      emptySearchDesc: "尝试搜索秒数或分钟数（如 15、60、2 分钟），或使用顶栏自定义时长"
     },
     "en-US": {
       customFormTitle: "Custom Clean Duration",
@@ -98,7 +100,9 @@ export const t = createTranslator(
       reasonSecureInput: "Entered system secure input; input lock released",
       reasonError: "Input lock exited with an error; please check permissions and retry",
       reasonProcessExit: "Input lock process exited; input restored",
-      warnUnlockUnconfirmed: "Unlock was not confirmed; helper process will exit automatically on lease expiry"
+      warnUnlockUnconfirmed: "Unlock was not confirmed; helper process will exit automatically on lease expiry",
+      emptySearchTitle: "No Matching Duration Presets",
+      emptySearchDesc: "Try searching by seconds or minutes (e.g. 15, 60, 2 min), or use Custom Duration"
     }
   },
   { defaultLocale: "en-US" }

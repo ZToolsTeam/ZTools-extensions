@@ -1,7 +1,7 @@
 {
   "id": "ssl-domain-check",
-  "name": "域名与SSL诊断",
-  "version": "1.0.8",
+  "name": "域名与 SSL 诊断",
+  "version": "1.0.9",
   "description": "查询域名真实 TLS 证书、信任与名称匹配状态、有效期和证书链，并查看 DNS 解析记录",
   "author": "ZTools Team",
   "category": [
@@ -37,7 +37,8 @@
         "ssl",
         "tls",
         "cert",
-        "dns",
+        "dns诊断",
+        "dns-check",
         "dig",
         "nslookup",
         "domain",
@@ -63,8 +64,7 @@
         "https check",
         "domain check",
         "dns lookup",
-        "cert expiry",
-        "whois"
+        "cert expiry"
       ],
       "features": {
         "ssl-domain-check": {
@@ -73,7 +73,7 @@
             "ssl",
             "tls",
             "cert",
-            "dns",
+            "dns-check",
             "dig",
             "nslookup",
             "domain check"
@@ -100,7 +100,6 @@
     "证书过期",
     "域名诊断",
     "https检测",
-    "whois",
     "查域名",
     "域名解析",
     "ssl检查"

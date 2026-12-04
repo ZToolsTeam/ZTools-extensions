@@ -1,8 +1,8 @@
 {
   "id": "batch-video",
-  "name": "视频转码",
+  "name": "批量视频处理",
   "description": "支持选择文件、选择文件夹或拖入视频导入，通过宿主媒体引擎批量转码（MP4/MKV/MOV/WebM）、转 GIF、提取或去除音轨，支持编码器/码率/帧率/缩放/裁切/图片水印、长任务取消，以及按能力开放的旋转、翻转、裁剪与变速处理",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "minAppVersion": "1.3.0.0",
   "author": "ZTools Team",
   "entry": "dist/index.js",
@@ -40,7 +40,7 @@
   "defaultLocale": "zh-CN",
   "i18n": {
     "en-US": {
-      "name": "Batch Video Transcoder",
+      "name": "Batch Video Converter",
       "description": "Import videos via picker, folder, or drag-and-drop to batch transcode (MP4/MKV/MOV/WebM), create GIFs, extract or strip audio, tune codecs/bitrate/FPS/scaling/trim/watermarks, cancel long jobs, plus capability-gated rotate, flip, crop, and speed.",
       "keywords": [
         "video",
@@ -53,5 +53,18 @@
         "extract audio"
       ]
     }
-  }
+  },
+  "keywords": [
+    "批量视频处理",
+    "视频转码",
+    "视频压缩",
+    "视频格式转换",
+    "MP4转GIF",
+    "视频转GIF",
+    "提取音频",
+    "提取音轨",
+    "去除音轨",
+    "视频水印",
+    "video converter"
+  ]
 }

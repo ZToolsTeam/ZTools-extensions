@@ -113,3 +113,20 @@ test('清空回收站：按客户端返回的结果提示，失败如实返回',
   assert.equal(fail.ok, false)
   assert.match(fail.error, /回收站仍有 2 项未清空/)
 })
+
+test('fetchSystemDiskInfo 省略硬编码 drive 参数以兼容非 C 盘与 macOS，失败时返回 0', async () => {
+  const okHost = createRealHostStub({
+    system_get_disk_usage: (params) => {
+      assert.deepEqual(params, {}, '不应硬编码 drive: "C:/"，应交由宿主自动解析当前平台系统卷')
+      return { total: 500e9, used: 380e9, available: 120e9, percent: 76 }
+    }
+  })
+  const disk = await cleaner.fetchSystemDiskInfo(okHost)
+  assert.deepEqual(disk, { diskTotalBytes: 500e9, diskFreeBytes: 120e9 })
+
+  const failHost = createRealHostStub({
+    system_get_disk_usage: () => ({ success: false, error: 'DISK_UNAVAILABLE' })
+  })
+  const failDisk = await cleaner.fetchSystemDiskInfo(failHost)
+  assert.deepEqual(failDisk, { diskTotalBytes: 0, diskFreeBytes: 0 })
+})

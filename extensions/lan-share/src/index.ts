@@ -730,26 +730,7 @@ export function LanShareCommand() {
 
   const fileItems =
     status.files.length === 0
-      ? [
-          List.Item({
-            id: 'lan-empty-files',
-            title: t('emptyFilesTitle'),
-            subtitle: t('emptyFilesSub'),
-            icon: Icon.Folder,
-            accessories: [{ tag: { value: t('emptyFilesTag') } }],
-            detail: List.Item.Detail({
-              markdown: t('emptyFilesDetail', { oneWayNote: t('oneWayOnlyNote') })
-            }),
-            actions: ActionPanel({
-              title: t('sectionList'),
-              children: [
-                pickFilesAction(),
-                pickFolderAction(),
-                refreshAction()
-              ]
-            })
-          })
-        ]
+      ? []
       : filtered.length === 0
         ? [
             List.Item({
@@ -916,7 +897,9 @@ export function LanShareCommand() {
     },
     children: [
       List.Section({ title: t('secShareService'), children: [serviceItem] }),
-      List.Section({ title: t('secSharedFiles', { count: status.files.length }), children: fileItems })
+      ...(status.files.length > 0
+        ? [List.Section({ title: t('secSharedFiles', { count: status.files.length }), children: fileItems })]
+        : [])
     ]
   })
 }

@@ -139,6 +139,7 @@ export interface MergeReimbursementPdfResult {
 
 export interface ExportCsvResult {
   ok: boolean
+  canceled?: boolean
   csvPath: string
   error?: string
 }
@@ -852,11 +853,12 @@ export async function mergeInvoicesToPdf(
   }
 }
 
-/** 导出 UTF-8 BOM 报销明细 CSV（严禁包含未识别字段或重复发票号） */
+/** 导出 UTF-8 BOM 报销明细 CSV（严禁包含未识别字段或重复发票号；经保存对话框获取写入授权） */
 export async function exportInvoicesCsv(
   items: readonly InvoiceRecordItem[],
   templateId = 'tpl-standard',
-  hostOverride?: unknown
+  hostOverride?: unknown,
+  options?: { outputPath?: string }
 ): Promise<ExportCsvResult> {
   if (items.length === 0) return { ok: false, csvPath: '', error: t('errExportEmpty') }
   const incomplete = items.filter((i) => !isInvoiceComplete(i))
@@ -874,7 +876,35 @@ export async function exportInvoicesCsv(
   const dir = idx > 0 ? first.slice(0, idx) : ''
   const now = new Date()
   const stamp = `${now.getFullYear()}${pad2(now.getMonth() + 1)}${pad2(now.getDate())}_${pad2(now.getHours())}${pad2(now.getMinutes())}${pad2(now.getSeconds())}`
-  const csvPath = `${dir}${sep}Reimbursement_Summary_${stamp}.csv`
+  const defaultFileName = `Reimbursement_Summary_${stamp}.csv`
+  const defaultPath = dir ? `${dir}${sep}${defaultFileName}` : defaultFileName
+
+  let csvPath = options?.outputPath?.trim() || ''
+  if (!csvPath) {
+    // 经 window_show_save_dialog 让用户显式选择 CSV 保存路径并签发写权限，避免单选导入时无父目录写权报错
+    const saveRes = await callHostTransport<unknown>(
+      'window_show_save_dialog',
+      {
+        title: t('saveCsvDialogTitle'),
+        defaultPath,
+        filters: [{ name: 'CSV', extensions: ['csv'] }]
+      },
+      hostOverride
+    )
+    if (!saveRes.ok) {
+      return { ok: false, csvPath: '', error: resolveErrorMessage(saveRes, t('errCsvSaveDialogFailed')) }
+    }
+    const saveRec = asRecord(saveRes.data)
+    if (!saveRec || saveRec.canceled === true) {
+      return { ok: false, canceled: true, csvPath: '' }
+    }
+    const pickedPath = typeof saveRec.filePath === 'string' ? saveRec.filePath.trim() : ''
+    if (!pickedPath) {
+      return { ok: false, canceled: true, csvPath: '' }
+    }
+    csvPath = pickedPath
+  }
+
   if (FORBIDDEN_TARGET_PATTERN.test(csvPath)) {
     return { ok: false, csvPath, error: t('forbiddenReason') }
   }
@@ -884,7 +914,7 @@ export async function exportInvoicesCsv(
   const csvContent = '\uFEFF' + tsvLines.map((line) => line.split('\t').map(esc).join(',')).join('\r\n')
   const writeRes = await callHostTransport<unknown>(
     'filesystem_write_file',
-    { path: csvPath, content: csvContent, encoding: 'utf8' },
+    { path: csvPath, content: csvContent, encoding: 'utf8', overwrite: true },
     hostOverride
   )
   if (!writeRes.ok) {

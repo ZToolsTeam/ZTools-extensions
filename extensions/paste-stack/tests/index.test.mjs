@@ -2,7 +2,7 @@ import test, { beforeEach, afterEach } from 'node:test'
 import assert from 'node:assert/strict'
 import { getDeclarativeBridge } from '@ztools/declarative-ui'
 import { createHost, mount, tick } from '../../shared/test-harness.mjs'
-import Stack, { commands, CleanClipboardCommand, STACK_STORAGE_KEY, stackItem, parseStackState } from '../dist/index.js'
+import Stack, { commands, CleanClipboardCommand, pasteStackPopNext, STACK_STORAGE_KEY, stackItem, parseStackState } from '../dist/index.js'
 let host, views, handlers, released, subscribeFailure
 const storageValue = items => ({ version: 1, items: items.map(stackItem), isListening: true })
 const write = value => host.storage.set(STACK_STORAGE_KEY, JSON.stringify(JSON.stringify(value)))
@@ -178,4 +178,70 @@ test('有条目时监听开关回到工具栏，并真实切换持久化状态',
   assert.deepEqual(view.tree().props.filterBar.actions.map(action => action.id), ['listen', 'clear'])
   await action(view, 'listen'); await tick(); assert.equal(read().isListening, false)
   assert.equal(view.tree().props.filterBar.actions.find(item => item.id === 'listen').title, '开启监听')
+})
+
+test('后台常驻粘贴栈模式：优先对接 clipboard_stack_* IPC，关闭插件后仍保留后台数据', async () => {
+  const backend = {
+    recording: true,
+    order: 'fifo',
+    items: [
+      { id: 'bg-1', text: 'alpha', timestamp: 1700000001000 },
+      { id: 'bg-2', text: 'beta', timestamp: 1700000002000 }
+    ]
+  }
+  host.ipc.clipboard_stack_status = async () => ({ recording: backend.recording, order: backend.order, count: backend.items.length })
+  host.ipc.clipboard_stack_list = async () => ({ items: [...backend.items], recording: backend.recording, order: backend.order })
+  host.ipc.clipboard_stack_toggle_recording = async ({ enabled }) => {
+    backend.recording = typeof enabled === 'boolean' ? enabled : !backend.recording
+    return { recording: backend.recording }
+  }
+  host.ipc.clipboard_stack_set_order = async ({ order }) => {
+    backend.order = order
+    return { order }
+  }
+  host.ipc.clipboard_stack_pop_and_paste = async ({ order } = {}) => {
+    const useOrder = order || backend.order
+    if (backend.items.length === 0) return { empty: true, remainingCount: 0 }
+    const popped = useOrder === 'lifo' ? backend.items.pop() : backend.items.shift()
+    return { popped, remainingCount: backend.items.length }
+  }
+  host.ipc.clipboard_stack_remove = async ({ id }) => {
+    backend.items = backend.items.filter((x) => x.id !== id)
+    return { ok: true }
+  }
+  host.ipc.clipboard_stack_clear = async () => {
+    backend.items = []
+    return { ok: true }
+  }
+
+  const view = await open()
+  await tick(10)
+  assert.match(view.tree().props.filterBar.summaryText, /后台常驻记录中/)
+  assert.deepEqual(view.items().map((i) => i.props.title), ['alpha', 'beta'])
+  assert.equal(handlers.size, 0, '后台常驻模式下不再走前端本地存储订阅')
+
+  // 切换后台录制开关
+  await action(view, 'listen')
+  await tick(10)
+  assert.equal(backend.recording, false)
+
+  // 全局 no-view 顺次出栈 pasteStackPopNext
+  const huds = []
+  getDeclarativeBridge().showHUD = async (title) => { huds.push(title) }
+  const pop1 = await pasteStackPopNext()
+  assert.equal(pop1.ok, true)
+  assert.equal(pop1.popped.text, 'alpha')
+  assert.equal(pop1.remainingCount, 1)
+  assert.equal(huds[0], '已粘贴，剩余 1 条')
+
+  const pop2 = await pasteStackPopNext()
+  assert.equal(pop2.ok, true)
+  assert.equal(pop2.remainingCount, 0)
+  assert.equal(huds[1], '已粘贴，剩余 0 条')
+
+  // 空栈提示
+  const popEmpty = await pasteStackPopNext()
+  assert.equal(popEmpty.ok, false)
+  assert.equal(huds[2], '粘贴栈为空')
+  assert.equal(typeof commands['paste-stack-pop-next'], 'function')
 })

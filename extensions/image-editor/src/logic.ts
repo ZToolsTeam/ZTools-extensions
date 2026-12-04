@@ -246,7 +246,8 @@ export function buildImageProcessPayload(
 async function callHost(
   method: string,
   params: Record<string, unknown>,
-  timeoutMs = 60_000
+  timeoutMs = 60_000,
+  fallbackError = t('errProcessFailed')
 ): Promise<{ ok: boolean; data?: unknown; error?: string; errorCode?: string }> {
   const fn = (globalThis as unknown as { __ztoolsElectron?: HostBridge }).__ztoolsElectron?.transport?.methods?.[method]
   if (typeof fn !== 'function') {
@@ -262,7 +263,7 @@ async function callHost(
     if (!isObject(raw) || raw.success !== true) {
       return {
         ok: false,
-        error: resolveErrorMessage(raw?.error ?? raw, t('errProcessFailed')),
+        error: resolveErrorMessage(raw?.error ?? raw, fallbackError),
         ...(isObject(raw?.error) && typeof raw.error.code === 'string' ? { errorCode: raw.error.code } : {})
       }
     }
@@ -270,7 +271,7 @@ async function callHost(
   } catch (err) {
     return {
       ok: false,
-      error: resolveErrorMessage(err, t('errProcessFailed'))
+      error: resolveErrorMessage(err, fallbackError)
     }
   }
 }
@@ -395,14 +396,27 @@ export function isSupportedImagePath(filePath: string): boolean {
 }
 
 /** 通过系统弹窗多选图片文件 */
-export async function pickImageFiles(): Promise<string[]> {
-  const res = await callHost('window_show_open_dialog', {
-    title: t('pickImagesTitle'),
-    filters: [{ name: t('pickImagesFilterName'), extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif', 'tiff'] }],
-    properties: ['openFile', 'multiSelections']
-  })
-  if (!res.ok || !isObject(res.data) || res.data.canceled === true) return []
-  return extractDialogPaths(res.data).filter(isSupportedImagePath)
+export async function pickImageFiles(): Promise<{ paths: string[]; canceled?: boolean; error?: string }> {
+  const res = await callHost(
+    'window_show_open_dialog',
+    {
+      title: t('pickImagesTitle'),
+      filters: [{ name: t('pickImagesFilterName'), extensions: ['png', 'jpg', 'jpeg', 'webp', 'bmp', 'gif', 'tiff'] }],
+      properties: ['openFile', 'multiSelections']
+    },
+    60_000,
+    t('errPickImagesFailed')
+  )
+  if (!res.ok) {
+    return { paths: [], error: resolveErrorMessage(res.error, t('errPickImagesFailed')) }
+  }
+  if (!isObject(res.data)) {
+    return { paths: [], error: t('errInvalidHostResult') }
+  }
+  if (res.data.canceled === true) {
+    return { paths: [], canceled: true }
+  }
+  return { paths: extractDialogPaths(res.data).filter(isSupportedImagePath) }
 }
 
 /** 选择批量导出目录 */

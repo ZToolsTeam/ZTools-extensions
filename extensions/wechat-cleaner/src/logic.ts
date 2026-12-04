@@ -80,6 +80,7 @@ export interface WechatScanSnapshot {
   totalScannableBytes: number
   protectedDbBytes: number
   error?: string
+  truncatedDirCount: number
 }
 
 export interface WechatCleanupResult {
@@ -481,10 +482,14 @@ export async function fetchWechatCleanSnapshot(hostOverride?: Record<string, unk
     return lower.endsWith('\\wechat files') || lower.endsWith('\\xwechat_files')
   }
 
-  // 1. 先探测本机微信号账号目录，并记录真实账号根目录路径
+  const supportsDeepScan =
+    (!hostOverride && isRealElectronHost()) ||
+    typeof hostOverride?.system_search_files === 'function'
+
+  // 1. 仅当宿主不支持 dir: 深度扫描时才通过单层目录列出探测账号，真实宿主全部走 system_search_files(dir:...)
   const detectedAccountSet = new Set<string>()
   const accountRootDirs = new Map<string, string>()
-  if (hostOverride || !isRealElectronHost()) {
+  if (!supportsDeepScan) {
     for (const root of candidateRoots.filter(isWechatAccountRootDir)) {
       const subDirs = await listRealDirectoryContents(root, hostOverride)
       for (const sub of subDirs) {
@@ -566,9 +571,6 @@ export async function fetchWechatCleanSnapshot(hostOverride?: Record<string, unk
   // 2A. 真实 Electron 宿主环境或支持 dir: 深度扫描的测试环境：执行深度目录树扫描 (dir:)
   // 同时跟踪各分类的真实全量文件数与真实全量字节数（即使 Top 样本只取前 200 个）
   const extraOwnerTotals = new Map<WechatOwnerId, { extraFiles: number; extraBytes: number; targetDir?: string }>()
-  const supportsDeepScan =
-    (!hostOverride && isRealElectronHost()) ||
-    typeof hostOverride?.system_search_files === 'function'
 
   if (supportsDeepScan) {
     const deepTargets: Array<{ dir: string; defaultOwner?: WechatOwnerId }> = [
@@ -791,7 +793,8 @@ export async function fetchWechatCleanSnapshot(hostOverride?: Record<string, unk
     allFiles,
     totalScannableBytes,
     protectedDbBytes,
-    error: scanner.error
+    error: scanner.error,
+    truncatedDirCount: scanner.truncatedCount
   }
 }
 

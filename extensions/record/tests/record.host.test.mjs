@@ -193,7 +193,7 @@ function installRecordHost({
 test('record: 清单与源码彻底去 DLL 化，声明薄原语能力且一期仅 Windows', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(pluginDir, 'plugin.json'), 'utf8'))
   assert.deepEqual(manifest.requiredCapabilities, ['media.capture', 'media.probe', 'media.transcode'])
-  assert.equal(manifest.minAppVersion, '1.3.0.2')
+  assert.equal(manifest.minAppVersion, '1.3.1.0')
   assert.deepEqual(manifest.nativeComponents, [])
   assert.deepEqual(manifest.targets.map((t) => t.id), ['windows-electron-any'])
   for (const perm of ['screen', 'media.read', 'media.process', 'dialog', 'fs']) {
@@ -402,4 +402,84 @@ test('record: listRecordingFiles 传 mtime-desc 且安全解析空数值，空 s
   const failedStop = await record.stopScreenRecording()
   assert.equal(failedStop.ok, false)
   assert.equal(record.getActiveTaskId(), started.taskId, '停止失败后必须保留 activeTaskId 以便重试或取消')
+})
+
+test('record: 框选录制区域调用 screen_select_region，成功切 region 并回填坐标与 DPI，取消静默提示', async () => {
+  installRecordHost()
+  let selectParams = null
+  host.ipc.screen_select_region = (params) => {
+    selectParams = params
+    return { ok: true, rect: { x: 100, y: 200, width: 800, height: 600 }, scaleFactor: 1.5, displayId: '1' }
+  }
+
+  const res = await record.selectRecordRegion()
+  assert.equal(res.ok, true)
+  assert.deepEqual(selectParams, { restoreWindow: true })
+  assert.deepEqual(res.region, { x: 100, y: 200, width: 800, height: 600, scaleFactor: 1.5 })
+
+  // UI 点击「框选录制区域」按钮自动切 region 并回填字段
+  const view = await open()
+  const fb = view.tree().props.filterBar
+  const fbActions = fb?.props?.actions ?? fb?.actions ?? []
+  const selectBtn = fbActions.find((a) => a.id === 'select-record-region')
+  assert.ok(selectBtn, '工具栏应包含框选录制区域按钮')
+  selectBtn.onAction()
+  await tick(15)
+  const fields = view.tree().props.workbenchPanel.fields
+  assert.equal(fields.find((f) => f.id === 'wb-rec-mode').value, 'region')
+  assert.equal(fields.find((f) => f.id === 'wb-rec-region').value, '100,200,800,600')
+  assert.equal(fields.find((f) => f.id === 'wb-rec-scale').value, '1.5')
+  assert.match(host.lastToast().message, /800×600/)
+
+  // 用户取消框选时不报错，静默提示已取消
+  host.ipc.screen_select_region = () => ({ ok: true, canceled: true })
+  const canceled = await record.selectRecordRegion()
+  assert.equal(canceled.ok, false)
+  assert.equal(canceled.canceled, true)
+  selectBtn.onAction()
+  await tick(15)
+  assert.match(host.lastToast().title, /已取消/)
+})
+
+test('record: listRecordingFiles 每次主动调用 system_get_path(videos) 续签授权；持续 PERMISSION_DENIED 时明确报错不吞错', async () => {
+  installRecordHost({
+    files: [{ name: 'after_renew.mp4', path: `${SAVE_DIR}\\after_renew.mp4`, is_dir: false, size: 4096, mtime: 1700000005000 }]
+  })
+
+  // 1. 模拟缓存了 videosDir 且 30 分钟结果授权已过期：只有先调用 system_get_path('videos') 续签后才允许列出目录
+  let videosGrantRenewed = false
+  let getPathCalls = 0
+  host.ipc.system_get_path = ({ name }) => {
+    if (name !== 'videos') throw hostError(`未模拟 ${name}`)
+    getPathCalls += 1
+    videosGrantRenewed = true
+    return { path: VIDEOS }
+  }
+  host.ipc.filesystem_get_directory_contents = ({ path: dir }) => {
+    if (dir !== VIDEOS || !videosGrantRenewed) {
+      throw hostError('路径未授权', 'PERMISSION_DENIED')
+    }
+    return { success: true, files: [{ name: 'ZTools_Recordings', size: 0, isDirectory: true }] }
+  }
+
+  const renewedList = await record.listRecordingFiles(SAVE_DIR, VIDEOS)
+  assert.equal(getPathCalls, 1, '列出录像前必须主动调用 system_get_path(videos) 续签授权')
+  assert.equal(renewedList.error, undefined)
+  assert.equal(renewedList.files.length, 1)
+  assert.equal(renewedList.files[0].name, 'after_renew.mp4')
+
+  // 2. 若续签后依然遇到 PERMISSION_DENIED，不得静默吞错继续调 system_search_files，应返回明确错误信息
+  let searchCalled = false
+  host.ipc.filesystem_get_directory_contents = () => {
+    throw hostError('路径未由当前窗口授权', 'PERMISSION_DENIED')
+  }
+  host.ipc.system_search_files = () => {
+    searchCalled = true
+    return { files: [], total_matches: 0 }
+  }
+
+  const deniedList = await record.listRecordingFiles(SAVE_DIR, VIDEOS)
+  assert.equal(searchCalled, false, '目录权限被拒绝时不应吞错继续扫描')
+  assert.ok(deniedList.error, 'PERMISSION_DENIED 必须返回明确错误')
+  assert.match(deniedList.error, /授权|权限/)
 })

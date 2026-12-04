@@ -716,64 +716,76 @@ export default function GoogleAuthCommand() {
       onAction: handleReload
     });
 
-  // 列表为空时的占位项：按读取状态说明原因，读取失败或数据损坏时不显示「还没有 2FA 账号」误导用户
-  const emptyItem = () => {
+  // 列表为空时的空态视图：按读取状态说明原因，读取失败或数据损坏时不显示「还没有 2FA 账号」误导用户
+  const emptyView = () => {
     if (load.status === "loading") {
-      return List.Item({
-        id: "empty-auth",
+      return List.EmptyView({
         title: t("emptyLoadingTitle"),
-        subtitle: t("emptyLoadingSubtitle"),
+        description: t("emptyLoadingSubtitle"),
         icon: Icon.Document
       });
     }
     if (load.status === "error") {
-      return List.Item({
-        id: "empty-auth",
+      return List.EmptyView({
         title: t("emptyErrorTitle"),
-        subtitle: t("emptyErrorSubtitle", { message: load.message }),
-        icon: Icon.Document,
-        actions: ActionPanel({ title: t("actionsPanelTitle") }, [reloadAction()])
+        description: t("emptyErrorSubtitle", { message: load.message }),
+        icon: Icon.ExclamationMark
       });
     }
     if (load.status === "readonly" && accounts.length === 0) {
-      return List.Item({
-        id: "empty-auth",
+      return List.EmptyView({
         title: t("emptyReadonlyTitle"),
-        subtitle: load.reason,
-        icon: Icon.Document,
-        actions: ActionPanel({ title: t("actionsPanelTitle") }, [reloadAction()])
+        description: load.reason,
+        icon: Icon.Lock
       });
     }
     if (load.status === "damaged" && accounts.length === 0) {
-      return List.Item({
-        id: "empty-auth",
+      return List.EmptyView({
         title: t("emptyDamagedTitle"),
-        subtitle: load.backupKey
+        description: load.backupKey
           ? t("emptyDamagedSubtitleSaved", { key: load.backupKey })
           : t("emptyDamagedSubtitleUnsaved"),
-        icon: Icon.Document,
-        actions: ActionPanel({ title: t("actionsPanelTitle") }, [
-          reloadAction(),
-          Action({
-            title: t("discardAndAddAction"),
-            icon: Icon.Plus,
-            onAction: handleOpenAddForm
-          })
-        ])
+        icon: Icon.ExclamationMark
       });
     }
-    return List.Item({
-      id: "empty-auth",
+    return List.EmptyView({
       title: accounts.length === 0 ? t("emptyNoAccountsTitle") : t("emptyNoMatchTitle"),
-      subtitle: accounts.length === 0 ? t("emptyNoAccountsSub") : t("emptyNoMatchSub"),
-      icon: Icon.Document,
-      actions: ActionPanel({ title: t("actionsPanelTitle") }, [addAction(), importAction()])
+      description: accounts.length === 0 ? t("emptyNoAccountsSub") : t("emptyNoMatchSub"),
+      icon: Icon.Shield
     });
+  };
+
+  // 按当前加载状态动态排布 List 级动作，确保空态或异常态回车即触发首要恢复/添加操作
+  const buildListActions = () => {
+    const refreshTokens = Action({
+      title: t("refreshTokensAction"),
+      icon: Icon.Repeat,
+      onAction: () => setTick((prev) => prev + 1)
+    });
+    if (load.status === "error" || load.status === "readonly") {
+      return [reloadAction(), addAction(), importAction(), toggleMaskAction(), refreshTokens];
+    }
+    if (load.status === "damaged") {
+      return [
+        reloadAction(),
+        Action({
+          title: t("discardAndAddAction"),
+          icon: Icon.Plus,
+          onAction: handleOpenAddForm
+        }),
+        addAction(),
+        importAction(),
+        toggleMaskAction(),
+        refreshTokens
+      ];
+    }
+    return [addAction(), importAction(), toggleMaskAction(), refreshTokens];
   };
 
   return List(
     {
       navigationTitle: t("navTitle"),
+      isLoading: load.status === "loading",
       searchBarPlaceholder: t("searchPlaceholder"),
       searchText: searchQuery,
       onSearchTextChange: (val) => setSearchQuery(val),
@@ -801,31 +813,22 @@ export default function GoogleAuthCommand() {
           }
         ]
       },
-      actions: ActionPanel({ title: t("globalActionsTitle") }, [
-        addAction(),
-        importAction(),
-        toggleMaskAction(),
-        Action({
-          title: t("refreshTokensAction"),
-          icon: Icon.Repeat,
-          onAction: () => setTick((prev) => prev + 1)
-        })
-      ])
+      actions: ActionPanel({ title: t("globalActionsTitle") }, buildListActions())
     },
-    [
-      List.Section(
-        {
-          title:
-            load.status === "readonly"
-              ? masked
-                ? t("sectionTitleReadonlyMasked", { count: filtered.length, reason: load.reason })
-                : t("sectionTitleReadonly", { count: filtered.length, reason: load.reason })
-              : masked
-                ? t("sectionTitleMasked", { count: filtered.length })
-                : t("sectionTitleNormal", { count: filtered.length })
-        },
-        filtered.length > 0
-          ? filtered.map((account) => {
+    filtered.length > 0
+      ? [
+          List.Section(
+            {
+              title:
+                load.status === "readonly"
+                  ? masked
+                    ? t("sectionTitleReadonlyMasked", { count: filtered.length, reason: load.reason })
+                    : t("sectionTitleReadonly", { count: filtered.length, reason: load.reason })
+                  : masked
+                    ? t("sectionTitleMasked", { count: filtered.length })
+                    : t("sectionTitleNormal", { count: filtered.length })
+            },
+            filtered.map((account) => {
               const nowMs = Date.now();
               const remaining = getRemainingSeconds(account.period, nowMs);
               const expiringSoon = isExpiringSoon(remaining);
@@ -916,8 +919,8 @@ export default function GoogleAuthCommand() {
                 ])
               });
             })
-          : [emptyItem()]
-      )
-    ]
+          )
+        ]
+      : [emptyView()]
   );
 }

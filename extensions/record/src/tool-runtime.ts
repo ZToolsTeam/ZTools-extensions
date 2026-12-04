@@ -548,17 +548,16 @@ export async function trashRealItem(fullPath: string, hostOverride?: unknown): P
   return res.ok ? { ok: true } : { ok: false, error: res.error }
 }
 
-/** 通过 window_show_open_dialog 选择输出目录（兼容 Windows 与 macOS） */
+/** 通过 window_show_select_folder_dialog 选择输出目录并获取递归读写授权（兼容 Windows 与 macOS） */
 export async function pickOutputDirectoryDialog(
   options: { title: string; defaultPath?: string },
   hostOverride?: unknown
 ): Promise<{ canceled: boolean; directoryPath?: string; error?: string; errorCode?: string }> {
   const params: Record<string, unknown> = {
-    title: options.title,
-    properties: ['openDirectory', 'createDirectory']
+    title: options.title
   }
   if (options.defaultPath) params.defaultPath = options.defaultPath
-  const res = await callHostTransport<unknown>('window_show_open_dialog', params, hostOverride)
+  const res = await callHostTransport<unknown>('window_show_select_folder_dialog', params, hostOverride)
   if (!res.ok) {
     return { canceled: false, error: res.error || 'OPEN_DIALOG_FAILED', errorCode: res.errorCode }
   }
@@ -566,9 +565,9 @@ export async function pickOutputDirectoryDialog(
   if (!rec) return { canceled: false, error: 'INVALID_DIALOG_RESULT' }
   if (rec.canceled === true) return { canceled: true }
   const firstPath =
-    (Array.isArray(rec.filePaths) && typeof rec.filePaths[0] === 'string' && rec.filePaths[0].trim()) ||
-    (typeof rec.filePath === 'string' && rec.filePath.trim()) ||
     (typeof rec.folderPath === 'string' && rec.folderPath.trim()) ||
+    (typeof rec.filePath === 'string' && rec.filePath.trim()) ||
+    (Array.isArray(rec.filePaths) && typeof rec.filePaths[0] === 'string' && rec.filePaths[0].trim()) ||
     ''
   if (!firstPath) return { canceled: false, error: 'NO_DIRECTORY_SELECTED' }
   return { canceled: false, directoryPath: firstPath }
@@ -593,12 +592,22 @@ export async function openDialogSelectPaths(
   const rec = asRecord(res.data)
   if (!rec) return { canceled: false, paths: [], error: 'INVALID_DIALOG_RESPONSE' }
   if (rec.canceled === true) return { canceled: true, paths: [] }
-  const paths = Array.isArray(rec.filePaths)
-    ? rec.filePaths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0).map((p) => p.trim())
-    : typeof rec.filePath === 'string' && rec.filePath.trim()
-      ? [rec.filePath.trim()]
-      : []
-  return { canceled: false, paths }
+  const paths: string[] = []
+  if (Array.isArray(rec.filePaths)) {
+    for (const item of rec.filePaths) {
+      if (typeof item === 'string' && item.trim()) {
+        paths.push(item.trim())
+      } else {
+        const entry = asRecord(item)
+        if (entry && typeof entry.path === 'string' && entry.path.trim()) {
+          paths.push(entry.path.trim())
+        }
+      }
+    }
+  } else if (typeof rec.filePath === 'string' && rec.filePath.trim()) {
+    paths.push(rec.filePath.trim())
+  }
+  return { canceled: false, paths: Array.from(new Set(paths)) }
 }
 
 /** 选择待归档的源文件或目录列表（多选） */

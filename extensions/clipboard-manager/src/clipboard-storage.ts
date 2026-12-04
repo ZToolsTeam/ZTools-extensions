@@ -978,7 +978,7 @@ export async function pasteSequentialClipboard(
       if (res && res.success) {
         return {
           success: true,
-          item: res.item,
+          item: res.item as ClipboardItem | undefined,
           ...sequencePosition(res)
         };
       }
@@ -995,7 +995,7 @@ export async function pasteSequentialClipboard(
       if (res && res.success) {
         return {
           success: true,
-          item: res.item,
+          item: res.item as ClipboardItem | undefined,
           ...sequencePosition(res)
         };
       }

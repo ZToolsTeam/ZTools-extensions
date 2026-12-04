@@ -87,6 +87,14 @@ async function copyWithToast(text: string, successTitle: string, successMessage?
   await showToast({ style: Toast.Style.Success, title: successTitle, message: successMessage })
 }
 
+/** 判断宿主调用失败是否属于路径未授权 / 权限不足 */
+function isPermissionDeniedResult(res: { errorCode?: string; error?: string }): boolean {
+  const code = String(res.errorCode || '').trim().toUpperCase()
+  if (code === 'PERMISSION_DENIED') return true
+  const msg = String(res.error || '')
+  return /\bPERMISSION_DENIED\b|not authorized|permission denied/i.test(msg)
+}
+
 function CustomFolderForm(props: {
   initial?: { path: string; name: string }
   onSave: (input: { path: string; name?: string }) => Promise<string | null>
@@ -106,6 +114,26 @@ function CustomFolderForm(props: {
     pop()
   }
 
+  async function handlePickFolderInForm() {
+    const res = await callHostTransport<{ canceled?: boolean; folderPath?: string; filePaths?: string[] }>(
+      'window_show_select_folder_dialog',
+      { title: t('reauthorizeDialogTitle'), ...(folderPath.trim() ? { defaultPath: folderPath.trim() } : {}) }
+    )
+    if (!res.ok) {
+      await showToast({
+        style: Toast.Style.Failure,
+        title: t('toastSelectDialogFailed'),
+        message: res.error
+      })
+      return
+    }
+    if (res.data?.canceled) return
+    const selectedPath = String(res.data?.folderPath || res.data?.filePaths?.[0] || '').trim()
+    if (!selectedPath) return
+    setFolderPath(selectedPath)
+    if (pathError) setPathError('')
+  }
+
   return Form({
     navigationTitle: props.initial ? t('editFormTitle') : t('formTitle'),
     actions: ActionPanel({
@@ -114,6 +142,11 @@ function CustomFolderForm(props: {
           title: t('formSubmitAction'),
           icon: Icon.Checkmark,
           onSubmit: () => handleSubmit()
+        }),
+        Action({
+          title: t('pickFolderInFormAction'),
+          icon: Icon.Folder,
+          onAction: () => handlePickFolderInForm()
         })
       ]
     }),
@@ -304,11 +337,68 @@ export default function QuickFoldersCommand() {
     }
   }
 
+  async function reauthorizeFolder(folder: FolderItem): Promise<string | null> {
+    const res = await callHostTransport<{ canceled?: boolean; folderPath?: string; filePaths?: string[] }>(
+      'window_show_select_folder_dialog',
+      { title: t('reauthorizeDialogTitle'), ...(folder.path ? { defaultPath: folder.path } : {}) }
+    )
+    if (!res.ok) {
+      await showToast({
+        style: Toast.Style.Failure,
+        title: t('toastSelectDialogFailed'),
+        message: res.error
+      })
+      return null
+    }
+    if (res.data?.canceled) return null
+    const selectedPath = String(res.data?.folderPath || res.data?.filePaths?.[0] || '').trim()
+    if (!selectedPath) return null
+
+    if (folder.category === 'custom' && selectedPath !== folder.path) {
+      const err = await editCustomFolder(folder.id, { path: selectedPath, name: folder.name })
+      return err ? null : selectedPath
+    }
+    await showToast({ style: Toast.Style.Success, title: t('toastReauthorizedTitle'), message: selectedPath })
+    return selectedPath
+  }
+
   async function openFolder(folder: FolderItem) {
     const res = await callHostTransport('shell_open_path', { fullPath: folder.path })
-    await showToast(res.ok
-      ? { style: Toast.Style.Success, title: t('openedTitle'), message: folder.path }
-      : { style: Toast.Style.Failure, title: t('openFailedTitle'), message: res.error ? `${folder.path}：${res.error}` : folder.path })
+    if (res.ok) {
+      await showToast({ style: Toast.Style.Success, title: t('openedTitle'), message: folder.path })
+      return
+    }
+    if (isPermissionDeniedResult(res)) {
+      const confirmed = await confirmAlert({
+        title: t('permissionDeniedConfirmTitle'),
+        message: t('permissionDeniedConfirmMsg', { path: folder.path }),
+        primaryAction: { title: t('reauthorizeFolderAction'), style: 'default' },
+        dismissAction: { title: t('confirmCancel') }
+      })
+      if (confirmed) {
+        const nextPath = await reauthorizeFolder(folder)
+        if (nextPath) {
+          const retry = await callHostTransport('shell_open_path', { fullPath: nextPath })
+          await showToast(
+            retry.ok
+              ? { style: Toast.Style.Success, title: t('openedTitle'), message: nextPath }
+              : { style: Toast.Style.Failure, title: t('openFailedTitle'), message: retry.error ? `${nextPath}：${retry.error}` : nextPath }
+          )
+        }
+        return
+      }
+      await showToast({
+        style: Toast.Style.Failure,
+        title: t('openFailedTitle'),
+        message: t('permissionDeniedHint', { path: folder.path })
+      })
+      return
+    }
+    await showToast({
+      style: Toast.Style.Failure,
+      title: t('openFailedTitle'),
+      message: res.error ? `${folder.path}：${res.error}` : folder.path
+    })
   }
 
   async function openInTerminal(folder: FolderItem) {
@@ -324,6 +414,36 @@ export default function QuickFoldersCommand() {
         t('openTerminalFallbackTitle'),
         t('openTerminalFallbackMsg', { cmd: cdCommand })
       )
+      return
+    }
+    if (isPermissionDeniedResult(res)) {
+      const confirmed = await confirmAlert({
+        title: t('permissionDeniedConfirmTitle'),
+        message: t('permissionDeniedConfirmMsg', { path: folder.path }),
+        primaryAction: { title: t('reauthorizeFolderAction'), style: 'default' },
+        dismissAction: { title: t('confirmCancel') }
+      })
+      if (confirmed) {
+        const nextPath = await reauthorizeFolder(folder)
+        if (nextPath) {
+          const retry = await callHostTransport('shell_open_terminal', { path: nextPath, cwd: nextPath })
+          if (retry.ok) {
+            await showToast({ style: Toast.Style.Success, title: t('openedTerminalTitle'), message: nextPath })
+          } else {
+            await showToast({
+              style: Toast.Style.Failure,
+              title: t('openTerminalFailedTitle'),
+              message: retry.error ? `${nextPath}：${retry.error}` : nextPath
+            })
+          }
+        }
+        return
+      }
+      await showToast({
+        style: Toast.Style.Failure,
+        title: t('openTerminalFailedTitle'),
+        message: t('permissionDeniedHint', { path: folder.path })
+      })
       return
     }
     await showToast({
@@ -397,6 +517,13 @@ export default function QuickFoldersCommand() {
           }),
           ...(isCustom
             ? [
+                Action({
+                  title: t('reauthorizeFolderAction'),
+                  icon: Icon.Checkmark,
+                  onAction: async () => {
+                    await reauthorizeFolder(f)
+                  }
+                }),
                 Action({
                   title: t('editFolderAction'),
                   icon: Icon.Pencil,
