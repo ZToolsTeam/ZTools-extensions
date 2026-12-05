@@ -2,12 +2,12 @@
  * 屏幕录制业务逻辑层（Wave 3 薄原语域：media.capture / media.probe / media.transcode）
  *
  * - 全部经由宿主标准薄原语 IPC 执行，零原生扩展依赖
- * - 支持全屏、指定窗口、自定义区域三模式，精准透传真实 sourceId 与 DPI 换算后的 region
- * - 支持系统音频回采与麦克风开关、MP4 / WebM / GIF 输出
+ * - 支持全屏、指定窗口、自定义区域三模式，以及交互式遮罩与悬浮控制条（controls.interactive）
+ * - 支持暂停/继续、系统音频回采与麦克风开关、MP4 / WebM / GIF 输出
  * - 支持录制后媒体探测（tool_media_probe）、二次转码/裁切（tool_media_transcode_run）、任务取消（tool_task_cancel）与引擎按需准备（tool_runtime_ensure）
  */
 
-import { getLocale } from '@ztools/declarative-ui'
+import { getLocale, LocalStorage } from '@ztools/declarative-ui'
 import { t } from './i18n.js'
 import { extractErrorCode, extractHostCode, resolveErrorMessage } from './error-i18n.js'
 import {
@@ -24,6 +24,7 @@ import {
   pickOutputDirectoryDialog,
   queryRuntimeCapabilities,
   showRealItemInFolder,
+  subscribeRuntimeProgress,
   type ToolCapabilityStatus,
   type ToolRuntimeCapabilitiesSnapshot
 } from './tool-runtime.js'
@@ -34,6 +35,7 @@ export {
   queryRuntimeCapabilities,
   findCapability,
   hasCapabilityExtension,
+  subscribeRuntimeProgress,
   type ToolCapabilityStatus,
   type ToolRuntimeCapabilitiesSnapshot
 }
@@ -41,6 +43,25 @@ export {
 export type RecordMode = 'fullscreen' | 'window' | 'region'
 export type RecordFps = '15' | '30' | '60'
 export type RecordFormat = 'mp4' | 'webm' | 'gif'
+export type RecordCountdownSec = 0 | 3 | 5
+export type RecordStartState = 'selecting' | 'armed' | 'recording'
+export type RecordSessionState =
+  | 'selecting'
+  | 'armed'
+  | 'countdown'
+  | 'recording'
+  | 'paused'
+  | 'finalizing'
+  | 'completed'
+  | 'cancelled'
+  | 'failed'
+export type RecordProgressPhase =
+  | 'provisioning'
+  | 'running'
+  | 'finalizing'
+  | 'completed'
+  | 'cancelled'
+  | 'failed'
 
 export const RECORD_FPS_OPTIONS: ReadonlyArray<{ value: RecordFps; label: string }> = [
   { value: '30', label: '30 FPS' },
@@ -50,6 +71,34 @@ export const RECORD_FPS_OPTIONS: ReadonlyArray<{ value: RecordFps; label: string
 
 export const RECORD_MODE_VALUES: readonly RecordMode[] = ['fullscreen', 'window', 'region']
 export const RECORD_FORMAT_VALUES: readonly RecordFormat[] = ['mp4', 'webm', 'gif']
+export const RECORD_COUNTDOWN_VALUES: readonly RecordCountdownSec[] = [0, 3, 5]
+export const ACTIVE_RECORD_STATES: readonly RecordSessionState[] = [
+  'selecting',
+  'armed',
+  'countdown',
+  'recording',
+  'paused',
+  'finalizing'
+]
+const ALL_RECORD_SESSION_STATES: readonly RecordSessionState[] = [
+  ...ACTIVE_RECORD_STATES,
+  'completed',
+  'cancelled',
+  'failed'
+]
+const ALL_RECORD_PROGRESS_PHASES: readonly RecordProgressPhase[] = [
+  'provisioning',
+  'running',
+  'finalizing',
+  'completed',
+  'cancelled',
+  'failed'
+]
+const VALID_START_STATES: readonly RecordStartState[] = ['selecting', 'armed', 'recording']
+
+export function isActiveRecordState(state: RecordSessionState | null | undefined): boolean {
+  return Boolean(state && ACTIVE_RECORD_STATES.includes(state))
+}
 
 export function getRecordModeOptions(): ReadonlyArray<{ value: RecordMode; label: string }> {
   return [
@@ -64,6 +113,14 @@ export function getRecordFormatOptions(): ReadonlyArray<{ value: RecordFormat; l
     { value: 'mp4', label: t('formatMp4') },
     { value: 'webm', label: t('formatWebm') },
     { value: 'gif', label: t('formatGif') }
+  ]
+}
+
+export function getRecordCountdownOptions(): ReadonlyArray<{ value: string; label: string }> {
+  return [
+    { value: '0', label: t('countdownOff') },
+    { value: '3', label: t('countdown3s') },
+    { value: '5', label: t('countdown5s') }
   ]
 }
 
@@ -84,7 +141,101 @@ export function getRecordLimitationNote(): string {
   return t('limitationNote')
 }
 
+/** 录制专属双语错误码映射表（随当前运行语言实时求值） */
+export function getRecordErrorCodeMap(): Readonly<Record<string, string>> {
+  return {
+    TOOL_BUSY: t('errToolBusy'),
+    TOOL_CONCURRENCY_LIMITED: t('errToolConcurrencyLimited'),
+    TOOL_INVALID_REQUEST: t('errToolInvalidRequest'),
+    TOOL_PATH_DENIED: t('errToolPathDenied'),
+    TOOL_TASK_NOT_FOUND: t('errToolTaskNotFound'),
+    TOOL_CAPABILITY_UNSUPPORTED: t('errToolCapabilityUnsupported'),
+    TOOL_BINARY_UNAVAILABLE: t('errToolBinaryUnavailable'),
+    TOOL_EXECUTION_FAILED: t('errToolExecutionFailed')
+  }
+}
+
 export const RECORDINGS_FOLDER_NAME = 'ZTools_Recordings'
+/** 经目录选择框授权（宿主持久化递归读写授权）的保存目录持久化键 */
+export const SAVE_DIR_STORAGE_KEY = 'record_save_dir_v1'
+/** 录制时是否自动隐藏 ZTools 主窗口的持久化键（默认 true） */
+export const HIDE_WINDOW_STORAGE_KEY = 'record_hide_window_v1'
+/** 开始前倒计时秒数的持久化键（允许 0 | 3 | 5，默认 0） */
+export const COUNTDOWN_STORAGE_KEY = 'record_countdown_v1'
+
+/** 读取上次经目录选择框授权的保存目录（无宿主存储或未设置时返回空串） */
+export async function loadSavedRecordDir(): Promise<string> {
+  try {
+    const dir = await LocalStorage.getItem<unknown>(SAVE_DIR_STORAGE_KEY)
+    return typeof dir === 'string' ? dir.trim() : ''
+  } catch (err) {
+    void err
+    return ''
+  }
+}
+
+/** 持久化经目录选择框授权的保存目录；传空串则清除 */
+export async function persistRecordDir(dir: string): Promise<void> {
+  const value = String(dir || '').trim()
+  try {
+    if (value) await LocalStorage.setItem(SAVE_DIR_STORAGE_KEY, value)
+    else await LocalStorage.removeItem(SAVE_DIR_STORAGE_KEY)
+  } catch (err) {
+    // 存储不可用仅影响下次启动的目录记忆，不阻断本次录制
+    void err
+  }
+}
+
+/** 读取「录制时隐藏 ZTools 窗口」配置（默认 true） */
+export async function loadHideWindowSetting(): Promise<boolean> {
+  try {
+    const raw = await LocalStorage.getItem<unknown>(HIDE_WINDOW_STORAGE_KEY)
+    if (typeof raw === 'boolean') return raw
+    if (raw === 'false' || raw === 0) return false
+    if (raw === 'true' || raw === 1) return true
+    return true
+  } catch (err) {
+    void err
+    return true
+  }
+}
+
+/** 持久化「录制时隐藏 ZTools 窗口」配置 */
+export async function persistHideWindowSetting(hide: boolean): Promise<void> {
+  try {
+    await LocalStorage.setItem(HIDE_WINDOW_STORAGE_KEY, Boolean(hide))
+  } catch (err) {
+    void err
+  }
+}
+
+/** 将未知输入归一化为合法的倒计时秒数（0 | 3 | 5），非法值返回 0 */
+export function normalizeCountdownSec(raw: unknown): RecordCountdownSec {
+  const num = typeof raw === 'number' ? raw : typeof raw === 'string' && raw.trim() !== '' ? Number(raw) : NaN
+  if (num === 3 || num === 5) return num
+  return 0
+}
+
+/** 读取「开始前倒计时」配置（仅允许 0 | 3 | 5，默认 0） */
+export async function loadCountdownSetting(): Promise<RecordCountdownSec> {
+  try {
+    const raw = await LocalStorage.getItem<unknown>(COUNTDOWN_STORAGE_KEY)
+    return normalizeCountdownSec(raw)
+  } catch (err) {
+    void err
+    return 0
+  }
+}
+
+/** 持久化「开始前倒计时」配置 */
+export async function persistCountdownSetting(sec: RecordCountdownSec): Promise<void> {
+  try {
+    await LocalStorage.setItem(COUNTDOWN_STORAGE_KEY, normalizeCountdownSec(sec))
+  } catch (err) {
+    void err
+  }
+}
+
 const RECORDING_FILE_REGEX = /\.(?:mp4|webm|gif)$/i
 const RECORDING_SCAN_LIMIT = 200
 
@@ -118,30 +269,53 @@ export interface RecordedVideoItem {
 export interface RecordSessionInfo {
   id: string
   taskId: string
+  state: RecordSessionState
   mode?: RecordMode
   sourceId?: string
   outputPath: string
   startedAtMs: number | null
+  durationMs: number | null
+  bytesWritten: number | null
+  includeSystemAudio?: boolean
+  includeMicrophone?: boolean
+}
+
+export interface RecordCaptureControls {
+  interactive: true
+  hideCallerWindow?: boolean
+  countdownSec?: RecordCountdownSec
 }
 
 export interface RecordSessionConfig {
   mode: RecordMode
-  sourceId: string
+  sourceId?: string
   region?: CaptureRegion
   fps: RecordFps
   format: RecordFormat
   includeSystemAudio: boolean
   includeMicrophone: boolean
   saveDir?: string
+  controls?: RecordCaptureControls
 }
 
 export interface RecordActionResult {
   ok: boolean
   sessionId: string
   taskId: string
+  state?: RecordStartState
   message: string
   saveDir: string
   outputPath?: string
+  error?: string
+  errorCode?: string
+}
+
+export interface RecordPauseResumeResult {
+  ok: boolean
+  taskId: string
+  state?: 'recording' | 'paused'
+  durationMs?: number
+  message: string
   error?: string
   errorCode?: string
 }
@@ -160,6 +334,20 @@ export interface RecordStatusResult {
   recording: boolean
   sessions: RecordSessionInfo[]
   error?: string
+}
+
+export interface RecordProgressEvent {
+  taskId: string
+  primitiveId?: string
+  phase: RecordProgressPhase
+  captureState?: RecordSessionState
+  durationMs?: number
+  outputPath?: string
+  outputBytes?: number
+  includeSystemAudio?: boolean
+  includeMicrophone?: boolean
+  message?: string
+  errorCode?: string
 }
 
 export interface RecordProbeSummary {
@@ -308,30 +496,14 @@ export function formatDurationSec(sec: number | null): string {
   return mins > 0 ? `${mins}m ${pad2(secs)}s` : `${secs}s`
 }
 
+export function formatDurationMs(ms: number | null): string {
+  if (ms === null || !Number.isFinite(ms) || ms < 0) return t('unknownValue')
+  return formatDurationSec(ms / 1000)
+}
+
 export function resolveRecordingsDir(videosDir: string): string {
   const dir = String(videosDir || '').trim()
   return dir ? joinPath(dir, RECORDINGS_FOLDER_NAME) : ''
-}
-
-/** 解析选区文本 "x,y,width,height" 并绑定 DPI scaleFactor；允许 x=0 / y=0，要求宽高与缩放倍率为正数 */
-export function parseRegionInput(regionText: string, scaleFactor = 1): CaptureRegion | null {
-  const parts = String(regionText || '')
-    .split(/[,，\s]+/)
-    .map((s) => s.trim())
-    .filter((s) => s.length > 0)
-  if (parts.length !== 4) return null
-  const nums = parts.map((p) => Number(p))
-  if (nums.some((n) => !Number.isFinite(n))) return null
-  const [x, y, width, height] = nums as [number, number, number, number]
-  if (x < 0 || y < 0 || width <= 0 || height <= 0) return null
-  if (!Number.isFinite(scaleFactor) || scaleFactor <= 0 || scaleFactor > 8) return null
-  return {
-    x: Math.round(x),
-    y: Math.round(y),
-    width: Math.round(width),
-    height: Math.round(height),
-    scaleFactor
-  }
 }
 
 export function validateCaptureRegion(region: CaptureRegion | undefined): region is CaptureRegion {
@@ -368,6 +540,66 @@ export function buildTranscodeOutputPath(inputPath: string, container: RecordFor
   return dir ? joinPath(dir, outName) : outName
 }
 
+function readOptionalNonEmptyString(rec: Record<string, unknown>, key: string): string | undefined {
+  const value = rec[key]
+  return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined
+}
+
+function readOptionalBoolean(rec: Record<string, unknown>, key: string): boolean | undefined {
+  const value = rec[key]
+  return typeof value === 'boolean' ? value : undefined
+}
+
+function parseSessionState(raw: unknown): RecordSessionState | undefined {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  return (ALL_RECORD_SESSION_STATES as readonly string[]).includes(trimmed)
+    ? (trimmed as RecordSessionState)
+    : undefined
+}
+
+function parseProgressPhase(raw: unknown): RecordProgressPhase | undefined {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  return (ALL_RECORD_PROGRESS_PHASES as readonly string[]).includes(trimmed)
+    ? (trimmed as RecordProgressPhase)
+    : undefined
+}
+
+/** 类型安全解析 subscribeRuntimeProgress 推送的录屏进度事件（零显式 any） */
+export function parseRecordProgressEvent(raw: unknown): RecordProgressEvent | null {
+  const outer = asRecord(raw)
+  if (!outer) return null
+  const rec = asRecord(outer.payload) ?? outer
+  const taskId = readOptionalNonEmptyString(rec, 'taskId')
+  const phase = parseProgressPhase(rec.phase)
+  if (!taskId || !phase) return null
+
+  const primitiveId = readOptionalNonEmptyString(rec, 'primitiveId')
+  const captureState = parseSessionState(rec.captureState)
+  const durationVal = parseFiniteNumber(rec.durationMs)
+  const outputBytesVal = parseFiniteNumber(rec.outputBytes)
+  const outputPath = readOptionalNonEmptyString(rec, 'outputPath')
+  const includeSystemAudio = readOptionalBoolean(rec, 'includeSystemAudio')
+  const includeMicrophone = readOptionalBoolean(rec, 'includeMicrophone')
+  const message = readOptionalNonEmptyString(rec, 'message')
+  const errorCode = readOptionalNonEmptyString(rec, 'errorCode')
+
+  return {
+    taskId,
+    phase,
+    ...(primitiveId ? { primitiveId } : {}),
+    ...(captureState ? { captureState } : {}),
+    ...(durationVal !== null && durationVal >= 0 ? { durationMs: Math.round(durationVal) } : {}),
+    ...(outputPath ? { outputPath } : {}),
+    ...(outputBytesVal !== null && outputBytesVal >= 0 ? { outputBytes: Math.round(outputBytesVal) } : {}),
+    ...(includeSystemAudio !== undefined ? { includeSystemAudio } : {}),
+    ...(includeMicrophone !== undefined ? { includeMicrophone } : {}),
+    ...(message ? { message } : {}),
+    ...(errorCode ? { errorCode } : {})
+  }
+}
+
 /** 枚举宿主采集源（屏幕与窗口） */
 export async function fetchCaptureSources(
   hostOverride?: unknown
@@ -378,7 +610,11 @@ export async function fetchCaptureSources(
     hostOverride
   )
   if (!res.ok) {
-    return { ok: false, sources: [], error: resolveErrorMessage(res, t('hostCallFailed', { method: 'tool_media_capture_sources' })) }
+    return {
+      ok: false,
+      sources: [],
+      error: resolveErrorMessage(res, t('hostCallFailed', { method: 'tool_media_capture_sources' }), getRecordErrorCodeMap())
+    }
   }
   const rec = asRecord(res.data)
   const rawList = Array.isArray(res.data)
@@ -427,7 +663,7 @@ export async function ensureRecordEngines(
       return {
         ok: false,
         provisioned,
-        error: resolveErrorMessage(res, t('ensureFailedTitle'))
+        error: resolveErrorMessage(res, t('ensureFailedTitle'), getRecordErrorCodeMap())
       }
     }
     if (res.data?.status === 'unsupported') {
@@ -442,7 +678,8 @@ export async function ensureRecordEngines(
   return { ok: true, provisioned }
 }
 
-function parseSessions(raw: unknown): RecordSessionInfo[] {
+/** 解析活动录制会话列表：将 selecting/armed/countdown/recording/paused/finalizing 均视为活动态 */
+export function parseSessions(raw: unknown): RecordSessionInfo[] {
   if (!Array.isArray(raw)) return []
   const out: RecordSessionInfo[] = []
   for (const item of raw) {
@@ -450,18 +687,27 @@ function parseSessions(raw: unknown): RecordSessionInfo[] {
     if (!s) continue
     const taskId = String(s.taskId ?? s.sessionId ?? s.id ?? '').trim()
     if (!taskId) continue
-    const state = String(s.state ?? 'recording')
-    if (state !== 'recording' && state !== 'finalizing') continue
+    const state = parseSessionState(s.state ?? 'recording')
+    if (!state || !isActiveRecordState(state)) continue
     const rawMode = String(s.mode ?? '')
     const mode: RecordMode | undefined =
       rawMode === 'fullscreen' || rawMode === 'window' || rawMode === 'region' ? rawMode : undefined
+    const durationVal = parseFiniteNumber(s.durationMs)
+    const bytesVal = parseFiniteNumber(s.bytesWritten)
+    const includeSystemAudio = readOptionalBoolean(s, 'includeSystemAudio')
+    const includeMicrophone = readOptionalBoolean(s, 'includeMicrophone')
     out.push({
       id: taskId,
       taskId,
+      state,
       ...(mode ? { mode } : {}),
       ...(typeof s.sourceId === 'string' && s.sourceId ? { sourceId: s.sourceId } : {}),
       outputPath: typeof s.outputPath === 'string' ? s.outputPath : '',
-      startedAtMs: toEpochMs(s.startedAt ?? s.startedAtMs)
+      startedAtMs: toEpochMs(s.startedAt ?? s.startedAtMs),
+      durationMs: durationVal !== null && durationVal >= 0 ? Math.round(durationVal) : null,
+      bytesWritten: bytesVal !== null && bytesVal >= 0 ? Math.round(bytesVal) : null,
+      ...(includeSystemAudio !== undefined ? { includeSystemAudio } : {}),
+      ...(includeMicrophone !== undefined ? { includeMicrophone } : {})
     })
   }
   return out
@@ -475,7 +721,7 @@ export async function getRecordingStatus(hostOverride?: unknown): Promise<Record
       ok: false,
       recording: false,
       sessions: [],
-      error: resolveErrorMessage(res, t('hostCallFailed', { method: 'tool_media_capture_status' }))
+      error: resolveErrorMessage(res, t('hostCallFailed', { method: 'tool_media_capture_status' }), getRecordErrorCodeMap())
     }
   }
   const data = asRecord(res.data)
@@ -494,19 +740,28 @@ export async function getRecordingStatus(hostOverride?: unknown): Promise<Record
   return { ok: true, recording, sessions }
 }
 
-function isPermissionDeniedResult(res: {
+export function isPermissionDeniedResult(res: {
   error?: string
   errorCode?: string
   errorDetails?: Record<string, unknown>
 }): boolean {
   const code = extractErrorCode(res).toUpperCase()
   const hostCode = extractHostCode(res).toUpperCase()
-  if (code === 'PERMISSION_DENIED' || code === 'EACCES' || code === 'EPERM' || hostCode === 'PERMISSION_DENIED' || hostCode === 'EACCES' || hostCode === 'EPERM') {
+  if (
+    code === 'PERMISSION_DENIED' ||
+    code === 'TOOL_PATH_DENIED' ||
+    code === 'EACCES' ||
+    code === 'EPERM' ||
+    hostCode === 'PERMISSION_DENIED' ||
+    hostCode === 'TOOL_PATH_DENIED' ||
+    hostCode === 'EACCES' ||
+    hostCode === 'EPERM'
+  ) {
     return true
   }
   const raw = String(res.error || '')
   // i18n-allow: legacy host fallback
-  return /\b(?:PERMISSION_DENIED|EACCES|EPERM)\b|permission denied|access denied/i.test(raw) || /未由当前窗口授权|路径未授权|拒绝访问/.test(raw)
+  return /\b(?:PERMISSION_DENIED|TOOL_PATH_DENIED|EACCES|EPERM)\b|permission denied|access denied/i.test(raw) || /未由当前窗口授权|路径未授权|拒绝访问/.test(raw)
 }
 
 /** 每次列出/刷新录像目录前主动续签 system_get_path('videos') 的 30 分钟结果授权 */
@@ -664,7 +919,7 @@ export async function fetchRecordWorkspace(
     ...(listing.error ? { listError: listing.error } : {}),
     isRecording: status.ok ? status.recording : null,
     sessions: status.sessions,
-    ...(status.ok ? {} : { statusError: resolveErrorMessage(status, t('queryStatusFailed')) }),
+    ...(status.ok ? {} : { statusError: resolveErrorMessage(status, t('queryStatusFailed'), getRecordErrorCodeMap()) }),
     sources: sourcesRes.sources,
     ...(sourcesRes.ok ? {} : { sourcesError: sourcesRes.error }),
     capabilities,
@@ -686,7 +941,7 @@ function failStart(message: string, error: string, saveDir = '', sessionId = '',
   }
 }
 
-/** 发起屏幕录制（tool_media_capture_start）：三模式透传真实 sourceId 与 DPI region */
+/** 发起屏幕录制（tool_media_capture_start）：支持交互式遮罩控制流（controls.interactive）与非交互直录 */
 export async function startScreenRecording(
   config: RecordSessionConfig,
   hostOverride?: unknown
@@ -699,13 +954,24 @@ export async function startScreenRecording(
   ) {
     return failStart(t('invalidRecordConfig'), 'INVALID_RECORD_CONFIG')
   }
+  const isInteractive = config.controls?.interactive === true
   const sourceId = String(config.sourceId || '').trim()
-  if (!sourceId) {
-    return failStart(t('missingCaptureSource'), 'MISSING_CAPTURE_SOURCE')
+  if (isInteractive) {
+    if (config.mode === 'window' && !sourceId) {
+      return failStart(t('missingWindowSource'), 'MISSING_CAPTURE_SOURCE')
+    }
+  } else {
+    if (!sourceId) {
+      return failStart(t('missingCaptureSource'), 'MISSING_CAPTURE_SOURCE')
+    }
+    if (config.mode === 'region' && !validateCaptureRegion(config.region)) {
+      return failStart(t('invalidRecordConfig'), 'INVALID_REGION_CONFIG')
+    }
   }
-  if (config.mode === 'region' && !validateCaptureRegion(config.region)) {
-    return failStart(t('invalidRegionConfig'), 'INVALID_REGION_CONFIG')
+  if (config.mode === 'region' && config.region && !validateCaptureRegion(config.region)) {
+    return failStart(t('invalidRecordConfig'), 'INVALID_REGION_CONFIG')
   }
+
   const saveDir = String(config.saveDir || '').trim()
   if (!saveDir) {
     return failStart(t('missingSaveDir'), 'MISSING_SAVE_DIR')
@@ -726,13 +992,15 @@ export async function startScreenRecording(
     const params: Record<string, unknown> = {
       taskId,
       mode: config.mode,
-      sourceId,
       frameRate: Number(config.fps),
       container: config.format,
       includeSystemAudio: Boolean(config.includeSystemAudio),
       includeMicrophone: Boolean(config.includeMicrophone),
       overwrite: false,
       output: { path: targetPath }
+    }
+    if (sourceId) {
+      params.sourceId = sourceId
     }
     if (config.mode === 'region' && config.region) {
       params.region = {
@@ -743,23 +1011,45 @@ export async function startScreenRecording(
         scaleFactor: config.region.scaleFactor
       }
     }
+    if (isInteractive && config.controls) {
+      const controlsPayload: Record<string, unknown> = { interactive: true }
+      if (typeof config.controls.hideCallerWindow === 'boolean') {
+        controlsPayload.hideCallerWindow = config.controls.hideCallerWindow
+      }
+      if (config.controls.countdownSec !== undefined) {
+        controlsPayload.countdownSec = normalizeCountdownSec(config.controls.countdownSec)
+      }
+      params.controls = controlsPayload
+    }
 
     const res = await callHostTransport<unknown>('tool_media_capture_start', params, hostOverride)
     if (!res.ok) {
-      const msg = resolveErrorMessage(res, t('hostCallFailed', { method: 'tool_media_capture_start' }))
+      const msg = resolveErrorMessage(
+        res,
+        t('hostCallFailed', { method: 'tool_media_capture_start' }),
+        getRecordErrorCodeMap()
+      )
       return failStart(msg, msg, saveDir, '', res.errorCode)
     }
     const data = asRecord(res.data)
     const returnedTaskId = typeof data?.taskId === 'string' && data.taskId ? data.taskId : taskId
     const outputPath = typeof data?.outputPath === 'string' && data.outputPath ? data.outputPath : targetPath
+    const rawState = typeof data?.state === 'string' ? data.state.trim() : ''
+    const startState: RecordStartState = (VALID_START_STATES as readonly string[]).includes(rawState)
+      ? (rawState as RecordStartState)
+      : isInteractive && config.mode === 'region'
+        ? 'selecting'
+        : 'recording'
     activeSessionId = returnedTaskId
     activeTaskId = returnedTaskId
 
+    const messageKey = startState === 'recording' ? 'recordingStarted' : 'recordingOverlayStarted'
     return {
       ok: true,
       sessionId: returnedTaskId,
       taskId: returnedTaskId,
-      message: t('recordingStarted', {
+      state: startState,
+      message: t(messageKey, {
         mode: getRecordModeLabel(config.mode),
         fps: config.fps,
         format: config.format.toUpperCase()
@@ -775,24 +1065,120 @@ export async function startScreenRecording(
   }
 }
 
+async function resolveTargetCaptureTaskId(explicitTaskId?: string, hostOverride?: unknown): Promise<string> {
+  const direct = String(explicitTaskId || activeTaskId || activeSessionId || '').trim()
+  if (direct) return direct
+  const status = await getRecordingStatus(hostOverride)
+  if (status.ok && status.sessions.length > 0) {
+    return status.sessions[0]!.taskId
+  }
+  return ''
+}
+
+/** 暂停正在进行的屏幕录制（tool_media_capture_pause） */
+export async function pauseScreenRecording(
+  taskId?: string,
+  hostOverride?: unknown
+): Promise<RecordPauseResumeResult> {
+  if (recordOpInFlight) return { ok: false, taskId: '', message: t('recordBusy'), error: 'RECORD_BUSY' }
+  recordOpInFlight = true
+  try {
+    const targetTaskId = await resolveTargetCaptureTaskId(taskId, hostOverride)
+    if (!targetTaskId) {
+      return { ok: false, taskId: '', message: t('noActiveTaskToCancel'), error: 'NO_ACTIVE_SESSION' }
+    }
+    const res = await callHostTransport<unknown>('tool_media_capture_pause', { taskId: targetTaskId }, hostOverride)
+    if (!res.ok) {
+      const msg = resolveErrorMessage(res, t('pauseFailedTitle'), getRecordErrorCodeMap())
+      return {
+        ok: false,
+        taskId: targetTaskId,
+        message: msg,
+        error: msg,
+        ...(res.errorCode ? { errorCode: res.errorCode } : {})
+      }
+    }
+    const data = asRecord(res.data)
+    const returnedTaskId = typeof data?.taskId === 'string' && data.taskId ? data.taskId : targetTaskId
+    const duration = parseFiniteNumber(data?.durationMs)
+    const state = data?.state === 'recording' ? 'recording' : 'paused'
+    activeSessionId = returnedTaskId
+    activeTaskId = returnedTaskId
+    return {
+      ok: true,
+      taskId: returnedTaskId,
+      state,
+      ...(duration !== null && duration >= 0 ? { durationMs: Math.round(duration) } : {}),
+      message: t('pausedToastTitle')
+    }
+  } catch (err) {
+    const msg = errorText(err)
+    return { ok: false, taskId: String(taskId || ''), message: msg, error: msg }
+  } finally {
+    recordOpInFlight = false
+  }
+}
+
+/** 恢复已暂停的屏幕录制（tool_media_capture_resume） */
+export async function resumeScreenRecording(
+  taskId?: string,
+  hostOverride?: unknown
+): Promise<RecordPauseResumeResult> {
+  if (recordOpInFlight) return { ok: false, taskId: '', message: t('recordBusy'), error: 'RECORD_BUSY' }
+  recordOpInFlight = true
+  try {
+    const targetTaskId = await resolveTargetCaptureTaskId(taskId, hostOverride)
+    if (!targetTaskId) {
+      return { ok: false, taskId: '', message: t('noActiveTaskToCancel'), error: 'NO_ACTIVE_SESSION' }
+    }
+    const res = await callHostTransport<unknown>('tool_media_capture_resume', { taskId: targetTaskId }, hostOverride)
+    if (!res.ok) {
+      const msg = resolveErrorMessage(res, t('resumeFailedTitle'), getRecordErrorCodeMap())
+      return {
+        ok: false,
+        taskId: targetTaskId,
+        message: msg,
+        error: msg,
+        ...(res.errorCode ? { errorCode: res.errorCode } : {})
+      }
+    }
+    const data = asRecord(res.data)
+    const returnedTaskId = typeof data?.taskId === 'string' && data.taskId ? data.taskId : targetTaskId
+    const duration = parseFiniteNumber(data?.durationMs)
+    const state = data?.state === 'paused' ? 'paused' : 'recording'
+    activeSessionId = returnedTaskId
+    activeTaskId = returnedTaskId
+    return {
+      ok: true,
+      taskId: returnedTaskId,
+      state,
+      ...(duration !== null && duration >= 0 ? { durationMs: Math.round(duration) } : {}),
+      message: t('resumedToastTitle')
+    }
+  } catch (err) {
+    const msg = errorText(err)
+    return { ok: false, taskId: String(taskId || ''), message: msg, error: msg }
+  } finally {
+    recordOpInFlight = false
+  }
+}
+
 /** 停止录制并优雅封装保存（tool_media_capture_stop） */
 export async function stopScreenRecording(hostOverride?: unknown): Promise<RecordStopResult> {
   if (recordOpInFlight) return { ok: false, message: t('recordBusy'), error: 'RECORD_BUSY' }
   recordOpInFlight = true
   try {
-    let targetTaskId = activeTaskId || activeSessionId
-    if (!targetTaskId) {
-      const status = await getRecordingStatus(hostOverride)
-      if (status.ok && status.sessions.length > 0) {
-        targetTaskId = status.sessions[0]!.taskId
-      }
-    }
+    const targetTaskId = await resolveTargetCaptureTaskId(undefined, hostOverride)
     if (!targetTaskId) {
       return { ok: false, message: t('noActiveTaskToCancel'), error: 'NO_ACTIVE_SESSION' }
     }
     const res = await callHostTransport<unknown>('tool_media_capture_stop', { taskId: targetTaskId }, hostOverride)
     if (!res.ok) {
-      const msg = resolveErrorMessage(res, t('hostCallFailed', { method: 'tool_media_capture_stop' }))
+      const msg = resolveErrorMessage(
+        res,
+        t('hostCallFailed', { method: 'tool_media_capture_stop' }),
+        getRecordErrorCodeMap()
+      )
       return { ok: false, message: msg, error: msg }
     }
     activeSessionId = ''
@@ -821,7 +1207,7 @@ export async function cancelActiveRecordTask(
   explicitTaskId?: string,
   hostOverride?: unknown
 ): Promise<{ ok: boolean; taskId: string; cancelled: boolean; error?: string }> {
-  const targetTaskId = String(explicitTaskId || activeTaskId || activeSessionId || '').trim()
+  const targetTaskId = await resolveTargetCaptureTaskId(explicitTaskId, hostOverride)
   if (!targetTaskId) {
     return { ok: false, taskId: '', cancelled: false, error: t('noActiveTaskToCancel') }
   }
@@ -831,7 +1217,7 @@ export async function cancelActiveRecordTask(
       ok: false,
       taskId: targetTaskId,
       cancelled: false,
-      error: resolveErrorMessage(res, t('cancelFailedTitle'))
+      error: resolveErrorMessage(res, t('cancelFailedTitle'), getRecordErrorCodeMap())
     }
   }
   if (targetTaskId === activeTaskId || targetTaskId === activeSessionId) {
@@ -879,7 +1265,7 @@ export async function probeRecordedMedia(
       frameRate: null,
       videoCodec: null,
       audioCodec: null,
-      error: resolveErrorMessage(res, t('probeFailedTitle'))
+      error: resolveErrorMessage(res, t('probeFailedTitle'), getRecordErrorCodeMap())
     }
   }
   const rec = asRecord(res.data)
@@ -984,7 +1370,7 @@ export async function transcodeRecording(
       return {
         ok: false,
         taskId,
-        error: resolveErrorMessage(res, t('transcodeFailedTitle'))
+        error: resolveErrorMessage(res, t('transcodeFailedTitle'), getRecordErrorCodeMap())
       }
     }
     const data = asRecord(res.data)
@@ -999,69 +1385,6 @@ export async function transcodeRecording(
     }
   } finally {
     if (activeTaskId === taskId) activeTaskId = ''
-  }
-}
-
-export interface SelectRecordRegionResult {
-  ok: boolean
-  canceled?: boolean
-  region?: CaptureRegion
-  displayId?: string
-  error?: string
-}
-
-/** 唤起宿主跨平台屏幕区域框选（screen_select_region），取消时不视为错误 */
-export async function selectRecordRegion(hostOverride?: unknown): Promise<SelectRecordRegionResult> {
-  const res = await callHostTransport<unknown>(
-    'screen_select_region',
-    { restoreWindow: true },
-    hostOverride
-  )
-  if (!res.ok) {
-    return {
-      ok: false,
-      error: resolveErrorMessage(res, t('selectRegionFailedTitle'))
-    }
-  }
-  const data = asRecord(res.data)
-  if (!data) {
-    return { ok: false, error: t('hostInvalidResult', { method: 'screen_select_region' }) }
-  }
-  if (data.canceled === true || data.cancelled === true) {
-    return { ok: false, canceled: true }
-  }
-  if (data.ok === false) {
-    return {
-      ok: false,
-      error: resolveErrorMessage(data, t('selectRegionFailedTitle'))
-    }
-  }
-  const rect = asRecord(data.rect)
-  const x = parseFiniteNumber(rect?.x)
-  const y = parseFiniteNumber(rect?.y)
-  const width = parseFiniteNumber(rect?.width)
-  const height = parseFiniteNumber(rect?.height)
-  if (x === null || y === null || width === null || height === null || width <= 0 || height <= 0) {
-    return { ok: false, error: t('invalidRegionConfig') }
-  }
-  const rawScale = parseFiniteNumber(data.scaleFactor)
-  const scaleFactor = rawScale !== null && rawScale > 0 && rawScale <= 8 ? rawScale : 1
-  const displayId =
-    typeof data.displayId === 'string' && data.displayId.trim()
-      ? data.displayId.trim()
-      : typeof data.displayId === 'number' && Number.isFinite(data.displayId)
-        ? String(data.displayId)
-        : undefined
-  return {
-    ok: true,
-    region: {
-      x: Math.round(x),
-      y: Math.round(y),
-      width: Math.round(width),
-      height: Math.round(height),
-      scaleFactor
-    },
-    ...(displayId ? { displayId } : {})
   }
 }
 

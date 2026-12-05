@@ -1,8 +1,8 @@
 /**
  * 屏幕录制（布局三：左侧录制与后期参数 + 右侧录制文件列表）
  *
- * - 支持全屏 / 指定窗口 / 自定义区域（透传真实 sourceId 与 DPI scaleFactor 选区）
- * - 支持系统音频回采与麦克风开关、MP4 / WebM / GIF 导出
+ * - 支持全屏 / 指定窗口 / 自定义区域三模式，通过宿主交互式遮罩与独立悬浮控制条完成框选、待命、倒计时、暂停/继续与保存
+ * - 支持系统音频回采与麦克风开关、录制时隐藏窗口开关、0/3/5 秒倒计时、MP4 / WebM / GIF 导出
  * - 支持录制后媒体探测（tool_media_probe）、二次转码/裁切（tool_media_transcode_run）、任务取消与引擎按需准备
  */
 import {
@@ -15,7 +15,6 @@ import {
   useEffect,
   useRef,
   useLocale,
-  showHUD,
   showToast,
   Toast,
   FilterBar
@@ -28,29 +27,47 @@ import {
   RECORD_MODE_VALUES,
   cancelActiveRecordTask,
   ensureRecordEngines,
+  fetchCaptureSources,
   fetchRecordWorkspace,
   formatBytes,
+  formatDurationMs,
   formatDurationSec,
   formatRecordTime,
   getRecordAudioSummary,
+  getRecordCountdownOptions,
+  getRecordErrorCodeMap,
   getRecordFormatOptions,
   getRecordLimitationNote,
   getRecordModeLabel,
   getRecordModeOptions,
+  isActiveRecordState,
+  isPermissionDeniedResult,
+  loadCountdownSetting,
+  loadHideWindowSetting,
+  loadSavedRecordDir,
+  normalizeCountdownSec,
   openRecordFileLocation,
   openRecordedVideo,
-  parseRegionInput,
+  parseRecordProgressEvent,
+  pauseScreenRecording,
+  persistCountdownSetting,
+  persistHideWindowSetting,
+  persistRecordDir,
   pickOutputDirectoryDialog,
   probeRecordedMedia,
-  selectRecordRegion,
+  resumeScreenRecording,
   startScreenRecording,
   stopScreenRecording,
+  subscribeRuntimeProgress,
   transcodeRecording,
   type CaptureSourceItem,
+  type RecordCountdownSec,
   type RecordFormat,
   type RecordFps,
   type RecordMode,
   type RecordProbeSummary,
+  type RecordSessionConfig,
+  type RecordSessionState,
   type RecordWorkspaceSnapshot,
   type RecordedVideoItem
 } from './logic.js'
@@ -63,16 +80,24 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
-async function handleOpen(item: RecordedVideoItem) {
-  if (!(await openRecordedVideo(item.path))) {
-    showToast({ style: Toast.Style.Failure, title: t('openFailedTitle'), message: item.path })
+async function handleOpenPath(filePath: string) {
+  if (!(await openRecordedVideo(filePath))) {
+    showToast({ style: Toast.Style.Failure, title: t('openFailedTitle'), message: filePath })
   }
 }
 
-async function handleReveal(item: RecordedVideoItem) {
-  if (!(await openRecordFileLocation(item.path))) {
-    showToast({ style: Toast.Style.Failure, title: t('revealFailedTitle'), message: item.path })
+async function handleRevealPath(filePath: string) {
+  if (!(await openRecordFileLocation(filePath))) {
+    showToast({ style: Toast.Style.Failure, title: t('revealFailedTitle'), message: filePath })
   }
+}
+
+async function handleOpen(item: RecordedVideoItem) {
+  await handleOpenPath(item.path)
+}
+
+async function handleReveal(item: RecordedVideoItem) {
+  await handleRevealPath(item.path)
 }
 
 async function handleCopyPath(item: RecordedVideoItem) {
@@ -90,46 +115,129 @@ function formatSourceOptionLabel(src: CaptureSourceItem): string {
   return `[${kindLabel}] ${src.name}${dim}`
 }
 
+function getPoolForMode(sources: readonly CaptureSourceItem[], targetMode: RecordMode): CaptureSourceItem[] {
+  if (targetMode === 'window') {
+    return sources.filter((s) => s.kind === 'window')
+  }
+  return sources.filter((s) => s.kind === 'screen')
+}
+
+function getStatusTextForState(state: RecordSessionState): string {
+  switch (state) {
+    case 'selecting':
+      return t('statusSelecting')
+    case 'armed':
+      return t('statusArmed')
+    case 'countdown':
+      return t('statusCountdown')
+    case 'paused':
+      return t('statusPaused')
+    case 'finalizing':
+      return t('statusFinalizing')
+    default:
+      return t('statusRecording')
+  }
+}
+
+function getBadgeForState(state: RecordSessionState): string {
+  switch (state) {
+    case 'selecting':
+      return t('badgeSelecting')
+    case 'armed':
+      return t('badgeArmed')
+    case 'countdown':
+      return t('badgeCountdown')
+    case 'paused':
+      return t('badgePaused')
+    case 'finalizing':
+      return t('badgeFinalizing')
+    default:
+      return t('badgeRecording')
+  }
+}
+
 export function RecordCommand() {
   useLocale()
   const [searchText, setSearchText] = useState('')
   const [mode, setMode] = useState<RecordMode>('fullscreen')
   const [selectedSourceId, setSelectedSourceId] = useState('')
-  const [regionText, setRegionText] = useState('0,0,1280,720')
-  const [scaleFactorText, setScaleFactorText] = useState('1')
   const [fps, setFps] = useState<RecordFps>('30')
   const [format, setFormat] = useState<RecordFormat>('mp4')
   const [includeSystemAudio, setIncludeSystemAudio] = useState(true)
   const [includeMicrophone, setIncludeMicrophone] = useState(false)
+  const [hideCallerWindow, setHideCallerWindow] = useState(true)
+  const [countdownSec, setCountdownSec] = useState<RecordCountdownSec>(0)
   const [trimStartText, setTrimStartText] = useState('')
   const [trimDurationText, setTrimDurationText] = useState('')
   const [customSaveDir, setCustomSaveDir] = useState('')
   const [workspace, setWorkspace] = useState<RecordWorkspaceSnapshot | null>(null)
   const [lastProbe, setLastProbe] = useState<RecordProbeSummary | null>(null)
   const [isLoading, setIsLoading] = useState(true)
+  const [isRefreshingSources, setIsRefreshingSources] = useState(false)
   const [isBusyTask, setIsBusyTask] = useState(false)
+  const [liveCaptureState, setLiveCaptureState] = useState<RecordSessionState | null>(null)
+  const [liveTaskId, setLiveTaskId] = useState('')
+  const [liveDurationMs, setLiveDurationMs] = useState<number | null>(null)
+  const [liveOutputPath, setLiveOutputPath] = useState('')
+
   const refreshSeq = useRef(0)
+  const sourceRefreshSeq = useRef(0)
+  const isMountedRef = useRef(true)
+  const modeRef = useRef<RecordMode>(mode)
+  const customSaveDirRef = useRef(customSaveDir)
+  const activeTaskIdRef = useRef(liveTaskId)
+  const liveOutputPathRef = useRef(liveOutputPath)
+  const terminalToastTaskRef = useRef('')
+
+  modeRef.current = mode
+  customSaveDirRef.current = customSaveDir
+  activeTaskIdRef.current = liveTaskId
+  liveOutputPathRef.current = liveOutputPath
+
+  function clearLiveCaptureState() {
+    setLiveCaptureState(null)
+    setLiveTaskId('')
+    setLiveDurationMs(null)
+    setLiveOutputPath('')
+    activeTaskIdRef.current = ''
+    liveOutputPathRef.current = ''
+  }
 
   async function refreshWorkspace(announce = false, overrideDir?: string) {
     const seq = ++refreshSeq.current
     setIsLoading(true)
     try {
-      const ws = await fetchRecordWorkspace(overrideDir ?? customSaveDir)
-      if (seq !== refreshSeq.current) return
+      const targetDir = overrideDir ?? customSaveDirRef.current
+      const ws = await fetchRecordWorkspace(targetDir)
+      if (!isMountedRef.current || seq !== refreshSeq.current) return
       setWorkspace(ws)
-      setSelectedSourceId((prev) => {
-        const pool = mode === 'window'
-          ? ws.sources.filter((s) => s.kind === 'window')
-          : ws.sources.filter((s) => s.kind === 'screen')
-        const effectivePool = pool.length > 0 ? pool : ws.sources
-        if (prev && effectivePool.some((s) => s.id === prev)) return prev
-        const first = effectivePool[0]
-        if (first) {
-          setScaleFactorText(String(first.scaleFactor || 1))
-          return first.id
+
+      const firstSession = ws.sessions[0]
+      if (firstSession) {
+        setLiveCaptureState(firstSession.state)
+        setLiveTaskId(firstSession.taskId)
+        activeTaskIdRef.current = firstSession.taskId
+        if (firstSession.durationMs !== null) setLiveDurationMs(firstSession.durationMs)
+        if (firstSession.outputPath) {
+          setLiveOutputPath(firstSession.outputPath)
+          liveOutputPathRef.current = firstSession.outputPath
         }
-        return ''
+        if (typeof firstSession.includeSystemAudio === 'boolean') {
+          setIncludeSystemAudio(firstSession.includeSystemAudio)
+        }
+        if (typeof firstSession.includeMicrophone === 'boolean') {
+          setIncludeMicrophone(firstSession.includeMicrophone)
+        }
+      } else if (ws.isRecording === false) {
+        clearLiveCaptureState()
+      }
+
+      setSelectedSourceId((prev) => {
+        const pool = getPoolForMode(ws.sources, modeRef.current)
+        if (prev && pool.some((s) => s.id === prev)) return prev
+        return pool[0]?.id || ''
       })
+
       if (announce) {
         if (ws.listError) {
           showToast({ style: Toast.Style.Failure, title: t('readFilesFailed'), message: ws.listError })
@@ -142,25 +250,201 @@ export function RecordCommand() {
         }
       }
     } catch (err) {
-      if (seq !== refreshSeq.current) return
+      if (!isMountedRef.current || seq !== refreshSeq.current) return
       showToast({ style: Toast.Style.Failure, title: t('readInfoFailed'), message: errorText(err) })
     } finally {
-      if (seq === refreshSeq.current) setIsLoading(false)
+      if (isMountedRef.current && seq === refreshSeq.current) setIsLoading(false)
+    }
+  }
+
+  async function refreshSourcesForMode(targetMode: RecordMode, announce = false) {
+    // 若首次进入时整个工作台尚未就绪（或加载失败），点击刷新直接走全量恢复
+    if (!workspace) {
+      await refreshWorkspace(announce)
+      return
+    }
+    const seq = ++sourceRefreshSeq.current
+    setIsRefreshingSources(true)
+    try {
+      const res = await fetchCaptureSources()
+      if (!isMountedRef.current || seq !== sourceRefreshSeq.current) return
+      if (!res.ok) {
+        setWorkspace((prev) => (prev ? { ...prev, sourcesError: res.error } : prev))
+        if (announce) {
+          showToast({ style: Toast.Style.Failure, title: t('refreshSourcesFailedTitle'), message: res.error })
+        }
+        return
+      }
+      setWorkspace((prev) => (prev ? { ...prev, sources: res.sources, sourcesError: undefined } : prev))
+      const pool = getPoolForMode(res.sources, targetMode)
+      setSelectedSourceId((prev) => {
+        if (prev && pool.some((s) => s.id === prev)) return prev
+        return pool[0]?.id || ''
+      })
+      if (announce) {
+        const kind = targetMode === 'window' ? t('sourceKindWindow') : t('sourceKindScreen')
+        showToast({
+          style: Toast.Style.Success,
+          title: t('refreshSourcesSuccessTitle'),
+          message:
+            pool.length > 0
+              ? t('refreshSourcesCountMsg', { count: pool.length, kind })
+              : t('refreshSourcesEmptyMsg', { kind })
+        })
+      }
+    } catch (err) {
+      if (!isMountedRef.current || seq !== sourceRefreshSeq.current) return
+      const msg = errorText(err)
+      setWorkspace((prev) => (prev ? { ...prev, sourcesError: msg } : prev))
+      if (announce) {
+        showToast({ style: Toast.Style.Failure, title: t('refreshSourcesFailedTitle'), message: msg })
+      }
+    } finally {
+      if (isMountedRef.current && seq === sourceRefreshSeq.current) {
+        setIsRefreshingSources(false)
+      }
     }
   }
 
   useEffect(() => {
-    void refreshWorkspace(false)
+    isMountedRef.current = true
+    void (async () => {
+      const [savedDir, savedHideWindow, savedCountdown] = await Promise.all([
+        loadSavedRecordDir(),
+        loadHideWindowSetting(),
+        loadCountdownSetting()
+      ])
+      if (!isMountedRef.current) return
+      if (savedDir) {
+        setCustomSaveDir(savedDir)
+        customSaveDirRef.current = savedDir
+      }
+      setHideCallerWindow(savedHideWindow)
+      setCountdownSec(savedCountdown)
+      await refreshWorkspace(false, savedDir)
+    })()
+
+    const unsubscribe = subscribeRuntimeProgress((rawEvent) => {
+      if (!isMountedRef.current) return
+      const evt = parseRecordProgressEvent(rawEvent)
+      if (!evt) return
+      if (evt.primitiveId && evt.primitiveId !== 'media.capture') return
+      const matchesCapture =
+        evt.primitiveId === 'media.capture' ||
+        (activeTaskIdRef.current !== '' && evt.taskId === activeTaskIdRef.current)
+      if (!matchesCapture) return
+
+      if (typeof evt.includeSystemAudio === 'boolean') {
+        setIncludeSystemAudio(evt.includeSystemAudio)
+      }
+      if (typeof evt.includeMicrophone === 'boolean') {
+        setIncludeMicrophone(evt.includeMicrophone)
+      }
+      if (evt.durationMs !== undefined) {
+        setLiveDurationMs(evt.durationMs)
+      }
+      if (evt.outputPath) {
+        setLiveOutputPath(evt.outputPath)
+        liveOutputPathRef.current = evt.outputPath
+      }
+
+      const terminalState =
+        evt.phase === 'completed' || evt.captureState === 'completed'
+          ? 'completed'
+          : evt.phase === 'cancelled' || evt.captureState === 'cancelled'
+            ? 'cancelled'
+            : evt.phase === 'failed' || evt.captureState === 'failed'
+              ? 'failed'
+              : null
+
+      if (terminalState === 'completed') {
+        const outPath = evt.outputPath || liveOutputPathRef.current
+        const sizeText = typeof evt.outputBytes === 'number' ? t('sizeParen', { size: formatBytes(evt.outputBytes) }) : ''
+        const shouldAnnounce = terminalToastTaskRef.current !== evt.taskId
+        terminalToastTaskRef.current = evt.taskId
+        clearLiveCaptureState()
+        void refreshWorkspace(false, customSaveDirRef.current)
+        if (shouldAnnounce) {
+          showToast({
+            style: Toast.Style.Success,
+            title: t('recordingCompletedTitle'),
+            message: outPath ? t('recordingCompletedMsg', { path: outPath, size: sizeText }) : t('recordingSaved'),
+            ...(outPath
+              ? {
+                  primaryAction: {
+                    title: t('toastActionOpen'),
+                    onAction: () => {
+                      void handleOpenPath(outPath)
+                    }
+                  },
+                  secondaryAction: {
+                    title: t('toastActionReveal'),
+                    onAction: () => {
+                      void handleRevealPath(outPath)
+                    }
+                  }
+                }
+              : {})
+          })
+        }
+        return
+      }
+
+      if (terminalState === 'cancelled') {
+        const shouldAnnounce = terminalToastTaskRef.current !== evt.taskId
+        terminalToastTaskRef.current = evt.taskId
+        clearLiveCaptureState()
+        void refreshWorkspace(false, customSaveDirRef.current)
+        if (shouldAnnounce) {
+          showToast({ style: Toast.Style.Success, title: t('recordingCancelledTitle') })
+        }
+        return
+      }
+
+      if (terminalState === 'failed') {
+        const shouldAnnounce = terminalToastTaskRef.current !== evt.taskId
+        terminalToastTaskRef.current = evt.taskId
+        clearLiveCaptureState()
+        void refreshWorkspace(false, customSaveDirRef.current)
+        if (shouldAnnounce) {
+          const msg = resolveErrorMessage(
+            { error: evt.message, errorCode: evt.errorCode },
+            t('recordingFailedTitle'),
+            getRecordErrorCodeMap()
+          )
+          showToast({ style: Toast.Style.Failure, title: t('recordingFailedTitle'), message: msg })
+        }
+        return
+      }
+
+      const nextState: RecordSessionState = evt.captureState ?? (evt.phase === 'finalizing' ? 'finalizing' : 'recording')
+      if (isActiveRecordState(nextState)) {
+        setLiveCaptureState(nextState)
+        setLiveTaskId(evt.taskId)
+        activeTaskIdRef.current = evt.taskId
+      }
+    })
+
+    return () => {
+      isMountedRef.current = false
+      unsubscribe()
+    }
   }, [])
 
-  const isRecording = workspace ? workspace.isRecording : null
+  const currentSession = workspace?.sessions[0]
+  const activeState: RecordSessionState | null =
+    liveCaptureState ?? currentSession?.state ?? (workspace?.isRecording === true ? 'recording' : null)
+  const hasActiveSession = isActiveRecordState(activeState)
+  const isPreRecordState = activeState === 'selecting' || activeState === 'armed' || activeState === 'countdown'
+  const isPaused = activeState === 'paused'
+  const isRecordingOrPaused = activeState === 'recording' || activeState === 'paused'
+  const isFinalizing = activeState === 'finalizing'
+
   const saveDir = workspace?.saveDir || ''
   const recordings = workspace?.recordings || []
   const allSources = workspace?.sources || []
-  const modeSources = mode === 'window'
-    ? allSources.filter((s) => s.kind === 'window')
-    : allSources.filter((s) => s.kind === 'screen')
-  const availableSources = modeSources.length > 0 ? modeSources : allSources
+  // 窗口模式严格仅保留窗口源，严禁静默回退到屏幕源
+  const availableSources = getPoolForMode(allSources, mode)
   const effectiveSourceId =
     availableSources.some((s) => s.id === selectedSourceId) ? selectedSourceId : availableSources[0]?.id || ''
   const needsProvisioning =
@@ -171,17 +455,31 @@ export function RecordCommand() {
     if (!RECORD_MODE_VALUES.includes(nextVal as RecordMode)) return
     const nextMode = nextVal as RecordMode
     setMode(nextMode)
-    const pool = nextMode === 'window'
-      ? allSources.filter((s) => s.kind === 'window')
-      : allSources.filter((s) => s.kind === 'screen')
-    const first = pool[0] ?? allSources[0]
-    if (first) {
-      setSelectedSourceId(first.id)
-      setScaleFactorText(String(first.scaleFactor || 1))
+    modeRef.current = nextMode
+    const pool = getPoolForMode(allSources, nextMode)
+    setSelectedSourceId(pool[0]?.id || '')
+    if (nextMode === 'window') {
+      if (workspace) {
+        void refreshSourcesForMode('window')
+      } else {
+        void refreshWorkspace(false)
+      }
     }
   }
 
-  async function handleEnsureEngines() {
+  function handleHideWindowChange(nextVal: boolean) {
+    const next = Boolean(nextVal)
+    setHideCallerWindow(next)
+    void persistHideWindowSetting(next)
+  }
+
+  function handleCountdownChange(nextVal: string) {
+    const next = normalizeCountdownSec(nextVal)
+    setCountdownSec(next)
+    void persistCountdownSetting(next)
+  }
+
+  async function handleEnsureEngines(): Promise<void> {
     setIsBusyTask(true)
     try {
       const res = await ensureRecordEngines()
@@ -192,102 +490,185 @@ export function RecordCommand() {
       }
       await refreshWorkspace(false)
     } finally {
-      setIsBusyTask(false)
+      if (isMountedRef.current) setIsBusyTask(false)
     }
+  }
+
+  /**
+   * 弹出目录选择框获取递归读写授权并持久化。
+   * system_get_path('videos') 只给只读结果授权，默认录像目录不可写；写入必须经此处用户显式选择。
+   */
+  async function promptWritableSaveDir(): Promise<string> {
+    const picked = await pickOutputDirectoryDialog({ title: t('pickSaveDirTitle'), defaultPath: saveDir || undefined })
+    if (picked.canceled) return ''
+    if (!picked.directoryPath) {
+      showToast({
+        style: Toast.Style.Failure,
+        title: t('pickSaveDirFailedTitle'),
+        message: resolveErrorMessage(picked, t('missingSaveDir'), getRecordErrorCodeMap())
+      })
+      return ''
+    }
+    setCustomSaveDir(picked.directoryPath)
+    customSaveDirRef.current = picked.directoryPath
+    await persistRecordDir(picked.directoryPath)
+    return picked.directoryPath
   }
 
   async function handleChooseSaveDir() {
-    const picked = await pickOutputDirectoryDialog({ title: t('pickSaveDirTitle'), defaultPath: saveDir || undefined })
-    if (picked.canceled || !picked.directoryPath) return
-    setCustomSaveDir(picked.directoryPath)
-    showToast({ style: Toast.Style.Success, title: t('saveDirUpdatedTitle'), message: picked.directoryPath })
-    await refreshWorkspace(false, picked.directoryPath)
-  }
-
-  async function handleSelectRegion() {
-    const res = await selectRecordRegion()
-    if (res.canceled) {
-      await showHUD(t('selectRegionCanceledTitle'))
-      return
-    }
-    if (!res.ok || !res.region) {
-      showToast({
-        style: Toast.Style.Failure,
-        title: t('selectRegionFailedTitle'),
-        message: resolveErrorMessage(res, t('invalidRegionConfig'))
-      })
-      return
-    }
-    const rect = res.region
-    setMode('region')
-    if (res.displayId) {
-      const matched = allSources.find((s) => s.kind === 'screen' && s.displayId === res.displayId)
-      if (matched) setSelectedSourceId(matched.id)
-    } else if (!allSources.some((s) => s.kind === 'screen' && s.id === selectedSourceId)) {
-      const firstScreen = allSources.find((s) => s.kind === 'screen')
-      if (firstScreen) setSelectedSourceId(firstScreen.id)
-    }
-    setRegionText(`${rect.x},${rect.y},${rect.width},${rect.height}`)
-    setScaleFactorText(String(rect.scaleFactor || 1))
-    showToast({
-      style: Toast.Style.Success,
-      title: t('selectRegionSuccessTitle'),
-      message: t('selectRegionSuccessMsg', {
-        width: rect.width,
-        height: rect.height,
-        x: rect.x,
-        y: rect.y,
-        scale: rect.scaleFactor || 1
-      })
-    })
+    const pickedDir = await promptWritableSaveDir()
+    if (!pickedDir) return
+    showToast({ style: Toast.Style.Success, title: t('saveDirUpdatedTitle'), message: pickedDir })
+    await refreshWorkspace(false, pickedDir)
   }
 
   async function handleStartRecording() {
-    const scaleFactor = Number(scaleFactorText)
-    const region = mode === 'region' ? parseRegionInput(regionText, Number.isFinite(scaleFactor) && scaleFactor > 0 ? scaleFactor : 1) : undefined
-    if (mode === 'region' && !region) {
-      showToast({ style: Toast.Style.Failure, title: t('startFailedTitle'), message: t('invalidRegionConfig') })
+    // 全入口前置校验：杜绝按钮、快捷键或 ActionPanel 绕过引擎准备校验
+    if (isUnsupported) {
+      showToast({ style: Toast.Style.Failure, title: t('startFailedTitle'), message: t('statusUnsupported') })
       return
     }
-    const res = await startScreenRecording({
+    if (needsProvisioning) {
+      await handleEnsureEngines()
+      return
+    }
+    if (mode === 'window' && !effectiveSourceId) {
+      showToast({ style: Toast.Style.Failure, title: t('startFailedTitle'), message: t('missingWindowSource') })
+      return
+    }
+
+    let targetDir = customSaveDirRef.current.trim()
+    if (!targetDir) {
+      targetDir = await promptWritableSaveDir()
+      if (!targetDir) {
+        showToast({ style: Toast.Style.Failure, title: t('startFailedTitle'), message: t('saveDirAuthRequired') })
+        return
+      }
+    }
+
+    const config: RecordSessionConfig = {
       mode,
-      sourceId: effectiveSourceId,
-      ...(region ? { region } : {}),
+      ...(mode === 'window' ? { sourceId: effectiveSourceId } : mode === 'fullscreen' && effectiveSourceId ? { sourceId: effectiveSourceId } : {}),
       fps,
       format,
       includeSystemAudio,
       includeMicrophone,
-      saveDir
-    })
+      saveDir: targetDir,
+      controls: {
+        interactive: true,
+        hideCallerWindow,
+        countdownSec
+      }
+    }
+
+    let res = await startScreenRecording(config)
+    if (!res.ok && isPermissionDeniedResult(res)) {
+      await persistRecordDir('')
+      setCustomSaveDir('')
+      customSaveDirRef.current = ''
+      const reauthorizedDir = await promptWritableSaveDir()
+      if (reauthorizedDir) {
+        targetDir = reauthorizedDir
+        res = await startScreenRecording({ ...config, saveDir: reauthorizedDir })
+      }
+    }
     if (!res.ok) {
       showToast({ style: Toast.Style.Failure, title: t('startFailedTitle'), message: res.message })
-      await refreshWorkspace(false)
+      await refreshWorkspace(false, targetDir)
       return
     }
+
+    setLiveTaskId(res.taskId)
+    activeTaskIdRef.current = res.taskId
+    setLiveCaptureState(res.state ?? 'recording')
+    setLiveDurationMs(0)
+    if (res.outputPath) {
+      setLiveOutputPath(res.outputPath)
+      liveOutputPathRef.current = res.outputPath
+    }
+
+    const detailMsg =
+      res.state === 'selecting' || res.state === 'armed'
+        ? t('interactiveHintMsg')
+        : t('writingMsg', { dir: res.outputPath || res.saveDir || t('defaultSaveDir'), mode: getRecordModeLabel(mode) })
+
     showToast({
       style: Toast.Style.Success,
       title: res.message,
-      message: t('writingMsg', { dir: res.outputPath || res.saveDir || t('defaultSaveDir'), mode: getRecordModeLabel(mode) })
+      message: detailMsg
     })
-    await refreshWorkspace(false)
+    await refreshWorkspace(false, targetDir)
   }
 
   async function handleStopRecording() {
+    const taskIdBeforeStop = liveTaskId || currentSession?.taskId || ''
     const res = await stopScreenRecording()
     if (!res.ok) {
       showToast({ style: Toast.Style.Failure, title: t('stopFailedTitle'), message: res.message })
     } else {
+      if (taskIdBeforeStop) terminalToastTaskRef.current = taskIdBeforeStop
+      const outPath = res.outputPath || liveOutputPathRef.current
+      clearLiveCaptureState()
       const sizeText = typeof res.sizeBytes === 'number' ? t('sizeParen', { size: formatBytes(res.sizeBytes) }) : ''
-      showToast({ style: Toast.Style.Success, title: res.message, message: `${res.outputPath || saveDir}${sizeText}` })
+      showToast({
+        style: Toast.Style.Success,
+        title: res.message,
+        message: `${outPath || saveDir}${sizeText}`,
+        ...(outPath
+          ? {
+              primaryAction: {
+                title: t('toastActionOpen'),
+                onAction: () => {
+                  void handleOpenPath(outPath)
+                }
+              },
+              secondaryAction: {
+                title: t('toastActionReveal'),
+                onAction: () => {
+                  void handleRevealPath(outPath)
+                }
+              }
+            }
+          : {})
+      })
+    }
+    await refreshWorkspace(false)
+  }
+
+  async function handlePauseRecording() {
+    const targetId = liveTaskId || currentSession?.taskId || undefined
+    const res = await pauseScreenRecording(targetId)
+    if (!res.ok) {
+      showToast({ style: Toast.Style.Failure, title: t('pauseFailedTitle'), message: res.message })
+    } else {
+      setLiveCaptureState(res.state ?? 'paused')
+      if (res.durationMs !== undefined) setLiveDurationMs(res.durationMs)
+      showToast({ style: Toast.Style.Success, title: res.message })
+    }
+    await refreshWorkspace(false)
+  }
+
+  async function handleResumeRecording() {
+    const targetId = liveTaskId || currentSession?.taskId || undefined
+    const res = await resumeScreenRecording(targetId)
+    if (!res.ok) {
+      showToast({ style: Toast.Style.Failure, title: t('resumeFailedTitle'), message: res.message })
+    } else {
+      setLiveCaptureState(res.state ?? 'recording')
+      if (res.durationMs !== undefined) setLiveDurationMs(res.durationMs)
+      showToast({ style: Toast.Style.Success, title: res.message })
     }
     await refreshWorkspace(false)
   }
 
   async function handleCancelTask() {
-    const res = await cancelActiveRecordTask()
+    const targetId = liveTaskId || currentSession?.taskId || undefined
+    const res = await cancelActiveRecordTask(targetId)
     if (!res.ok) {
       showToast({ style: Toast.Style.Failure, title: t('cancelFailedTitle'), message: res.error })
     } else {
+      if (res.taskId) terminalToastTaskRef.current = res.taskId
+      clearLiveCaptureState()
       showToast({ style: Toast.Style.Success, title: t('cancelSuccessTitle'), message: res.taskId })
     }
     await refreshWorkspace(false)
@@ -313,7 +694,7 @@ export function RecordCommand() {
         })
       }
     } finally {
-      setIsBusyTask(false)
+      if (isMountedRef.current) setIsBusyTask(false)
     }
   }
 
@@ -338,12 +719,21 @@ export function RecordCommand() {
         await refreshWorkspace(false)
       }
     } finally {
-      setIsBusyTask(false)
+      if (isMountedRef.current) setIsBusyTask(false)
     }
   }
 
-  const toggleTitle = isRecording === true ? t('stopRecordingSave') : t('startRecording')
-  const handleToggle = () => (isRecording === true ? handleStopRecording() : handleStartRecording())
+  const toggleTitle = isRecordingOrPaused
+    ? t('finishAndSave')
+    : isPreRecordState
+      ? t('cancelRecording')
+      : t('startRecording')
+
+  const handleToggle = () => {
+    if (isRecordingOrPaused) return handleStopRecording()
+    if (isPreRecordState) return handleCancelTask()
+    return handleStartRecording()
+  }
 
   const q = searchText.trim().toLowerCase()
   const filteredRecordings = recordings.filter((r) => !q || r.name.toLowerCase().includes(q) || r.path.toLowerCase().includes(q))
@@ -352,7 +742,7 @@ export function RecordCommand() {
   const toggleAction = () =>
     Action({
       title: toggleTitle,
-      icon: isRecording === true ? Icon.Stop : Icon.Play,
+      icon: isRecordingOrPaused ? Icon.Stop : isPreRecordState ? Icon.XMarkCircle : Icon.Play,
       shortcut: TOGGLE_SHORTCUT,
       onAction: handleToggle
     })
@@ -385,13 +775,13 @@ export function RecordCommand() {
   )
 
   const statusText =
-    isRecording === true
-      ? t('statusRecording')
+    hasActiveSession && activeState
+      ? getStatusTextForState(activeState)
       : isUnsupported
         ? t('statusUnsupported')
         : needsProvisioning
           ? t('statusProvisionNeeded')
-          : isRecording === false
+          : workspace?.isRecording === false
             ? t('statusIdle')
             : workspace?.statusError
               ? t('statusUnknownErr', { error: workspace.statusError })
@@ -407,26 +797,31 @@ export function RecordCommand() {
       ? t('emptyNoMatch')
       : t('emptyNoRecordings')
 
-  const currentSession = isRecording === true ? workspace?.sessions[0] : undefined
   const cardBadge =
-    isRecording === true
-      ? t('badgeRecording')
+    hasActiveSession && activeState
+      ? getBadgeForState(activeState)
       : isUnsupported
         ? t('badgeUnsupported')
         : needsProvisioning
           ? t('badgeProvision')
-          : isRecording === false
+          : workspace?.isRecording === false
             ? t('badgeIdle')
             : t('badgeUnknown')
 
   const cardMetrics: Array<{ label: string; value: string }> = [
-    { label: t('metricSourcesCount'), value: String(allSources.length) }
+    { label: t('metricSourcesCount'), value: String(availableSources.length) }
   ]
-  if (currentSession) {
-    cardMetrics.push(
-      { label: t('metricStartTime'), value: formatRecordTime(currentSession.startedAtMs) },
-      { label: t('metricOutputFile'), value: currentSession.outputPath.split(/[\\/]/).pop() || t('unknownValue') }
-    )
+  if (hasActiveSession) {
+    const effectiveDuration = liveDurationMs ?? currentSession?.durationMs ?? null
+    const effectiveOutPath = liveOutputPath || currentSession?.outputPath || ''
+    if (effectiveDuration !== null) {
+      cardMetrics.push({ label: t('metricDuration'), value: formatDurationMs(effectiveDuration) })
+    } else if (currentSession?.startedAtMs !== undefined) {
+      cardMetrics.push({ label: t('metricStartTime'), value: formatRecordTime(currentSession.startedAtMs) })
+    }
+    if (effectiveOutPath) {
+      cardMetrics.push({ label: t('metricOutputFile'), value: effectiveOutPath.split(/[\\/]/).pop() || t('unknownValue') })
+    }
   } else if (lastProbe?.ok) {
     const resText = lastProbe.width !== null && lastProbe.height !== null ? `${lastProbe.width}x${lastProbe.height}` : t('unknownValue')
     cardMetrics.push({
@@ -434,6 +829,8 @@ export function RecordCommand() {
       value: `${formatDurationSec(lastProbe.durationSec)} · ${resText}`
     })
   }
+
+  const emptySourceLabel = mode === 'window' ? t('noWindowSourceAvailable') : t('noSourceAvailable')
 
   const workbenchFields = [
     {
@@ -451,32 +848,21 @@ export function RecordCommand() {
       value: effectiveSourceId,
       onChange: (val: string) => {
         setSelectedSourceId(val)
-        const found = allSources.find((s) => s.id === val)
-        if (found) setScaleFactorText(String(found.scaleFactor || 1))
       },
       options:
         availableSources.length > 0
           ? availableSources.map((s) => ({ label: formatSourceOptionLabel(s), value: s.id }))
-          : [{ label: t('noSourceAvailable'), value: '' }]
+          : [{ label: emptySourceLabel, value: '' }],
+      action: {
+        label: t('refreshSources'),
+        icon: Icon.ArrowClockwise,
+        loading: isRefreshingSources,
+        disabled: isRefreshingSources || isLoading,
+        onAction: () => {
+          void refreshSourcesForMode(mode, true)
+        }
+      }
     },
-    ...(mode === 'region'
-      ? [
-          {
-            id: 'wb-rec-region',
-            label: t('wbRegionLabel'),
-            type: 'text' as const,
-            value: regionText,
-            onChange: setRegionText
-          },
-          {
-            id: 'wb-rec-scale',
-            label: t('wbScaleLabel'),
-            type: 'text' as const,
-            value: scaleFactorText,
-            onChange: setScaleFactorText
-          }
-        ]
-      : []),
     {
       id: 'wb-rec-fps',
       label: t('wbFpsLabel'),
@@ -520,6 +906,21 @@ export function RecordCommand() {
       ]
     },
     {
+      id: 'wb-rec-hide-window',
+      label: t('wbHideWindowLabel'),
+      type: 'toggle' as const,
+      value: hideCallerWindow,
+      onChange: handleHideWindowChange
+    },
+    {
+      id: 'wb-rec-countdown',
+      label: t('wbCountdownLabel'),
+      type: 'select' as const,
+      value: String(countdownSec),
+      onChange: handleCountdownChange,
+      options: getRecordCountdownOptions().map((o) => ({ label: o.label, value: o.value }))
+    },
+    {
       id: 'wb-rec-trim-start',
       label: t('wbTrimStartLabel'),
       type: 'text' as const,
@@ -535,6 +936,106 @@ export function RecordCommand() {
     }
   ]
 
+  // FilterBar 严格保证任意状态下 actions.length <= 2
+  const filterBarActions = isRecordingOrPaused
+    ? [
+        {
+          id: 'finish-record-session',
+          label: t('finishAndSave'),
+          title: t('finishAndSave'),
+          style: 'primary',
+          onAction: () => {
+            void handleStopRecording()
+          }
+        },
+        {
+          id: 'pause-resume-record',
+          label: isPaused ? t('resumeRecording') : t('pauseRecording'),
+          title: isPaused ? t('resumeRecording') : t('pauseRecording'),
+          style: 'secondary',
+          onAction: () => {
+            void (isPaused ? handleResumeRecording() : handlePauseRecording())
+          }
+        }
+      ]
+    : isPreRecordState
+      ? [
+          {
+            id: 'cancel-record-session',
+            label: t('cancelRecording'),
+            title: t('cancelRecording'),
+            style: 'destructive',
+            onAction: () => {
+              void handleCancelTask()
+            }
+          },
+          {
+            id: 'rescan-record',
+            label: t('rescan'),
+            title: t('rescan'),
+            style: 'secondary',
+            onAction: () => {
+              void refreshWorkspace(true)
+            }
+          }
+        ]
+      : isFinalizing
+        ? [
+            {
+              id: 'finalizing-record-session',
+              label: t('statusFinalizing'),
+              title: t('statusFinalizing'),
+              style: 'secondary',
+              disabled: true
+            },
+            {
+              id: 'rescan-record',
+              label: t('rescan'),
+              title: t('rescan'),
+              style: 'secondary',
+              onAction: () => {
+                void refreshWorkspace(true)
+              }
+            }
+          ]
+        : [
+            {
+              id: 'toggle-record-session',
+              label: needsProvisioning ? t('ensureRuntimeAction') : t('startRecording'),
+              title: needsProvisioning ? t('ensureRuntimeAction') : t('startRecording'),
+              style: 'primary',
+              onAction: () => {
+                void handleStartRecording()
+              }
+            },
+            {
+              id: 'rescan-record',
+              label: t('rescan'),
+              title: t('rescan'),
+              style: 'secondary',
+              onAction: () => {
+                void refreshWorkspace(true)
+              }
+            }
+          ]
+
+  const panelActions = [
+    toggleAction(),
+    ...(isRecordingOrPaused
+      ? [
+          Action({
+            title: isPaused ? t('resumeRecording') : t('pauseRecording'),
+            icon: isPaused ? Icon.Play : Icon.Pause,
+            onAction: () => (isPaused ? handleResumeRecording() : handlePauseRecording())
+          })
+        ]
+      : []),
+    Action({ title: t('cancelRecording'), icon: Icon.XMarkCircle, onAction: handleCancelTask }),
+    Action({ title: t('ensureRuntimeAction'), icon: Icon.Download, onAction: handleEnsureEngines }),
+    Action({ title: t('chooseSaveDir'), icon: Icon.Folder, onAction: handleChooseSaveDir }),
+    Action({ title: t('refreshSources'), icon: Icon.ArrowClockwise, onAction: () => refreshSourcesForMode(mode, true) })
+  ]
+
   return List({
     searchBarPlaceholder: t('searchPlaceholder'),
     onSearchTextChange: setSearchText,
@@ -542,39 +1043,7 @@ export function RecordCommand() {
     isLoading: isLoading || isBusyTask,
     filterBar: FilterBar({
       summaryText: `${statusText} · ${listText}`,
-      actions: [
-        {
-          id: 'toggle-record-session',
-          label: needsProvisioning ? t('ensureRuntimeAction') : toggleTitle,
-          title: needsProvisioning ? t('ensureRuntimeAction') : toggleTitle,
-          style: 'primary',
-          onAction: () => {
-            if (needsProvisioning) {
-              void handleEnsureEngines()
-            } else {
-              void handleToggle()
-            }
-          }
-        },
-        {
-          id: 'select-record-region',
-          label: t('selectRegionAction'),
-          title: t('selectRegionAction'),
-          style: 'secondary',
-          onAction: () => {
-            void handleSelectRegion()
-          }
-        },
-        {
-          id: 'rescan-record',
-          label: t('rescan'),
-          title: t('rescan'),
-          style: 'secondary',
-          onAction: () => {
-            void refreshWorkspace(true)
-          }
-        }
-      ]
+      actions: filterBarActions
     }),
     workbenchPanel: {
       title: t('wbTitle'),
@@ -602,14 +1071,7 @@ export function RecordCommand() {
     },
     actions: ActionPanel({
       title: t('panelTitle'),
-      children: [
-        toggleAction(),
-        Action({ title: t('selectRegionAction'), icon: Icon.Maximize, onAction: handleSelectRegion }),
-        Action({ title: t('cancelActiveTask'), icon: Icon.XMarkCircle, onAction: handleCancelTask }),
-        Action({ title: t('ensureRuntimeAction'), icon: Icon.Download, onAction: handleEnsureEngines }),
-        Action({ title: t('chooseSaveDir'), icon: Icon.Folder, onAction: handleChooseSaveDir }),
-        Action({ title: t('refreshSources'), icon: Icon.Repeat, onAction: () => refreshWorkspace(true) })
-      ]
+      children: panelActions
     }),
     children: [
       List.Section({
