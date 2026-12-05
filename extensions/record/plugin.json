@@ -1,9 +1,9 @@
 {
   "id": "record",
   "name": "屏幕录制",
-  "description": "通过宿主媒体采集与转码原语录制全屏、指定窗口或自定义区域为 MP4/WebM/GIF，支持系统音频回采与麦克风开关、录制后媒体探测与二次转码裁切、任务取消及引擎按需准备",
-  "version": "2.1.1",
-  "minAppVersion": "1.3.1.0",
+  "description": "通过宿主媒体采集与转码原语录制全屏、指定窗口或自定义区域为 MP4/WebM/GIF，支持交互式屏幕框选、常驻选区框与独立悬浮控制条（暂停/继续/完成/取消）、倒计时、系统音频回采与麦克风开关、录制后媒体探测与二次转码裁切及引擎按需准备",
+  "version": "2.2.0",
+  "minAppVersion": "1.3.2.0",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -39,7 +39,7 @@
   "i18n": {
     "en-US": {
       "name": "Screen Recorder",
-      "description": "Capture full screen, a specific window, or a custom region to MP4, WebM, or GIF with system audio loopback, microphone toggle, media probing, post-recording transcode/trim, task cancellation, and on-demand engine provisioning.",
+      "description": "Capture full screen, a specific window, or a custom region to MP4, WebM, or GIF with interactive region selection overlay, persistent capture frame, floating control bar (pause/resume/finish/cancel), countdown, system audio loopback, microphone toggle, media probing, post-recording transcode/trim, and on-demand engine provisioning.",
       "keywords": [
         "screen record",
         "recorder",
