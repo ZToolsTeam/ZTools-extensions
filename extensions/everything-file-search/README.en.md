@@ -10,7 +10,7 @@ Search local files and folders by name or extension, and directly open, reveal i
   - `Enter`: Open file or folder.
   - `⌘/Ctrl+Enter`: Reveal in Finder (macOS) or File Explorer (Windows).
   - `⌘/Ctrl+K`: Open the action panel.
-  - `⌘/Ctrl+Shift+P`: Preview text, code, image contents, or folder children inside the plugin (`⌘Y` also opens macOS Quick Look; not available on Windows).
+  - `⌘/Ctrl+Shift+Y`: Open the instant preview page inside the plugin to inspect text, code, images, or folder children (`⌘Y` also opens macOS Quick Look; not available on Windows).
   - `⌘/Ctrl+Shift+C`: Copy full path.
   - `⌘/Ctrl+Shift+N`: Copy file name.
   - `⌘/Ctrl+Shift+V`: Copy the file itself.

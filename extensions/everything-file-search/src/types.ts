@@ -24,12 +24,38 @@ export type KindFilter = "all" | "file" | "directory";
 
 export type TimeFilter = "any" | "today" | "7d" | "30d";
 
-export type SizeFilter = "any" | "gt10mb" | "gt100mb" | "empty";
+export type SizeFilter = "any" | "gt10mb" | "gt50mb" | "gt100mb" | "empty";
+
+export type SidebarSectionId = "presets" | "types" | "filters" | "history";
+
+export type QuickViewPreset = "today" | "week" | "large";
+
+export interface SidebarLayoutConfig {
+  sectionOrder: SidebarSectionId[];
+  collapsedSections: Record<string, boolean>;
+}
+
+export interface CustomLocationItem {
+  id: string;
+  name: string;
+  path: string;
+}
+
+export type BuiltinFileTypeKey = "document" | "spreadsheet" | "image" | "video" | "audio";
+
+export interface FileTypeCategoryItem {
+  id: string;
+  /** 内置默认分类标识；未自定义重命名时按当前语言展示译名 */
+  builtinKey?: BuiltinFileTypeKey;
+  /** 用户自定义分类名称（或对内置分类重命名后的名称） */
+  name: string;
+  /** 规范化后的小写无前导点后缀列表 */
+  extensions: string[];
+}
 
 export interface SearchPreferences {
   sortOption: SortOption;
   includeHidden: boolean;
-  livePreview: boolean;
 }
 
 export interface SearchBookmark {
@@ -37,6 +63,10 @@ export interface SearchBookmark {
   title: string;
   query: string;
   typeFilter: TypeFilter;
+  /** 兼容新版多选文件类型分类 ID 列表（不含 folder 时走扩展名合集） */
+  selectedTypeIds?: string[];
+  /** 保存书签时生效的自定义后缀快照，防止后续删除分类导致书签失效 */
+  activeExtensions?: string[];
   kindFilter: KindFilter;
   timeFilter: TimeFilter;
   sizeFilter: SizeFilter;

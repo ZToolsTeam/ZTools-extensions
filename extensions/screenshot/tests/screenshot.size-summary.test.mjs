@@ -34,6 +34,7 @@ test('筛选后的数量、容量和置顶数属于同一结果集，全库概�
   assert.equal(props.workbenchPanel.previewCard, undefined)
   const row = view.items()[0]
   assert.doesNotMatch(row.props.subtitle, /10×10|10 × 10|10x10/)
+  assert.equal(row.props.accessories.some((acc) => 'progress' in acc), false)
   await view.search('不存在的截图')
   assert.match(view.tree().props.filterBar.summaryText, /共 0 张（0 B） · 已置顶 0 张/)
 })
