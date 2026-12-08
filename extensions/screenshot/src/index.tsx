@@ -575,11 +575,9 @@ export function ScreenshotsCommand() {
 
   const visiblePinnedCount = filtered.filter((s) => s.pinned).length;
   const visibleSize = formatTotalSize(filtered);
-  const maxShotBytes = filtered.reduce((max, item) => Math.max(max, item.sizeBytes ?? 0), 1);
 
   const rightQueueItems = filtered.map((item) => {
     const isChecked = checkedIds.includes(item.id);
-    const sizeRatio = item.sizeBytes === null ? null : Math.min(100, Math.round((item.sizeBytes / maxShotBytes) * 100));
     const knownDims = item.width > 0 && item.height > 0;
     const tagText = [item.pinned ? t("tagPinned") : "", item.source === "capture" ? t("tagCapture") : "", knownDims ? item.dimensions : ""]
       .filter(Boolean)
@@ -600,11 +598,6 @@ export function ScreenshotsCommand() {
       },
       icon: resolveScreenshotRowIcon(thumbnails[item.id]),
       accessories: [
-        ...(sizeRatio === null ? [] : [{
-          progress: {
-            value: sizeRatio
-          }
-        }]),
         ...(tagText ? [{ tag: { value: tagText } }] : []),
         { text: item.formattedSize }
       ],

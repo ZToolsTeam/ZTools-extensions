@@ -74,6 +74,7 @@ export default function Command() {
 | `navigationTitle` | 页面标题 |
 | `isShowingDetail` | 是否显示右侧预览栏，内容取自选中项的 `detail` |
 | `selectedItemId` / `onSelectionChange` | 控制或监听当前选中项（按 `List.Item` 的 `id`） |
+| `onSectionReorder` | 当用户拖拽带有 `id` 且 `reorderable` 的 `List.Section` 调整顺序时调用：`(fromId, toId, position: "before" \| "after") => void` |
 | `filterBar` | 搜索框下方的单行状态条：`{ summaryText, actions }`，`actions` 每项 `{ id, title, icon?, onAction }`，最多放 2 个全局动作 |
 | `subList` | 布局二、三的右栏明细：`{ title?, subtitle?, emptyText?, checkable?, checked?, onCheckChange?, items }`，`items` 是 `List.Item` 数组 |
 | `workbenchPanel` | 布局三的左栏参数：`{ title?, subtitle?, fields, previewCard? }`，`fields` 每项 `{ id, label, type: "select" \| "toggle" \| "text" \| "info", value, options?, onChange? }` |
@@ -96,7 +97,7 @@ export default function Command() {
 | `checkable` / `checked` / `onCheckChange` | 可勾选行，`checked` 可以是 `"indeterminate"` |
 | `onSelect` | 被点击或在左侧导航里被选中时调用（布局二用来切换右侧明细） |
 
-**`List.Section`**：分组，属性 `title`、`subtitle`，可带 `checkable` / `checked` / `onCheckChange` 做分组全选。
+**`List.Section`**：分组，属性 `id`、`title`、`subtitle`，可带 `checkable` / `checked` / `onCheckChange` 做分组全选；支持 `collapsible` / `collapsed` / `onCollapseChange` 实现分组折叠收起，`reorderable` + `onMoveUp` / `onMoveDown` / `canMoveUp` / `canMoveDown`（配合 `List.onSectionReorder`）支持拖拽与按钮调整分组顺序，`headerActions` 在分组标题右侧放置最多 2 个轻量动作按钮，`keepWhenEmpty` 在分组暂无条目时保留标题栏。
 
 **`List.EmptyView`**：列表没有条目时显示的空状态（居中的图标、标题和说明，不可选中）。属性 `title`（必填）、`description`、`icon`。放在 `List` 的子元素里，顶层或 `List.Section` 里都可以；列表有条目时不显示，加载中（`isLoading`）先显示加载状态。不要用一条 `List.Item` 冒充空状态：那样它会被当成数据选中、可执行。空列表时按回车和 ⌘K 会使用 `List` 的 `actions`，所以「空列表时回车新建」只需要把新建动作放在 `List` 级。空的 `List.Section` 仍会显示分组标题，不需要时请不要输出这个分组。
 
@@ -132,7 +133,7 @@ List({ actions: ActionPanel({}, [Action({ title: "新建待办", onAction: creat
 
 | 组件 | 主要属性 |
 | --- | --- |
-| `Form.TextField` / `Form.PasswordField` | `id`、`title`、`placeholder`、`value` / `defaultValue`、`onChange`、`error`、`info`、`autoFocus` |
+| `Form.TextField` / `Form.PasswordField` | `id`、`title`、`placeholder`、`value` / `defaultValue`、`onChange`、`error`、`info`、`autoFocus`；`Form.TextField` 还支持 `action: { label, icon?, disabled?, loading?, onAction }` 在输入框右侧并排显示辅助按钮（如「选择文件夹」） |
 | `Form.TextArea` | `id`、`title`、`placeholder`、`value` / `defaultValue`、`onChange`、`error`、`info` |
 | `Form.Checkbox` | `id`、`title`、`label`、`value` / `defaultValue`、`onChange` |
 | `Form.Dropdown` | `id`、`title`、`value` / `defaultValue`、`onChange`、`error`、`info`，子元素 `Form.Dropdown.Item`（`title`、`value`、`icon`）、`Form.Dropdown.Section` |

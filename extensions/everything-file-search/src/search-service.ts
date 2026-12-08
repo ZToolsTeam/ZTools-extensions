@@ -144,7 +144,8 @@ export function sortAndFilterFiles(
   files: FileRecord[],
   sortOption: SortOption,
   typeFilter: TypeFilter,
-  kindFilter: KindFilter = "all"
+  kindFilter: KindFilter = "all",
+  extensions?: readonly string[]
 ): FileRecord[] {
   let result = files;
 
@@ -154,7 +155,18 @@ export function sortAndFilterFiles(
     result = result.filter((f) => f.isDir);
   }
 
-  if (typeFilter === "video") {
+  const normalizedExts = Array.isArray(extensions)
+    ? extensions.map((e) => String(e || "").trim().replace(/^\.+/, "").toLowerCase()).filter(Boolean)
+    : [];
+  if (normalizedExts.length > 0) {
+    const extSet = new Set(normalizedExts);
+    result = result.filter((f) => {
+      if (f.isDir) return false;
+      const dot = f.name.lastIndexOf(".");
+      if (dot <= 0 || dot + 1 >= f.name.length) return false;
+      return extSet.has(f.name.slice(dot + 1).toLowerCase());
+    });
+  } else if (typeFilter === "video") {
     result = result.filter((f) => getFileCategory(f.name, f.isDir, true) === "video");
   } else if (typeFilter === "audio") {
     result = result.filter((f) => getFileCategory(f.name, f.isDir, true) === "audio");
@@ -208,39 +220,94 @@ export function reverseSortOption(opt: SortOption): SortOption {
 }
 
 /**
- * 将搜索框词条与左侧精细筛选（修改时间 / 文件大小）组合为引擎查询语句。
- * 若用户已在搜索框手写对应语法（dm:/modified: 或 size:），不再重复追加避免冲突。
+ * 按不在双引号内的顶层 `|` 拆分 OR 查询分支
+ */
+function splitTopLevelOrBranches(query: string): string[] {
+  const branches: string[] = [];
+  let current = "";
+  let inQuotes = false;
+  for (let i = 0; i < query.length; i++) {
+    const ch = query[i];
+    if (ch === "\"") {
+      inQuotes = !inQuotes;
+      current += ch;
+    } else if (ch === "|" && !inQuotes) {
+      const part = current.trim();
+      if (part) branches.push(part);
+      current = "";
+    } else {
+      current += ch;
+    }
+  }
+  const tail = current.trim();
+  if (tail) branches.push(tail);
+  return branches;
+}
+
+/**
+ * 将搜索框词条与左侧精细筛选（修改时间 / 文件大小）及多选文件类型后缀组合为引擎查询语句。
+ * 若用户已在搜索框手写对应语法（dm:/modified: 或 size:），不再重复追加避免冲突；
+ * 若包含顶层 OR（`|`），将附加条件施加到每个分支，确保语义准确。
  */
 export function composeEffectiveQuery(
   baseQuery: string,
   timeFilter: TimeFilter = "any",
   sizeFilter: SizeFilter = "any",
-  extraToken = ""
+  extraToken = "",
+  extensions?: readonly string[]
 ): string {
-  const parts: string[] = [];
   const trimmed = (baseQuery || "").trim();
-  if (trimmed) parts.push(trimmed);
-
   const extra = (extraToken || "").trim();
-  if (extra) parts.push(extra);
+  const cleanExts = Array.isArray(extensions)
+    ? Array.from(
+        new Set(
+          extensions
+            .map((ext) => String(ext || "").trim().replace(/^\.+/, "").toLowerCase())
+            .filter(Boolean)
+        )
+      )
+    : [];
+  const extToken = cleanExts.length > 0 ? `ext:${cleanExts.join(";")}` : "";
 
-  const combined = parts.join(" ");
-  const hasTimeToken = /(?:^|\s)(?:dm|modified):/i.test(combined);
-  const hasSizeToken = /(?:^|\s)size:/i.test(combined);
+  const appendFiltersToBranch = (branchText: string): string => {
+    const parts: string[] = [];
+    if (branchText) parts.push(branchText);
+    if (extra) parts.push(extra);
 
-  if (!hasTimeToken && timeFilter !== "any") {
-    if (timeFilter === "today") parts.push("dm:today");
-    else if (timeFilter === "7d") parts.push("dm:7d");
-    else if (timeFilter === "30d") parts.push("dm:30d");
+    const combined = parts.join(" ");
+    const hasTimeToken = /(?:^|\s)(?:dm|modified):/i.test(combined);
+    const hasSizeToken = /(?:^|\s)size:/i.test(combined);
+
+    if (!hasTimeToken && timeFilter !== "any") {
+      if (timeFilter === "today") parts.push("dm:today");
+      else if (timeFilter === "7d") parts.push("dm:7d");
+      else if (timeFilter === "30d") parts.push("dm:30d");
+    }
+
+    if (!hasSizeToken && sizeFilter !== "any") {
+      if (sizeFilter === "gt10mb") parts.push("size:>10mb");
+      else if (sizeFilter === "gt50mb") parts.push("size:>50mb");
+      else if (sizeFilter === "gt100mb") parts.push("size:>100mb");
+      else if (sizeFilter === "empty") parts.push("size:0");
+    }
+
+    if (extToken) {
+      parts.push(extToken);
+    }
+
+    return parts.join(" ").trim();
+  };
+
+  if (!trimmed) {
+    return appendFiltersToBranch("");
   }
 
-  if (!hasSizeToken && sizeFilter !== "any") {
-    if (sizeFilter === "gt10mb") parts.push("size:>10mb");
-    else if (sizeFilter === "gt100mb") parts.push("size:>100mb");
-    else if (sizeFilter === "empty") parts.push("size:0");
+  const branches = splitTopLevelOrBranches(trimmed);
+  if (branches.length > 1) {
+    return branches.map(appendFiltersToBranch).filter(Boolean).join(" | ");
   }
 
-  return parts.join(" ").trim();
+  return appendFiltersToBranch(trimmed);
 }
 
 /**
@@ -1017,6 +1084,45 @@ export async function loadMountedVolumes(hostOverride?: unknown): Promise<Volume
       availableBytes: d.availableBytes
     };
   });
+}
+
+/**
+ * 通过宿主原生目录选择对话框选取自定义位置文件夹
+ */
+export async function pickCustomLocationFolder(
+  defaultPath?: string,
+  hostOverride?: unknown
+): Promise<{ canceled: boolean; folderPath?: string; error?: string }> {
+  if (!hostOverride && !isRealElectronHost()) {
+    return { canceled: false, error: getNotInClientMessage() };
+  }
+  const params: Record<string, unknown> = {
+    title: t("pickFolderDialogTitle"),
+    ...(defaultPath?.trim() ? { defaultPath: defaultPath.trim() } : {})
+  };
+  const res = await callHostTransport<Record<string, unknown>>(
+    "window_show_select_folder_dialog",
+    params,
+    hostOverride
+  );
+  if (!res.ok) {
+    if (res.errorCode === "METHOD_NOT_AVAILABLE" || res.errorCode === "NOT_SUPPORTED") {
+      return { canceled: false, error: t("pickFolderUnsupported") };
+    }
+    return { canceled: false, error: resolveErrorMessage(res, t("pickFolderFailed")) };
+  }
+  const rec = res.data && typeof res.data === "object" ? res.data : null;
+  if (!rec || rec.canceled === true) {
+    return { canceled: true };
+  }
+  const picked =
+    (typeof rec.folderPath === "string" && rec.folderPath.trim()) ||
+    (typeof rec.filePath === "string" && rec.filePath.trim()) ||
+    (Array.isArray(rec.filePaths) && typeof rec.filePaths[0] === "string" ? rec.filePaths[0].trim() : "");
+  if (!picked) {
+    return { canceled: true };
+  }
+  return { canceled: false, folderPath: picked };
 }
 
 /**

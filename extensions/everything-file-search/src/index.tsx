@@ -2,6 +2,7 @@ import React from "@ztools/declarative-ui";
 import {
   List,
   Detail,
+  Form,
   ActionPanel,
   Action,
   Icon,
@@ -9,8 +10,10 @@ import {
   Toast,
   Clipboard,
   LocalStorage,
-  confirmAlert
+  confirmAlert,
+  useNavigation
 } from "@ztools/declarative-ui";
+import type { ListSectionAction } from "@ztools/declarative-ui";
 import { useState, useEffect, useRef, useLocale, getLocale } from "@ztools/declarative-ui";
 import { t } from "./i18n.js";
 import {
@@ -26,7 +29,13 @@ import {
   CommonFolderScope,
   IndexerStats,
   FileQuickLookResult,
-  FileActionResult
+  FileActionResult,
+  SidebarSectionId,
+  QuickViewPreset,
+  SidebarLayoutConfig,
+  CustomLocationItem,
+  FileTypeCategoryItem,
+  BuiltinFileTypeKey
 } from "./types.js";
 import {
   formatBytes,
@@ -51,8 +60,27 @@ import {
   getIndexerStats,
   refreshFileIndex,
   loadCommonFolders,
-  loadMountedVolumes
+  loadMountedVolumes,
+  pickCustomLocationFolder
 } from "./search-service.js";
+import {
+  DEFAULT_SIDEBAR_LAYOUT,
+  createDefaultFileTypeCategories,
+  createStableId,
+  normalizeSidebarLayout,
+  moveSectionByDelta,
+  reorderSections,
+  normalizeLocationKey,
+  normalizeLocationPath,
+  isSameLocationPath,
+  sanitizeHiddenLocations,
+  sanitizeCustomLocations,
+  parseExtensionInput,
+  sanitizeFileTypeCategories,
+  formatExtensionsPreview,
+  collectSelectedExtensions,
+  inferFolderDisplayName
+} from "./sidebar-config.js";
 import { isRealElectronHost } from "./native-ipc.js";
 import { resolveErrorMessage } from "./error-i18n.js";
 
@@ -73,7 +101,11 @@ export const PAGE_SIZE = 100;
 const STORAGE_KEYS = {
   preferences: "efs:preferences:v1",
   bookmarks: "efs:bookmarks:v1",
-  history: "efs:history:v1"
+  history: "efs:history:v1",
+  sidebarLayout: "efs:sidebar-layout:v2",
+  hiddenLocations: "efs:hidden-locations:v1",
+  customLocations: "efs:custom-locations:v1",
+  fileTypeCategories: "efs:file-type-categories:v1"
 } as const;
 
 const MAX_HISTORY_ITEMS = 8;
@@ -91,8 +123,7 @@ const SORT_OPTIONS: readonly SortOption[] = [
 
 const DEFAULT_PREFERENCES: SearchPreferences = {
   sortOption: "relevance",
-  includeHidden: false,
-  livePreview: false
+  includeHidden: false
 };
 
 function sortOptionLabel(opt: SortOption): string {
@@ -207,6 +238,261 @@ function isValidSortOption(value: unknown): value is SortOption {
 
 export * from "./types.js";
 export * from "./search-service.js";
+export * from "./sidebar-config.js";
+
+function builtinTypeDisplayName(key: BuiltinFileTypeKey): string {
+  switch (key) {
+    case "document": return t("typeDocOnly");
+    case "spreadsheet": return t("typeSpreadsheet");
+    case "image": return t("typeImageShort");
+    case "video": return t("typeVideoShort");
+    case "audio": return t("typeAudioShort");
+  }
+}
+
+function categoryDisplayName(cat: FileTypeCategoryItem): string {
+  const custom = cat.name.trim();
+  if (custom) return custom;
+  if (cat.builtinKey) return builtinTypeDisplayName(cat.builtinKey);
+  return cat.id;
+}
+
+function categoryIconFor(cat: FileTypeCategoryItem): Icon {
+  switch (cat.builtinKey) {
+    case "document": return Icon.Document;
+    case "spreadsheet": return Icon.Grid;
+    case "image": return Icon.Image;
+    case "video": return Icon.Video;
+    case "audio": return Icon.Music;
+    default: return Icon.Tag;
+  }
+}
+
+/**
+ * 二级表单：添加 / 编辑自定义文件夹位置
+ */
+function LocationEditorForm({
+  initial,
+  existingLocations,
+  onSave
+}: {
+  initial?: CustomLocationItem;
+  existingLocations: CustomLocationItem[];
+  onSave: (item: CustomLocationItem) => Promise<void> | void;
+}) {
+  useLocale();
+  const navigation = useNavigation();
+  const [name, setName] = useState(initial?.name ?? "");
+  const [folderPath, setFolderPath] = useState(initial?.path ?? "");
+  const [nameError, setNameError] = useState<string | undefined>(undefined);
+  const [pathError, setPathError] = useState<string | undefined>(undefined);
+
+  const handlePickFolder = async () => {
+    const res = await pickCustomLocationFolder(folderPath || undefined);
+    if (res.canceled) return;
+    if (res.error || !res.folderPath) {
+      await showToast(Toast.Style.Failure, resolveErrorMessage(res, t("pickFolderFailed")));
+      return;
+    }
+    const normalized = normalizeLocationPath(res.folderPath);
+    setFolderPath(normalized);
+    setPathError(undefined);
+    if (!name.trim()) {
+      setName(inferFolderDisplayName(normalized));
+      setNameError(undefined);
+    }
+  };
+
+  const handleSubmit = async (values?: Record<string, unknown>) => {
+    const finalName = String(values?.name ?? name).trim();
+    const rawPath = String(values?.path ?? folderPath).trim();
+    const normalizedPath = normalizeLocationPath(rawPath);
+
+    let hasErr = false;
+    if (!finalName) {
+      setNameError(t("formErrLocationNameRequired"));
+      hasErr = true;
+    } else {
+      setNameError(undefined);
+    }
+    const editId = initial?.id?.trim() || "";
+    if (!normalizedPath) {
+      setPathError(t("formErrLocationPathRequired"));
+      hasErr = true;
+    } else {
+      const duplicate = existingLocations.some(
+        (loc) => loc.id !== editId && isSameLocationPath(loc.path, normalizedPath)
+      );
+      if (duplicate) {
+        setPathError(t("formErrLocationPathDuplicate"));
+        hasErr = true;
+      } else {
+        setPathError(undefined);
+      }
+    }
+    if (hasErr) return;
+
+    await onSave({
+      id: editId || createStableId("loc"),
+      name: finalName,
+      path: normalizedPath
+    });
+    navigation.pop();
+  };
+
+  return (
+    <Form
+      navigationTitle={initial?.id?.trim() ? t("formEditLocationTitle") : t("formAddLocationTitle")}
+      fileInput={{ allowDirectories: true }}
+      onFileInput={({ directories, files }) => {
+        const picked = directories?.[0] || files?.[0];
+        if (!picked) return;
+        const normalized = normalizeLocationPath(picked);
+        setFolderPath(normalized);
+        setPathError(undefined);
+        if (!name.trim()) {
+          setName(inferFolderDisplayName(normalized));
+          setNameError(undefined);
+        }
+      }}
+      actions={
+        <ActionPanel>
+          <Action.SubmitForm
+            title={t("formActionSaveLocation")}
+            icon={Icon.Check}
+            onSubmit={handleSubmit}
+          />
+          <Action
+            title={t("formActionPickFolder")}
+            icon={Icon.Folder}
+            shortcut={{ modifiers: ["ctrl"], key: "o" }}
+            onAction={handlePickFolder}
+          />
+        </ActionPanel>
+      }
+    >
+      <Form.TextField
+        id="name"
+        title={t("formLocationNameTitle")}
+        placeholder={t("formLocationNamePlaceholder")}
+        value={name}
+        error={nameError}
+        autoFocus
+        onChange={(val) => {
+          setName(val);
+          if (nameError) setNameError(undefined);
+        }}
+      />
+      <Form.TextField
+        id="path"
+        title={t("formLocationPathTitle")}
+        placeholder={t("formLocationPathPlaceholder")}
+        value={folderPath}
+        error={pathError}
+        info={t("formLocationDropInfo")}
+        action={{
+          label: t("formActionPickFolder"),
+          icon: Icon.Folder,
+          onAction: handlePickFolder
+        }}
+        onChange={(val) => {
+          setFolderPath(val);
+          if (pathError) setPathError(undefined);
+        }}
+      />
+    </Form>
+  );
+}
+
+/**
+ * 二级表单：添加 / 编辑自定义文件类型分类
+ */
+function FileTypeEditorForm({
+  initial,
+  onSave
+}: {
+  initial?: FileTypeCategoryItem;
+  onSave: (item: FileTypeCategoryItem) => Promise<void> | void;
+}) {
+  useLocale();
+  const navigation = useNavigation();
+  const [name, setName] = useState(initial ? categoryDisplayName(initial) : "");
+  const [extsText, setExtsText] = useState(initial ? initial.extensions.join(", ") : "");
+  const [nameError, setNameError] = useState<string | undefined>(undefined);
+  const [extsError, setExtsError] = useState<string | undefined>(undefined);
+
+  const handleSubmit = async (values?: Record<string, unknown>) => {
+    const finalName = String(values?.name ?? name).trim();
+    const rawExts = String(values?.extensions ?? extsText);
+    const parsed = parseExtensionInput(rawExts);
+
+    let hasErr = false;
+    if (!finalName) {
+      setNameError(t("formErrTypeNameRequired"));
+      hasErr = true;
+    } else {
+      setNameError(undefined);
+    }
+    if (parsed.invalidTokens.length > 0) {
+      setExtsError(t("formErrTypeExtsInvalid", { tokens: parsed.invalidTokens.slice(0, 5).join(", ") }));
+      hasErr = true;
+    } else if (parsed.extensions.length === 0) {
+      setExtsError(t("formErrTypeExtsRequired"));
+      hasErr = true;
+    } else {
+      setExtsError(undefined);
+    }
+    if (hasErr) return;
+
+    await onSave({
+      id: initial?.id ?? createStableId("type"),
+      ...(initial?.builtinKey ? { builtinKey: initial.builtinKey } : {}),
+      name: finalName,
+      extensions: parsed.extensions
+    });
+    navigation.pop();
+  };
+
+  return (
+    <Form
+      navigationTitle={initial ? t("formEditTypeTitle") : t("formAddTypeTitle")}
+      actions={
+        <ActionPanel>
+          <Action.SubmitForm
+            title={t("formActionSaveType")}
+            icon={Icon.Check}
+            onSubmit={handleSubmit}
+          />
+        </ActionPanel>
+      }
+    >
+      <Form.TextField
+        id="name"
+        title={t("formTypeNameTitle")}
+        placeholder={t("formTypeNamePlaceholder")}
+        value={name}
+        error={nameError}
+        autoFocus
+        onChange={(val) => {
+          setName(val);
+          if (nameError) setNameError(undefined);
+        }}
+      />
+      <Form.TextArea
+        id="extensions"
+        title={t("formTypeExtsTitle")}
+        placeholder={t("formTypeExtsPlaceholder")}
+        value={extsText}
+        error={extsError}
+        info={t("formTypeExtsInfo")}
+        onChange={(val) => {
+          setExtsText(val);
+          if (extsError) setExtsError(undefined);
+        }}
+      />
+    </Form>
+  );
+}
 
 /**
  * 即时预览视图（从动作面板进入）
@@ -314,22 +600,32 @@ export function FileQuickLookDetailView({
 
 /**
  * 根命令：文件秒搜（布局二：左侧导航与精细筛选树 + 右侧可勾选结果明细列表）
- * 顶栏搜索框右侧提供直选排序下拉；状态条提供实时预览与刷新索引两个全局动作。
+ * 顶栏搜索框右侧提供直选排序下拉；状态条提供刷新索引全局动作，单条文件通过动作面板进入即时预览页。
  */
 export default function EverythingFileSearchCommand() {
   useLocale();
+  const navigation = useNavigation();
   const inClient = isRealElectronHost();
 
   const [query, setQuery] = useState("");
   const [sortOption, setSortOption] = useState<SortOption>(DEFAULT_PREFERENCES.sortOption);
-  const [typeFilter, setTypeFilter] = useState<TypeFilter>("all");
+  const [folderOnlySelected, setFolderOnlySelected] = useState(false);
+  const [selectedCategoryIds, setSelectedCategoryIds] = useState<string[]>([]);
+  const [legacyTypeFilter, setLegacyTypeFilter] = useState<TypeFilter>("all");
   const [kindFilter, setKindFilter] = useState<KindFilter>("all");
   const [timeFilter, setTimeFilter] = useState<TimeFilter>("any");
   const [sizeFilter, setSizeFilter] = useState<SizeFilter>("any");
   const [includeHidden, setIncludeHidden] = useState<boolean>(DEFAULT_PREFERENCES.includeHidden);
-  const [livePreview, setLivePreview] = useState<boolean>(DEFAULT_PREFERENCES.livePreview);
   const [pathPrefix, setPathPrefix] = useState("");
-  const [activeNavId, setActiveNavId] = useState("preset:all");
+  const [activeQuickView, setActiveQuickView] = useState<QuickViewPreset | null>(null);
+  const [activeBookmarkId, setActiveBookmarkId] = useState<string | null>(null);
+
+  const [sidebarLayout, setSidebarLayout] = useState<SidebarLayoutConfig>(DEFAULT_SIDEBAR_LAYOUT);
+  const [hiddenLocations, setHiddenLocations] = useState<string[]>([]);
+  const [customLocations, setCustomLocations] = useState<CustomLocationItem[]>([]);
+  const [fileTypeCategories, setFileTypeCategories] = useState<FileTypeCategoryItem[]>(() =>
+    createDefaultFileTypeCategories()
+  );
 
   const [allFiles, setAllFiles] = useState<FileRecord[]>([]);
   const [totalMatches, setTotalMatches] = useState(0);
@@ -340,8 +636,6 @@ export default function EverythingFileSearchCommand() {
   const [scopeNotice, setScopeNotice] = useState("");
 
   const [checkedPaths, setCheckedPaths] = useState<string[]>([]);
-  const [selectedFilePath, setSelectedFilePath] = useState("");
-  const [previewCache, setPreviewCache] = useState<Record<string, FileQuickLookResult>>({});
   const [commonFolders, setCommonFolders] = useState<CommonFolderScope[]>([]);
   const [volumes, setVolumes] = useState<VolumeScope[]>([]);
   const [indexerStats, setIndexerStats] = useState<IndexerStats | null>(null);
@@ -354,11 +648,44 @@ export default function EverythingFileSearchCommand() {
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const aliveRef = useRef(true);
   const prefsRef = useRef<SearchPreferences>(DEFAULT_PREFERENCES);
-  prefsRef.current = { sortOption, includeHidden, livePreview };
+  prefsRef.current = { sortOption, includeHidden };
+
+  const activeExtensions = folderOnlySelected
+    ? []
+    : collectSelectedExtensions(fileTypeCategories, selectedCategoryIds);
+  const effectiveTypeFilter: TypeFilter = folderOnlySelected
+    ? "folder"
+    : activeExtensions.length > 0
+      ? "all"
+      : legacyTypeFilter;
 
   const persistPreferences = (next: SearchPreferences) => {
     void LocalStorage.setItem(STORAGE_KEYS.preferences, next).catch((err) => {
       console.warn("[everything-file-search] persistPreferences failed:", err);
+    });
+  };
+
+  const persistSidebarLayout = (next: SidebarLayoutConfig) => {
+    void LocalStorage.setItem(STORAGE_KEYS.sidebarLayout, next).catch((err) => {
+      console.warn("[everything-file-search] persistSidebarLayout failed:", err);
+    });
+  };
+
+  const persistHiddenLocations = (next: string[]) => {
+    void LocalStorage.setItem(STORAGE_KEYS.hiddenLocations, next).catch((err) => {
+      console.warn("[everything-file-search] persistHiddenLocations failed:", err);
+    });
+  };
+
+  const persistCustomLocations = (next: CustomLocationItem[]) => {
+    void LocalStorage.setItem(STORAGE_KEYS.customLocations, next).catch((err) => {
+      console.warn("[everything-file-search] persistCustomLocations failed:", err);
+    });
+  };
+
+  const persistFileTypeCategories = (next: FileTypeCategoryItem[]) => {
+    void LocalStorage.setItem(STORAGE_KEYS.fileTypeCategories, next).catch((err) => {
+      console.warn("[everything-file-search] persistFileTypeCategories failed:", err);
     });
   };
 
@@ -379,6 +706,7 @@ export default function EverythingFileSearchCommand() {
     delayMs: number,
     overrides?: {
       typeFilter?: TypeFilter;
+      extensions?: readonly string[];
       kindFilter?: KindFilter;
       timeFilter?: TimeFilter;
       sizeFilter?: SizeFilter;
@@ -390,7 +718,8 @@ export default function EverythingFileSearchCommand() {
       recordHistory?: boolean;
     }
   ) => {
-    const activeType = overrides?.typeFilter ?? typeFilter;
+    const activeExts = overrides?.extensions !== undefined ? overrides.extensions : activeExtensions;
+    const activeType = overrides?.typeFilter ?? (activeExts.length > 0 ? "all" : effectiveTypeFilter);
     const activeKind = overrides?.kindFilter ?? kindFilter;
     const activeTime = overrides?.timeFilter ?? timeFilter;
     const activeSize = overrides?.sizeFilter ?? sizeFilter;
@@ -400,7 +729,7 @@ export default function EverythingFileSearchCommand() {
     const offset = overrides?.offset ?? 0;
     const append = overrides?.append === true;
 
-    const effectiveQuery = composeEffectiveQuery(text, activeTime, activeSize);
+    const effectiveQuery = composeEffectiveQuery(text, activeTime, activeSize, "", activeExts);
 
     const seq = ++searchSeqRef.current;
     if (debounceTimerRef.current) clearTimeout(debounceTimerRef.current);
@@ -458,10 +787,22 @@ export default function EverythingFileSearchCommand() {
 
     const bootstrap = async () => {
       try {
-        const [savedPrefs, savedBookmarks, savedHistory] = await Promise.all([
+        const [
+          savedPrefs,
+          savedBookmarks,
+          savedHistory,
+          savedLayout,
+          savedHiddenLocs,
+          savedCustomLocs,
+          savedTypeCats
+        ] = await Promise.all([
           LocalStorage.getItem<Partial<SearchPreferences>>(STORAGE_KEYS.preferences).catch(() => undefined),
           LocalStorage.getItem<SearchBookmark[]>(STORAGE_KEYS.bookmarks).catch(() => undefined),
-          LocalStorage.getItem<string[]>(STORAGE_KEYS.history).catch(() => undefined)
+          LocalStorage.getItem<string[]>(STORAGE_KEYS.history).catch(() => undefined),
+          LocalStorage.getItem<unknown>(STORAGE_KEYS.sidebarLayout).catch(() => undefined),
+          LocalStorage.getItem<unknown>(STORAGE_KEYS.hiddenLocations).catch(() => undefined),
+          LocalStorage.getItem<unknown>(STORAGE_KEYS.customLocations).catch(() => undefined),
+          LocalStorage.getItem<unknown>(STORAGE_KEYS.fileTypeCategories).catch(() => undefined)
         ]);
         if (!aliveRef.current) return;
 
@@ -472,23 +813,31 @@ export default function EverythingFileSearchCommand() {
           const restoredHidden = typeof savedPrefs.includeHidden === "boolean"
             ? savedPrefs.includeHidden
             : DEFAULT_PREFERENCES.includeHidden;
-          const restoredPreview = typeof savedPrefs.livePreview === "boolean"
-            ? savedPrefs.livePreview
-            : DEFAULT_PREFERENCES.livePreview;
           initialPrefs = {
             sortOption: restoredSort,
-            includeHidden: restoredHidden,
-            livePreview: restoredPreview
+            includeHidden: restoredHidden
           };
           setSortOption(restoredSort);
           setIncludeHidden(restoredHidden);
-          setLivePreview(restoredPreview);
         }
         if (Array.isArray(savedBookmarks)) {
           setBookmarks(savedBookmarks.filter((b) => b && typeof b.id === "string"));
         }
         if (Array.isArray(savedHistory)) {
           setHistory(savedHistory.filter((h) => typeof h === "string" && h.trim().length > 0).slice(0, MAX_HISTORY_ITEMS));
+        }
+        if (savedLayout !== undefined) {
+          setSidebarLayout(normalizeSidebarLayout(savedLayout));
+        }
+        if (savedHiddenLocs !== undefined) {
+          setHiddenLocations(sanitizeHiddenLocations(savedHiddenLocs));
+        }
+        if (savedCustomLocs !== undefined) {
+          setCustomLocations(sanitizeCustomLocations(savedCustomLocs));
+        }
+        const restoredCats = sanitizeFileTypeCategories(savedTypeCats);
+        if (restoredCats !== null) {
+          setFileTypeCategories(restoredCats);
         }
       } catch {
         // 忽略存储读取异常，使用默认配置
@@ -523,21 +872,50 @@ export default function EverythingFileSearchCommand() {
     };
   }, []);
 
-  const displayedFiles = sortAndFilterFiles(allFiles, sortOption, typeFilter, kindFilter);
+  const displayedFiles = sortAndFilterFiles(
+    allFiles,
+    sortOption,
+    effectiveTypeFilter,
+    kindFilter,
+    activeExtensions
+  );
   const totalSizeBytes = displayedFiles.reduce((acc, f) => acc + (f.isDir ? 0 : f.size || 0), 0);
 
-  // 实时侧边预览：选中项变化且开启 livePreview 时，懒加载该文件的 QuickLook 内容
-  const activePreviewFile = displayedFiles.find((f) => f.path === selectedFilePath) || displayedFiles[0];
-  useEffect(() => {
-    if (!livePreview || !inClient || !activePreviewFile) return;
-    if (previewCache[activePreviewFile.path]) return;
-    let alive = true;
-    void getFileQuickLook(activePreviewFile).then((ql) => {
-      if (!alive || !aliveRef.current) return;
-      setPreviewCache((prev) => ({ ...prev, [activePreviewFile.path]: ql }));
+  const handleToggleSectionCollapse = (sectionId: string, collapsed: boolean) => {
+    setSidebarLayout((prev) => {
+      const next: SidebarLayoutConfig = {
+        ...prev,
+        collapsedSections: {
+          ...prev.collapsedSections,
+          [sectionId]: collapsed
+        }
+      };
+      persistSidebarLayout(next);
+      return next;
     });
-    return () => { alive = false; };
-  }, [livePreview, activePreviewFile?.path]);
+  };
+
+  const handleMoveSection = (sectionId: SidebarSectionId, delta: -1 | 1) => {
+    setSidebarLayout((prev) => {
+      const nextOrder = moveSectionByDelta(prev.sectionOrder, sectionId, delta);
+      const next: SidebarLayoutConfig = { ...prev, sectionOrder: nextOrder };
+      persistSidebarLayout(next);
+      return next;
+    });
+  };
+
+  const handleReorderSections = (
+    fromSectionId: string,
+    toSectionId: string,
+    position: "before" | "after"
+  ) => {
+    setSidebarLayout((prev) => {
+      const nextOrder = reorderSections(prev.sectionOrder, fromSectionId, toSectionId, position);
+      const next: SidebarLayoutConfig = { ...prev, sectionOrder: nextOrder };
+      persistSidebarLayout(next);
+      return next;
+    });
+  };
 
   const handleSearchTextChange = (text: string) => {
     setQuery(text);
@@ -556,16 +934,62 @@ export default function EverythingFileSearchCommand() {
     handleSortChange(reverseSortOption(sortOption));
   };
 
-  const handleTypeFilterChange = (nextType: TypeFilter, navId?: string) => {
-    setTypeFilter(nextType);
-    if (navId) setActiveNavId(navId);
+  const handleToggleFolderType = () => {
+    const nextFolderOnly = !folderOnlySelected;
+    setFolderOnlySelected(nextFolderOnly);
+    setSelectedCategoryIds([]);
+    setLegacyTypeFilter("all");
+    setActiveBookmarkId(null);
     if (inClient) {
-      runSearch(query, 0, { typeFilter: nextType, offset: 0, append: false });
+      runSearch(query, 0, {
+        typeFilter: nextFolderOnly ? "folder" : "all",
+        extensions: [],
+        offset: 0,
+        append: false
+      });
+    }
+  };
+
+  const handleToggleCategoryType = (categoryId: string) => {
+    const exists = selectedCategoryIds.includes(categoryId);
+    const nextIds = exists
+      ? selectedCategoryIds.filter((id) => id !== categoryId)
+      : [...selectedCategoryIds, categoryId];
+    const nextExts = collectSelectedExtensions(fileTypeCategories, nextIds);
+    setFolderOnlySelected(false);
+    setSelectedCategoryIds(nextIds);
+    setLegacyTypeFilter("all");
+    setActiveBookmarkId(null);
+    if (inClient) {
+      runSearch(query, 0, {
+        typeFilter: "all",
+        extensions: nextExts,
+        offset: 0,
+        append: false
+      });
+    }
+  };
+
+  const handleClearTypeSelection = () => {
+    setFolderOnlySelected(false);
+    setSelectedCategoryIds([]);
+    setLegacyTypeFilter("all");
+    setActiveBookmarkId(null);
+    if (inClient) {
+      runSearch(query, 0, {
+        typeFilter: "all",
+        extensions: [],
+        offset: 0,
+        append: false
+      });
     }
   };
 
   const handleKindFilterChange = (nextKind: KindFilter) => {
     setKindFilter(nextKind);
+    if (activeQuickView === "large" && nextKind !== "file") {
+      setActiveQuickView(null);
+    }
     if (inClient) {
       runSearch(query, 0, { kindFilter: nextKind, offset: 0, append: false });
     }
@@ -573,6 +997,11 @@ export default function EverythingFileSearchCommand() {
 
   const handleTimeFilterChange = (nextTime: TimeFilter) => {
     setTimeFilter(nextTime);
+    if (activeQuickView === "today" && nextTime !== "today") {
+      setActiveQuickView(null);
+    } else if (activeQuickView === "week" && nextTime !== "7d") {
+      setActiveQuickView(null);
+    }
     if (inClient) {
       runSearch(query, 0, { timeFilter: nextTime, offset: 0, append: false });
     }
@@ -580,6 +1009,9 @@ export default function EverythingFileSearchCommand() {
 
   const handleSizeFilterChange = (nextSize: SizeFilter) => {
     setSizeFilter(nextSize);
+    if (activeQuickView === "large" && nextSize !== "gt50mb") {
+      setActiveQuickView(null);
+    }
     if (inClient) {
       runSearch(query, 0, { sizeFilter: nextSize, offset: 0, append: false });
     }
@@ -594,80 +1026,298 @@ export default function EverythingFileSearchCommand() {
     }
   };
 
-  const handleToggleLivePreview = () => {
-    const next = !livePreview;
-    setLivePreview(next);
-    persistPreferences({ ...prefsRef.current, livePreview: next });
-  };
-
-  const handleScopeDirectory = (nextDir: string, navId?: string) => {
-    setPathPrefix(nextDir);
-    if (navId) setActiveNavId(navId);
-    else setActiveNavId(nextDir ? "scope:custom" : "preset:all");
+  const handleScopeDirectory = (nextDir: string) => {
+    const normalized = nextDir ? normalizeLocationPath(nextDir) : "";
+    setPathPrefix(normalized);
+    setActiveBookmarkId(null);
     if (inClient) {
-      runSearch(query, 0, { pathPrefix: nextDir, offset: 0, append: false });
+      runSearch(query, 0, { pathPrefix: normalized, offset: 0, append: false });
     }
   };
 
-  const handleApplyPreset = (preset: "all" | "today" | "week" | "large") => {
-    setActiveNavId(`preset:${preset}`);
-    if (preset === "all") {
-      setPathPrefix("");
-      setTypeFilter("all");
-      setKindFilter("all");
-      setTimeFilter("any");
+  const handleToggleScopeDirectory = (targetDir: string) => {
+    if (isSameLocationPath(pathPrefix, targetDir)) {
+      handleScopeDirectory("");
+    } else {
+      handleScopeDirectory(targetDir);
+    }
+  };
+
+  const handleToggleQuickView = (preset: QuickViewPreset) => {
+    setActiveBookmarkId(null);
+    // 再次点击当前已激活的快捷视图即取消选中
+    if (activeQuickView === preset) {
+      setActiveQuickView(null);
+      if (preset === "today" || preset === "week") {
+        setTimeFilter("any");
+        if (inClient) {
+          runSearch(query, 0, { timeFilter: "any", offset: 0, append: false });
+        }
+        return;
+      }
       setSizeFilter("any");
+      setKindFilter("all");
+      if (inClient) {
+        runSearch(query, 0, { sizeFilter: "any", kindFilter: "all", offset: 0, append: false });
+      }
+      return;
+    }
+
+    const prevPreset = activeQuickView;
+    setActiveQuickView(preset);
+
+    let nextTime = timeFilter;
+    let nextSize = sizeFilter;
+    let nextKind = kindFilter;
+
+    // 切换快捷视图时清理上一个快捷视图附加的独占过滤项，避免残留
+    if (prevPreset === "today" || prevPreset === "week") {
+      nextTime = "any";
+    } else if (prevPreset === "large") {
+      nextSize = "any";
+      nextKind = "all";
+    }
+
+    if (preset === "today") {
+      nextTime = "today";
+      setTimeFilter(nextTime);
+      setSizeFilter(nextSize);
+      setKindFilter(nextKind);
+      setSortOption("mtime-desc");
+      persistPreferences({ ...prefsRef.current, sortOption: "mtime-desc" });
       if (inClient) {
         runSearch(query, 0, {
-          pathPrefix: "",
-          typeFilter: "all",
-          kindFilter: "all",
-          timeFilter: "any",
-          sizeFilter: "any",
+          timeFilter: nextTime,
+          sizeFilter: nextSize,
+          kindFilter: nextKind,
+          sortBy: "mtime-desc",
           offset: 0,
           append: false
         });
       }
       return;
     }
-    if (preset === "today") {
-      setTimeFilter("today");
-      setSortOption("mtime-desc");
-      persistPreferences({ ...prefsRef.current, sortOption: "mtime-desc" });
-      if (inClient) {
-        runSearch(query, 0, { timeFilter: "today", sortBy: "mtime-desc", offset: 0, append: false });
-      }
-      return;
-    }
     if (preset === "week") {
-      setTimeFilter("7d");
+      nextTime = "7d";
+      setTimeFilter(nextTime);
+      setSizeFilter(nextSize);
+      setKindFilter(nextKind);
       setSortOption("mtime-desc");
       persistPreferences({ ...prefsRef.current, sortOption: "mtime-desc" });
       if (inClient) {
-        runSearch(query, 0, { timeFilter: "7d", sortBy: "mtime-desc", offset: 0, append: false });
+        runSearch(query, 0, {
+          timeFilter: nextTime,
+          sizeFilter: nextSize,
+          kindFilter: nextKind,
+          sortBy: "mtime-desc",
+          offset: 0,
+          append: false
+        });
       }
       return;
     }
-    setSizeFilter("gt10mb");
-    setKindFilter("file");
+    nextSize = "gt50mb";
+    nextKind = "file";
+    setTimeFilter(nextTime);
+    setSizeFilter(nextSize);
+    setKindFilter(nextKind);
     setSortOption("size-desc");
     persistPreferences({ ...prefsRef.current, sortOption: "size-desc" });
     if (inClient) {
-      runSearch(query, 0, { sizeFilter: "gt10mb", kindFilter: "file", sortBy: "size-desc", offset: 0, append: false });
+      runSearch(query, 0, {
+        timeFilter: nextTime,
+        sizeFilter: nextSize,
+        kindFilter: nextKind,
+        sortBy: "size-desc",
+        offset: 0,
+        append: false
+      });
     }
+  };
+
+  /** 仅清空「精细筛选」分组内的全部筛选条件（对象类型 / 修改时间 / 文件大小 / 隐藏文件） */
+  const handleClearQuickFilters = () => {
+    setKindFilter("all");
+    setTimeFilter("any");
+    setSizeFilter("any");
+    setIncludeHidden(false);
+    setActiveQuickView(null);
+    setActiveBookmarkId(null);
+    persistPreferences({ ...prefsRef.current, includeHidden: false });
+    if (inClient) {
+      runSearch(query, 0, {
+        kindFilter: "all",
+        timeFilter: "any",
+        sizeFilter: "any",
+        includeHidden: false,
+        offset: 0,
+        append: false
+      });
+    }
+  };
+
+  /** 仅清空「快捷视图与位置」分组内的选中（快捷视图与目录位置） */
+  const handleClearPresetAndLocationSelection = () => {
+    let nextTime = timeFilter;
+    let nextSize = sizeFilter;
+    let nextKind = kindFilter;
+
+    if (activeQuickView === "today" || activeQuickView === "week") {
+      nextTime = "any";
+    } else if (activeQuickView === "large") {
+      nextSize = "any";
+      nextKind = "all";
+    }
+
+    setActiveQuickView(null);
+    setPathPrefix("");
+    setTimeFilter(nextTime);
+    setSizeFilter(nextSize);
+    setKindFilter(nextKind);
+    setActiveBookmarkId(null);
+
+    if (inClient) {
+      runSearch(query, 0, {
+        pathPrefix: "",
+        timeFilter: nextTime,
+        sizeFilter: nextSize,
+        kindFilter: nextKind,
+        offset: 0,
+        append: false
+      });
+    }
+  };
+
+  const handleHideDefaultLocation = async (locationKey: string, locationPath: string, displayName: string) => {
+    const normalizedKey = normalizeLocationKey(locationKey);
+    if (!normalizedKey) return;
+    const nextHidden = hiddenLocations.includes(normalizedKey)
+      ? hiddenLocations
+      : [...hiddenLocations, normalizedKey];
+    setHiddenLocations(nextHidden);
+    persistHiddenLocations(nextHidden);
+    if (isSameLocationPath(pathPrefix, locationPath)) {
+      setPathPrefix("");
+      if (inClient) {
+        runSearch(query, 0, { pathPrefix: "", offset: 0, append: false });
+      }
+    }
+    await showToast(Toast.Style.Success, t("toastLocationRemoved", { name: displayName }));
+  };
+
+  const handleRestoreDefaultLocations = async () => {
+    setHiddenLocations([]);
+    persistHiddenLocations([]);
+    await showToast(Toast.Style.Success, t("toastDefaultLocationsRestored"));
+  };
+
+  const handleSaveCustomLocation = async (item: CustomLocationItem) => {
+    const existing = customLocations.find((loc) => loc.id === item.id);
+    const next = existing
+      ? customLocations.map((loc) => (loc.id === item.id ? item : loc))
+      : [...customLocations, item];
+    setCustomLocations(next);
+    persistCustomLocations(next);
+    if (existing && isSameLocationPath(pathPrefix, existing.path) && !isSameLocationPath(existing.path, item.path)) {
+      setPathPrefix(item.path);
+      if (inClient) {
+        runSearch(query, 0, { pathPrefix: item.path, offset: 0, append: false });
+      }
+    }
+    await showToast(Toast.Style.Success, t("toastLocationSaved", { name: item.name }));
+  };
+
+  const handleDeleteCustomLocation = async (item: CustomLocationItem) => {
+    const next = customLocations.filter((loc) => loc.id !== item.id);
+    setCustomLocations(next);
+    persistCustomLocations(next);
+    if (isSameLocationPath(pathPrefix, item.path)) {
+      setPathPrefix("");
+      if (inClient) {
+        runSearch(query, 0, { pathPrefix: "", offset: 0, append: false });
+      }
+    }
+    await showToast(Toast.Style.Success, t("toastLocationRemoved", { name: item.name }));
+  };
+
+  const openLocationEditor = (initial?: CustomLocationItem) => {
+    navigation.push(() => (
+      <LocationEditorForm
+        initial={initial}
+        existingLocations={customLocations}
+        onSave={handleSaveCustomLocation}
+      />
+    ));
+  };
+
+  const handleSaveFileTypeCategory = async (item: FileTypeCategoryItem) => {
+    const existing = fileTypeCategories.find((cat) => cat.id === item.id);
+    const next = existing
+      ? fileTypeCategories.map((cat) => (cat.id === item.id ? item : cat))
+      : [...fileTypeCategories, item];
+    setFileTypeCategories(next);
+    persistFileTypeCategories(next);
+    if (existing && selectedCategoryIds.includes(item.id) && inClient) {
+      const nextExts = collectSelectedExtensions(next, selectedCategoryIds);
+      runSearch(query, 0, { typeFilter: "all", extensions: nextExts, offset: 0, append: false });
+    }
+    await showToast(Toast.Style.Success, t("toastTypeSaved", { name: categoryDisplayName(item) }));
+  };
+
+  const handleDeleteFileTypeCategory = async (item: FileTypeCategoryItem) => {
+    const displayName = categoryDisplayName(item);
+    const next = fileTypeCategories.filter((cat) => cat.id !== item.id);
+    setFileTypeCategories(next);
+    persistFileTypeCategories(next);
+    if (selectedCategoryIds.includes(item.id)) {
+      const nextSelected = selectedCategoryIds.filter((id) => id !== item.id);
+      setSelectedCategoryIds(nextSelected);
+      const nextExts = collectSelectedExtensions(next, nextSelected);
+      if (inClient) {
+        runSearch(query, 0, { typeFilter: "all", extensions: nextExts, offset: 0, append: false });
+      }
+    }
+    await showToast(Toast.Style.Success, t("toastTypeDeleted", { name: displayName }));
+  };
+
+  const handleRestoreDefaultFileTypes = async () => {
+    const defaults = createDefaultFileTypeCategories();
+    const defaultIdSet = new Set(defaults.map((d) => d.id));
+    const customOnly = fileTypeCategories.filter((c) => !defaultIdSet.has(c.id));
+    const merged = [...defaults, ...customOnly];
+    setFileTypeCategories(merged);
+    persistFileTypeCategories(merged);
+    if (selectedCategoryIds.length > 0 && inClient) {
+      const nextExts = collectSelectedExtensions(merged, selectedCategoryIds);
+      runSearch(query, 0, { typeFilter: "all", extensions: nextExts, offset: 0, append: false });
+    }
+    await showToast(Toast.Style.Success, t("toastDefaultTypesRestored"));
+  };
+
+  const openFileTypeEditor = (initial?: FileTypeCategoryItem) => {
+    navigation.push(() => (
+      <FileTypeEditorForm
+        initial={initial}
+        onSave={handleSaveFileTypeCategory}
+      />
+    ));
   };
 
   const handleResetFilters = async () => {
     setQuery("");
-    setTypeFilter("all");
+    setFolderOnlySelected(false);
+    setSelectedCategoryIds([]);
+    setLegacyTypeFilter("all");
     setKindFilter("all");
     setTimeFilter("any");
     setSizeFilter("any");
     setPathPrefix("");
-    setActiveNavId("preset:all");
+    setActiveQuickView(null);
+    setActiveBookmarkId(null);
     if (inClient) {
       runSearch("", 0, {
         typeFilter: "all",
+        extensions: [],
         kindFilter: "all",
         timeFilter: "any",
         sizeFilter: "any",
@@ -682,7 +1332,9 @@ export default function EverythingFileSearchCommand() {
   const handleSaveBookmark = async () => {
     const hasFilter = Boolean(
       query.trim() ||
-      typeFilter !== "all" ||
+      folderOnlySelected ||
+      selectedCategoryIds.length > 0 ||
+      legacyTypeFilter !== "all" ||
       kindFilter !== "all" ||
       timeFilter !== "any" ||
       sizeFilter !== "any" ||
@@ -695,7 +1347,16 @@ export default function EverythingFileSearchCommand() {
     const titleParts: string[] = [];
     if (query.trim()) titleParts.push(query.trim());
     if (pathPrefix) titleParts.push(truncatePath(pathPrefix, 20));
-    if (typeFilter !== "all") titleParts.push(typeFilter);
+    if (folderOnlySelected) {
+      titleParts.push(t("typeFolder"));
+    } else if (selectedCategoryIds.length > 0) {
+      const names = fileTypeCategories
+        .filter((cat) => selectedCategoryIds.includes(cat.id))
+        .map(categoryDisplayName);
+      if (names.length > 0) titleParts.push(names.join("+"));
+    } else if (legacyTypeFilter !== "all") {
+      titleParts.push(legacyTypeFilter);
+    }
     if (timeFilter !== "any") titleParts.push(timeFilter);
     if (sizeFilter !== "any") titleParts.push(sizeFilter);
     const title = titleParts.join(" · ") || t("navAllFiles");
@@ -703,7 +1364,9 @@ export default function EverythingFileSearchCommand() {
       id: `bm_${Date.now()}`,
       title,
       query,
-      typeFilter,
+      typeFilter: effectiveTypeFilter,
+      ...(selectedCategoryIds.length > 0 ? { selectedTypeIds: [...selectedCategoryIds] } : {}),
+      ...(activeExtensions.length > 0 ? { activeExtensions: [...activeExtensions] } : {}),
       kindFilter,
       timeFilter,
       sizeFilter,
@@ -726,19 +1389,44 @@ export default function EverythingFileSearchCommand() {
   };
 
   const handleApplyBookmark = (bm: SearchBookmark) => {
+    const nextFolderOnly = bm.typeFilter === "folder";
+    const matchedIds = Array.isArray(bm.selectedTypeIds)
+      ? bm.selectedTypeIds.filter((id) => fileTypeCategories.some((cat) => cat.id === id))
+      : [];
+    const nextExts = nextFolderOnly
+      ? []
+      : matchedIds.length > 0
+        ? collectSelectedExtensions(fileTypeCategories, matchedIds)
+        : Array.isArray(bm.activeExtensions) && bm.activeExtensions.length > 0
+          ? bm.activeExtensions
+          : [];
+    const nextLegacyType: TypeFilter = !nextFolderOnly && nextExts.length === 0 ? bm.typeFilter : "all";
+
     setQuery(bm.query);
-    setTypeFilter(bm.typeFilter);
+    setFolderOnlySelected(nextFolderOnly);
+    setSelectedCategoryIds(nextFolderOnly ? [] : matchedIds);
+    setLegacyTypeFilter(nextLegacyType);
     setKindFilter(bm.kindFilter);
     setTimeFilter(bm.timeFilter);
     setSizeFilter(bm.sizeFilter);
     setPathPrefix(bm.pathPrefix);
     setSortOption(bm.sortOption);
     setIncludeHidden(bm.includeHidden);
-    setActiveNavId(`bm:${bm.id}`);
+    setActiveQuickView(
+      bm.sizeFilter === "gt50mb" && bm.kindFilter === "file"
+        ? "large"
+        : bm.timeFilter === "today"
+          ? "today"
+          : bm.timeFilter === "7d"
+            ? "week"
+            : null
+    );
+    setActiveBookmarkId(bm.id);
     persistPreferences({ ...prefsRef.current, sortOption: bm.sortOption, includeHidden: bm.includeHidden });
     if (inClient) {
       runSearch(bm.query, 0, {
-        typeFilter: bm.typeFilter,
+        typeFilter: nextFolderOnly ? "folder" : nextLegacyType,
+        extensions: nextExts,
         kindFilter: bm.kindFilter,
         timeFilter: bm.timeFilter,
         sizeFilter: bm.sizeFilter,
@@ -940,7 +1628,9 @@ export default function EverythingFileSearchCommand() {
   const remainingCount = Math.max(0, totalMatches - displayedFiles.length);
   const hasAnyFilter = Boolean(
     query.trim() ||
-    typeFilter !== "all" ||
+    folderOnlySelected ||
+    selectedCategoryIds.length > 0 ||
+    legacyTypeFilter !== "all" ||
     kindFilter !== "all" ||
     timeFilter !== "any" ||
     sizeFilter !== "any" ||
@@ -948,11 +1638,6 @@ export default function EverythingFileSearchCommand() {
   );
 
   const filterBarActions = [
-    {
-      id: "toggle-live-preview",
-      title: livePreview ? t("btnDisablePreview") : t("btnEnablePreview"),
-      onAction: handleToggleLivePreview
-    },
     {
       id: "refresh-index",
       title: isRefreshingIndex ? t("btnRefreshingIndex") : t("btnRefreshIndex"),
@@ -979,11 +1664,6 @@ export default function EverythingFileSearchCommand() {
             icon={Icon.Eye}
             shortcut={{ modifiers: ["ctrl", "shift"], key: "y" }}
             target={() => <FileQuickLookDetailView file={file} />}
-          />
-          <Action
-            title={t("actionTogglePreview")}
-            icon={Icon.Sidebar}
-            onAction={handleToggleLivePreview}
           />
         </ActionPanel.Section>
 
@@ -1172,7 +1852,6 @@ export default function EverythingFileSearchCommand() {
       const accessories = mtimeLabel
         ? [{ text: mtimeLabel }, { text: sizeLabel }]
         : [{ text: sizeLabel }];
-      const cachedQl = livePreview ? previewCache[file.path] : undefined;
       return (
         <List.Item
           key={file.path}
@@ -1183,9 +1862,7 @@ export default function EverythingFileSearchCommand() {
           checkable
           checked={checkedSet.has(file.path)}
           onCheckChange={(checked) => handleToggleCheckPath(file.path, checked)}
-          onSelect={() => setSelectedFilePath(file.path)}
           accessories={accessories}
-          detail={livePreview ? <List.Item.Detail markdown={buildQuickLookMarkdown(file, cachedQl ?? null)} /> : undefined}
           actions={buildFileActions(file)}
         />
       );
@@ -1236,17 +1913,34 @@ export default function EverythingFileSearchCommand() {
         size: formatBytes(totalSizeBytes)
       });
 
-  const typeMenuItems: Array<{ id: TypeFilter; title: string; icon: Icon }> = [
-    { id: "all", title: t("typeAll"), icon: Icon.List },
-    { id: "folder", title: t("typeFolder"), icon: Icon.Folder },
-    { id: "document", title: t("typeDocument"), icon: Icon.Document },
-    { id: "image", title: t("typeImage"), icon: Icon.Image },
-    { id: "video", title: t("typeVideo"), icon: Icon.Video },
-    { id: "audio", title: t("typeAudio"), icon: Icon.Play },
-    { id: "archive", title: t("typeArchive"), icon: Icon.HardDrive },
-    { id: "code", title: t("typeCode"), icon: Icon.Code },
-    { id: "app", title: t("typeApp"), icon: Icon.Terminal }
-  ];
+  const hiddenLocationSet = new Set(hiddenLocations.map(normalizeLocationKey));
+  const visibleCommonFolders = commonFolders.filter(
+    (folder) => !hiddenLocationSet.has(normalizeLocationKey(`folder:${folder.id}`))
+  );
+  const visibleVolumes = volumes.filter(
+    (vol) => !hiddenLocationSet.has(normalizeLocationKey(`vol:${vol.path}`))
+  );
+  const isPathInListedLocations = Boolean(
+    pathPrefix && (
+      visibleCommonFolders.some((f) => isSameLocationPath(f.path, pathPrefix)) ||
+      visibleVolumes.some((v) => isSameLocationPath(v.path, pathPrefix)) ||
+      customLocations.some((c) => isSameLocationPath(c.path, pathPrefix))
+    )
+  );
+  const activePresetLocationCount = (activeQuickView !== null ? 1 : 0) + (pathPrefix ? 1 : 0);
+  const activeTypeCount = folderOnlySelected
+    ? 1
+    : selectedCategoryIds.length > 0
+      ? selectedCategoryIds.length
+      : legacyTypeFilter !== "all"
+        ? 1
+        : 0;
+  const activeQuickFiltersCount =
+    (kindFilter !== "all" ? 1 : 0) +
+    (timeFilter !== "any" ? 1 : 0) +
+    (sizeFilter !== "any" ? 1 : 0) +
+    (includeHidden ? 1 : 0);
+  const selectedCategoryIdSet = new Set(selectedCategoryIds);
 
   const kindLabel = kindFilter === "file"
     ? t("filterKindFile")
@@ -1262,19 +1956,557 @@ export default function EverythingFileSearchCommand() {
         : t("filterTimeAny");
   const sizeLabel = sizeFilter === "gt10mb"
     ? t("filterSizeGt10mb")
-    : sizeFilter === "gt100mb"
-      ? t("filterSizeGt100mb")
-      : sizeFilter === "empty"
-        ? t("filterSizeEmpty")
-        : t("filterSizeAny");
+    : sizeFilter === "gt50mb"
+      ? t("filterSizeGt50mb")
+      : sizeFilter === "gt100mb"
+        ? t("filterSizeGt100mb")
+        : sizeFilter === "empty"
+          ? t("filterSizeEmpty")
+          : t("filterSizeAny");
+
+  const renderSidebarSection = (sectionId: SidebarSectionId, idx: number) => {
+    const canMoveUp = idx > 0;
+    const canMoveDown = idx < sidebarLayout.sectionOrder.length - 1;
+    const isCollapsed = Boolean(sidebarLayout.collapsedSections[sectionId]);
+    const commonSectionProps = {
+      id: sectionId,
+      collapsible: true,
+      collapsed: isCollapsed,
+      onCollapseChange: (nextCollapsed: boolean) => handleToggleSectionCollapse(sectionId, nextCollapsed),
+      reorderable: true,
+      canMoveUp,
+      canMoveDown,
+      onMoveUp: () => handleMoveSection(sectionId, -1),
+      onMoveDown: () => handleMoveSection(sectionId, 1)
+    };
+
+    if (sectionId === "presets") {
+      const presetHeaderActions: ListSectionAction[] = [
+        ...(activePresetLocationCount > 0
+          ? [{
+              id: "clear-presets",
+              title: t("navSectionClearLocation"),
+              label: t("navSectionClearBadge", { count: activePresetLocationCount }),
+              icon: Icon.XMarkCircle,
+              active: true,
+              onAction: handleClearPresetAndLocationSelection
+            }]
+          : []),
+        {
+          id: "add-location",
+          title: t("navSectionAddLocation"),
+          icon: Icon.Plus,
+          onAction: () => openLocationEditor()
+        }
+      ];
+
+      return (
+        <List.Section
+          key="section:presets"
+          {...commonSectionProps}
+          title={t("navSecPresets")}
+          headerActions={presetHeaderActions}
+          keepWhenEmpty
+        >
+          <List.Item
+            id="nav:preset:today"
+            title={t("navPresetToday")}
+            subtitle={t("navPresetTodaySub")}
+            icon={Icon.Clock}
+            active={activeQuickView === "today"}
+            accessories={[{ text: activeQuickView === "today" ? t("navActiveTag") : "dm:today" }]}
+            onSelect={() => handleToggleQuickView("today")}
+            actions={
+              <ActionPanel>
+                <Action
+                  title={activeQuickView === "today" ? t("actionClearSectionSelection") : t("navPresetToday")}
+                  icon={Icon.Clock}
+                  onAction={() => handleToggleQuickView("today")}
+                />
+                <Action
+                  title={t("navSectionAddLocation")}
+                  icon={Icon.Plus}
+                  onAction={() => openLocationEditor()}
+                />
+                {hiddenLocations.length > 0 ? (
+                  <Action
+                    title={t("actionRestoreDefaultLocations")}
+                    icon={Icon.ArrowClockwise}
+                    onAction={handleRestoreDefaultLocations}
+                  />
+                ) : null}
+              </ActionPanel>
+            }
+          />
+          <List.Item
+            id="nav:preset:week"
+            title={t("navPresetWeek")}
+            subtitle={t("navPresetWeekSub")}
+            icon={Icon.Calendar}
+            active={activeQuickView === "week"}
+            accessories={[{ text: activeQuickView === "week" ? t("navActiveTag") : "dm:7d" }]}
+            onSelect={() => handleToggleQuickView("week")}
+            actions={
+              <ActionPanel>
+                <Action
+                  title={activeQuickView === "week" ? t("actionClearSectionSelection") : t("navPresetWeek")}
+                  icon={Icon.Calendar}
+                  onAction={() => handleToggleQuickView("week")}
+                />
+                <Action
+                  title={t("navSectionAddLocation")}
+                  icon={Icon.Plus}
+                  onAction={() => openLocationEditor()}
+                />
+                {hiddenLocations.length > 0 ? (
+                  <Action
+                    title={t("actionRestoreDefaultLocations")}
+                    icon={Icon.ArrowClockwise}
+                    onAction={handleRestoreDefaultLocations}
+                  />
+                ) : null}
+              </ActionPanel>
+            }
+          />
+          <List.Item
+            id="nav:preset:large"
+            title={t("navPresetLarge")}
+            subtitle={t("navPresetLargeSub")}
+            icon={Icon.HardDrive}
+            active={activeQuickView === "large"}
+            accessories={[{ text: activeQuickView === "large" ? t("navActiveTag") : ">50MB" }]}
+            onSelect={() => handleToggleQuickView("large")}
+            actions={
+              <ActionPanel>
+                <Action
+                  title={activeQuickView === "large" ? t("actionClearSectionSelection") : t("navPresetLarge")}
+                  icon={Icon.HardDrive}
+                  onAction={() => handleToggleQuickView("large")}
+                />
+                <Action
+                  title={t("navSectionAddLocation")}
+                  icon={Icon.Plus}
+                  onAction={() => openLocationEditor()}
+                />
+                {hiddenLocations.length > 0 ? (
+                  <Action
+                    title={t("actionRestoreDefaultLocations")}
+                    icon={Icon.ArrowClockwise}
+                    onAction={handleRestoreDefaultLocations}
+                  />
+                ) : null}
+              </ActionPanel>
+            }
+          />
+          {visibleCommonFolders.map((folder) => {
+            const locKey = `folder:${folder.id}`;
+            const label = folderLabelMap[folder.id];
+            const isCurrent = isSameLocationPath(pathPrefix, folder.path);
+            return (
+              <List.Item
+                key={locKey}
+                id={`nav:${locKey}`}
+                title={label}
+                subtitle={truncatePath(folder.path, 28)}
+                icon={Icon.Folder}
+                active={isCurrent}
+                accessories={[{ text: isCurrent ? t("navActiveTag") : label }]}
+                onSelect={() => handleToggleScopeDirectory(folder.path)}
+                actions={
+                  <ActionPanel>
+                    <Action
+                      title={isCurrent ? t("actionClearSectionSelection") : label}
+                      icon={Icon.Folder}
+                      onAction={() => handleToggleScopeDirectory(folder.path)}
+                    />
+                    <Action
+                      title={t("actionRemoveLocation")}
+                      icon={Icon.Trash}
+                      style="destructive"
+                      onAction={() => handleHideDefaultLocation(locKey, folder.path, label)}
+                    />
+                    <Action
+                      title={t("navSectionAddLocation")}
+                      icon={Icon.Plus}
+                      onAction={() => openLocationEditor()}
+                    />
+                    {hiddenLocations.length > 0 ? (
+                      <Action
+                        title={t("actionRestoreDefaultLocations")}
+                        icon={Icon.ArrowClockwise}
+                        onAction={handleRestoreDefaultLocations}
+                      />
+                    ) : null}
+                  </ActionPanel>
+                }
+              />
+            );
+          })}
+          {visibleVolumes.map((vol) => {
+            const locKey = `vol:${vol.path}`;
+            const isCurrent = isSameLocationPath(pathPrefix, vol.path);
+            const cleanDrive = vol.path.replace(/[\\]+$/, "");
+            const driveTitle = t("navDriveTitle", { label: vol.label, drive: cleanDrive });
+            return (
+              <List.Item
+                key={locKey}
+                id={`nav:${locKey}`}
+                title={driveTitle}
+                subtitle={vol.path}
+                icon={Icon.HardDrive}
+                active={isCurrent}
+                accessories={[{ text: isCurrent ? t("navActiveTag") : t("navDriveAvail", { avail: formatBytes(vol.availableBytes) }) }]}
+                onSelect={() => handleToggleScopeDirectory(vol.path)}
+                actions={
+                  <ActionPanel>
+                    <Action
+                      title={isCurrent ? t("actionClearSectionSelection") : driveTitle}
+                      icon={Icon.HardDrive}
+                      onAction={() => handleToggleScopeDirectory(vol.path)}
+                    />
+                    <Action
+                      title={t("actionRemoveLocation")}
+                      icon={Icon.Trash}
+                      style="destructive"
+                      onAction={() => handleHideDefaultLocation(locKey, vol.path, driveTitle)}
+                    />
+                    <Action
+                      title={t("navSectionAddLocation")}
+                      icon={Icon.Plus}
+                      onAction={() => openLocationEditor()}
+                    />
+                    {hiddenLocations.length > 0 ? (
+                      <Action
+                        title={t("actionRestoreDefaultLocations")}
+                        icon={Icon.ArrowClockwise}
+                        onAction={handleRestoreDefaultLocations}
+                      />
+                    ) : null}
+                  </ActionPanel>
+                }
+              />
+            );
+          })}
+          {customLocations.map((loc) => {
+            const isCurrent = isSameLocationPath(pathPrefix, loc.path);
+            return (
+              <List.Item
+                key={loc.id}
+                id={`nav:custom-loc:${loc.id}`}
+                title={loc.name}
+                subtitle={truncatePath(loc.path, 28)}
+                icon={Icon.Folder}
+                active={isCurrent}
+                accessories={[{ text: isCurrent ? t("navActiveTag") : "" }].filter((a) => a.text)}
+                onSelect={() => handleToggleScopeDirectory(loc.path)}
+                actions={
+                  <ActionPanel>
+                    <Action
+                      title={isCurrent ? t("actionClearSectionSelection") : loc.name}
+                      icon={Icon.Folder}
+                      onAction={() => handleToggleScopeDirectory(loc.path)}
+                    />
+                    <Action
+                      title={t("actionEditLocation")}
+                      icon={Icon.Pencil}
+                      onAction={() => openLocationEditor(loc)}
+                    />
+                    <Action
+                      title={t("actionRemoveLocation")}
+                      icon={Icon.Trash}
+                      style="destructive"
+                      onAction={() => handleDeleteCustomLocation(loc)}
+                    />
+                    <Action
+                      title={t("navSectionAddLocation")}
+                      icon={Icon.Plus}
+                      onAction={() => openLocationEditor()}
+                    />
+                  </ActionPanel>
+                }
+              />
+            );
+          })}
+          {pathPrefix && !isPathInListedLocations ? (
+            <List.Item
+              id="nav:scope:custom"
+              title={t("navActiveDir")}
+              subtitle={truncatePath(pathPrefix, 28)}
+              icon={Icon.Folder}
+              active
+              accessories={[{ text: t("navActiveTag") }]}
+              onSelect={() => handleScopeDirectory("")}
+              actions={
+                <ActionPanel>
+                  <Action title={t("actionExitDirScope")} icon={Icon.Globe} onAction={() => handleScopeDirectory("")} />
+                  <Action title={t("actionParentDirScope")} icon={Icon.ArrowLeft} onAction={() => handleScopeDirectory(parentDirectoryOf(pathPrefix))} />
+                  <Action
+                    title={t("navSectionAddLocation")}
+                    icon={Icon.Plus}
+                    onAction={() => openLocationEditor({
+                      id: "",
+                      name: inferFolderDisplayName(pathPrefix),
+                      path: pathPrefix
+                    })}
+                  />
+                </ActionPanel>
+              }
+            />
+          ) : null}
+        </List.Section>
+      );
+    }
+
+    if (sectionId === "types") {
+      const typeHeaderActions: ListSectionAction[] = [
+        ...(activeTypeCount > 0
+          ? [{
+              id: "clear-types",
+              title: t("navSectionClearTypes"),
+              label: t("navSectionClearBadge", { count: activeTypeCount }),
+              icon: Icon.XMarkCircle,
+              active: true,
+              onAction: handleClearTypeSelection
+            }]
+          : []),
+        {
+          id: "add-type",
+          title: t("navSectionAddType"),
+          icon: Icon.Plus,
+          onAction: () => openFileTypeEditor()
+        }
+      ];
+
+      return (
+        <List.Section
+          key="section:types"
+          {...commonSectionProps}
+          title={t("navSecTypes")}
+          headerActions={typeHeaderActions}
+          keepWhenEmpty
+        >
+          <List.Item
+            id="nav:type:folder"
+            title={t("typeFolder")}
+            subtitle={t("typeFolderSub")}
+            icon={Icon.Folder}
+            active={folderOnlySelected}
+            accessories={folderOnlySelected ? [{ text: t("navSelectedTag") }] : []}
+            onSelect={handleToggleFolderType}
+            actions={
+              <ActionPanel>
+                <Action
+                  title={folderOnlySelected ? t("actionClearSectionSelection") : t("typeFolder")}
+                  icon={Icon.Folder}
+                  onAction={handleToggleFolderType}
+                />
+                <Action
+                  title={t("navSectionAddType")}
+                  icon={Icon.Plus}
+                  onAction={() => openFileTypeEditor()}
+                />
+                <Action
+                  title={t("actionRestoreDefaultTypes")}
+                  icon={Icon.ArrowClockwise}
+                  onAction={handleRestoreDefaultFileTypes}
+                />
+              </ActionPanel>
+            }
+          />
+          {fileTypeCategories.map((cat) => {
+            const displayName = categoryDisplayName(cat);
+            const isSelected = selectedCategoryIdSet.has(cat.id);
+            const extsPreview = formatExtensionsPreview(cat.extensions);
+            return (
+              <List.Item
+                key={cat.id}
+                id={`nav:type:${cat.id}`}
+                title={displayName}
+                subtitle={extsPreview}
+                icon={categoryIconFor(cat)}
+                active={isSelected}
+                accessories={[
+                  { text: isSelected ? t("navSelectedTag") : t("typeExtCount", { count: cat.extensions.length }) }
+                ]}
+                onSelect={() => handleToggleCategoryType(cat.id)}
+                actions={
+                  <ActionPanel>
+                    <Action
+                      title={isSelected ? t("actionClearSectionSelection") : displayName}
+                      icon={categoryIconFor(cat)}
+                      onAction={() => handleToggleCategoryType(cat.id)}
+                    />
+                    <Action
+                      title={t("actionEditFileType")}
+                      icon={Icon.Pencil}
+                      onAction={() => openFileTypeEditor(cat)}
+                    />
+                    <Action
+                      title={t("actionDeleteFileType")}
+                      icon={Icon.Trash}
+                      style="destructive"
+                      onAction={() => handleDeleteFileTypeCategory(cat)}
+                    />
+                    <Action
+                      title={t("navSectionAddType")}
+                      icon={Icon.Plus}
+                      onAction={() => openFileTypeEditor()}
+                    />
+                    <Action
+                      title={t("actionRestoreDefaultTypes")}
+                      icon={Icon.ArrowClockwise}
+                      onAction={handleRestoreDefaultFileTypes}
+                    />
+                  </ActionPanel>
+                }
+              />
+            );
+          })}
+        </List.Section>
+      );
+    }
+
+    if (sectionId === "filters") {
+      const filterHeaderActions: ListSectionAction[] = activeQuickFiltersCount > 0
+        ? [{
+            id: "clear-filters",
+            title: t("navSectionClearFilters"),
+            label: t("navSectionClearBadge", { count: activeQuickFiltersCount }),
+            icon: Icon.XMarkCircle,
+            active: true,
+            onAction: handleClearQuickFilters
+          }]
+        : [];
+
+      return (
+        <List.Section
+          key="section:filters"
+          {...commonSectionProps}
+          title={t("navSecFilters")}
+          headerActions={filterHeaderActions}
+          keepWhenEmpty
+        >
+          <List.Item
+            id="nav:filter:kind"
+            title={t("filterKindTitle")}
+            subtitle={kindLabel}
+            icon={Icon.Filter}
+            active={kindFilter !== "all"}
+            accessories={[{ text: kindLabel }]}
+            onSelect={() => {
+              const order: readonly KindFilter[] = ["all", "file", "directory"];
+              handleKindFilterChange(order[(order.indexOf(kindFilter) + 1) % order.length]);
+            }}
+            actions={
+              <ActionPanel>
+                <Action title={t("filterKindAll")} onAction={() => handleKindFilterChange("all")} />
+                <Action title={t("filterKindFile")} onAction={() => handleKindFilterChange("file")} />
+                <Action title={t("filterKindDir")} onAction={() => handleKindFilterChange("directory")} />
+              </ActionPanel>
+            }
+          />
+          <List.Item
+            id="nav:filter:time"
+            title={t("filterTimeTitle")}
+            subtitle={timeLabel}
+            icon={Icon.Clock}
+            active={timeFilter !== "any"}
+            accessories={[{ text: timeLabel }]}
+            onSelect={() => {
+              const order: readonly TimeFilter[] = ["any", "today", "7d", "30d"];
+              handleTimeFilterChange(order[(order.indexOf(timeFilter) + 1) % order.length]);
+            }}
+            actions={
+              <ActionPanel>
+                <Action title={t("filterTimeAny")} onAction={() => handleTimeFilterChange("any")} />
+                <Action title={t("filterTimeToday")} onAction={() => handleTimeFilterChange("today")} />
+                <Action title={t("filterTime7d")} onAction={() => handleTimeFilterChange("7d")} />
+                <Action title={t("filterTime30d")} onAction={() => handleTimeFilterChange("30d")} />
+              </ActionPanel>
+            }
+          />
+          <List.Item
+            id="nav:filter:size"
+            title={t("filterSizeTitle")}
+            subtitle={sizeLabel}
+            icon={Icon.HardDrive}
+            active={sizeFilter !== "any"}
+            accessories={[{ text: sizeLabel }]}
+            onSelect={() => {
+              const order: readonly SizeFilter[] = ["any", "gt10mb", "gt50mb", "gt100mb", "empty"];
+              handleSizeFilterChange(order[(order.indexOf(sizeFilter) + 1) % order.length]);
+            }}
+            actions={
+              <ActionPanel>
+                <Action title={t("filterSizeAny")} onAction={() => handleSizeFilterChange("any")} />
+                <Action title={t("filterSizeGt10mb")} onAction={() => handleSizeFilterChange("gt10mb")} />
+                <Action title={t("filterSizeGt50mb")} onAction={() => handleSizeFilterChange("gt50mb")} />
+                <Action title={t("filterSizeGt100mb")} onAction={() => handleSizeFilterChange("gt100mb")} />
+                <Action title={t("filterSizeEmpty")} onAction={() => handleSizeFilterChange("empty")} />
+              </ActionPanel>
+            }
+          />
+          <List.Item
+            id="nav:filter:hidden"
+            title={t("filterHiddenTitle")}
+            subtitle={includeHidden ? t("filterHiddenShow") : t("filterHiddenHide")}
+            icon={Icon.Eye}
+            active={includeHidden}
+            accessories={[{ text: includeHidden ? t("filterHiddenShow") : t("filterHiddenHide") }]}
+            onSelect={handleToggleIncludeHidden}
+          />
+        </List.Section>
+      );
+    }
+
+    return (
+      <List.Section
+        key="section:history"
+        {...commonSectionProps}
+        title={t("navSecHistory")}
+        subtitle={history.length === 0 ? t("navSecHistoryEmpty") : undefined}
+        keepWhenEmpty
+      >
+        {history.map((term) => (
+          <List.Item
+            key={term}
+            id={`nav:hist:${term}`}
+            title={term}
+            subtitle={t("navSecHistory")}
+            icon={Icon.MagnifyingGlass}
+            accessories={[{ text: t("navSecHistory") }]}
+            onSelect={() => {
+              setQuery(term);
+              if (inClient) runSearch(term, 0, { offset: 0, append: false });
+            }}
+            actions={
+              <ActionPanel>
+                <Action
+                  title={term}
+                  icon={Icon.MagnifyingGlass}
+                  onAction={() => {
+                    setQuery(term);
+                    if (inClient) runSearch(term, 0, { offset: 0, append: false });
+                  }}
+                />
+                <Action title={t("actionDeleteHistory")} icon={Icon.Trash} onAction={() => handleDeleteHistory(term)} />
+                <Action title={t("actionClearHistory")} icon={Icon.Trash} style="destructive" onAction={handleClearHistory} />
+              </ActionPanel>
+            }
+          />
+        ))}
+      </List.Section>
+    );
+  };
 
   return (
     <List
       isLoading={isLoading}
-      isShowingDetail={livePreview}
+      isShowingDetail={false}
       searchText={query}
       searchBarPlaceholder={t("searchPlaceholder")}
       onSearchTextChange={handleSearchTextChange}
+      onSectionReorder={handleReorderSections}
       filterBar={{
         summaryText: !inClient
           ? t("summarySearchFailed", { error: notInClientMsg })
@@ -1325,173 +2557,17 @@ export default function EverythingFileSearchCommand() {
         items: subListItems
       }}
     >
-      <List.Section title={t("navSecPresets")}>
-        <List.Item
-          id="nav:preset:all"
-          title={t("navAllFiles")}
-          subtitle={t("navAllFilesSub")}
-          icon={Icon.Globe}
-          accessories={[{ text: activeNavId === "preset:all" ? t("navActiveTag") : sortOptionLabel(sortOption) }]}
-          onSelect={() => handleApplyPreset("all")}
-        />
-        <List.Item
-          id="nav:preset:today"
-          title={t("navPresetToday")}
-          subtitle={t("navPresetTodaySub")}
-          icon={Icon.Clock}
-          accessories={[{ text: activeNavId === "preset:today" ? t("navActiveTag") : "dm:today" }]}
-          onSelect={() => handleApplyPreset("today")}
-        />
-        <List.Item
-          id="nav:preset:week"
-          title={t("navPresetWeek")}
-          subtitle={t("navPresetWeekSub")}
-          icon={Icon.Calendar}
-          accessories={[{ text: activeNavId === "preset:week" ? t("navActiveTag") : "dm:7d" }]}
-          onSelect={() => handleApplyPreset("week")}
-        />
-        <List.Item
-          id="nav:preset:large"
-          title={t("navPresetLarge")}
-          subtitle={t("navPresetLargeSub")}
-          icon={Icon.HardDrive}
-          accessories={[{ text: activeNavId === "preset:large" ? t("navActiveTag") : ">10MB" }]}
-          onSelect={() => handleApplyPreset("large")}
-        />
-        {commonFolders.map((folder) => {
-          const navId = `folder:${folder.id}`;
-          const isCurrent = activeNavId === navId || pathPrefix === folder.path;
-          return (
-            <List.Item
-              key={navId}
-              id={`nav:${navId}`}
-              title={folderLabelMap[folder.id]}
-              subtitle={truncatePath(folder.path, 28)}
-              icon={Icon.Folder}
-              accessories={[{ text: isCurrent ? t("navActiveTag") : folderLabelMap[folder.id] }]}
-              onSelect={() => handleScopeDirectory(folder.path, navId)}
-            />
-          );
-        })}
-        {volumes.map((vol) => {
-          const navId = `vol:${vol.path}`;
-          const isCurrent = activeNavId === navId || pathPrefix === vol.path;
-          const cleanDrive = vol.path.replace(/[\\]+$/, "");
-          return (
-            <List.Item
-              key={navId}
-              id={`nav:${navId}`}
-              title={t("navDriveTitle", { label: vol.label, drive: cleanDrive })}
-              subtitle={vol.path}
-              icon={Icon.HardDrive}
-              accessories={[{ text: isCurrent ? t("navActiveTag") : t("navDriveAvail", { avail: formatBytes(vol.availableBytes) }) }]}
-              onSelect={() => handleScopeDirectory(vol.path, navId)}
-            />
-          );
-        })}
-        {pathPrefix && activeNavId === "scope:custom" ? (
-          <List.Item
-            id="nav:scope:custom"
-            title={t("navActiveDir")}
-            subtitle={truncatePath(pathPrefix, 28)}
-            icon={Icon.Folder}
-            accessories={[{ text: t("navActiveTag") }]}
-            actions={
-              <ActionPanel>
-                <Action title={t("actionExitDirScope")} icon={Icon.Globe} onAction={() => handleScopeDirectory("")} />
-                <Action title={t("actionParentDirScope")} icon={Icon.ArrowLeft} onAction={() => handleScopeDirectory(parentDirectoryOf(pathPrefix))} />
-              </ActionPanel>
-            }
-          />
-        ) : null}
-      </List.Section>
-
-      <List.Section title={t("navSecTypes")}>
-        {typeMenuItems.map((item) => {
-          const navId = `type:${item.id}`;
-          return (
-            <List.Item
-              key={navId}
-              id={`nav:${navId}`}
-              title={item.title}
-              subtitle={t("navSecTypes")}
-              icon={item.icon}
-              accessories={[{ text: typeFilter === item.id ? t("navActiveTag") : item.title }]}
-              onSelect={() => handleTypeFilterChange(item.id, navId)}
-            />
-          );
-        })}
-      </List.Section>
-
-      <List.Section title={t("navSecFilters")}>
-        <List.Item
-          id="nav:filter:kind"
-          title={t("filterKindTitle")}
-          subtitle={kindLabel}
-          icon={Icon.Filter}
-          accessories={[{ text: kindLabel }]}
-          onSelect={() => {
-            const order: readonly KindFilter[] = ["all", "file", "directory"];
-            handleKindFilterChange(order[(order.indexOf(kindFilter) + 1) % order.length]);
-          }}
-          actions={
-            <ActionPanel>
-              <Action title={t("filterKindAll")} onAction={() => handleKindFilterChange("all")} />
-              <Action title={t("filterKindFile")} onAction={() => handleKindFilterChange("file")} />
-              <Action title={t("filterKindDir")} onAction={() => handleKindFilterChange("directory")} />
-            </ActionPanel>
-          }
-        />
-        <List.Item
-          id="nav:filter:time"
-          title={t("filterTimeTitle")}
-          subtitle={timeLabel}
-          icon={Icon.Clock}
-          accessories={[{ text: timeLabel }]}
-          onSelect={() => {
-            const order: readonly TimeFilter[] = ["any", "today", "7d", "30d"];
-            handleTimeFilterChange(order[(order.indexOf(timeFilter) + 1) % order.length]);
-          }}
-          actions={
-            <ActionPanel>
-              <Action title={t("filterTimeAny")} onAction={() => handleTimeFilterChange("any")} />
-              <Action title={t("filterTimeToday")} onAction={() => handleTimeFilterChange("today")} />
-              <Action title={t("filterTime7d")} onAction={() => handleTimeFilterChange("7d")} />
-              <Action title={t("filterTime30d")} onAction={() => handleTimeFilterChange("30d")} />
-            </ActionPanel>
-          }
-        />
-        <List.Item
-          id="nav:filter:size"
-          title={t("filterSizeTitle")}
-          subtitle={sizeLabel}
-          icon={Icon.HardDrive}
-          accessories={[{ text: sizeLabel }]}
-          onSelect={() => {
-            const order: readonly SizeFilter[] = ["any", "gt10mb", "gt100mb", "empty"];
-            handleSizeFilterChange(order[(order.indexOf(sizeFilter) + 1) % order.length]);
-          }}
-          actions={
-            <ActionPanel>
-              <Action title={t("filterSizeAny")} onAction={() => handleSizeFilterChange("any")} />
-              <Action title={t("filterSizeGt10mb")} onAction={() => handleSizeFilterChange("gt10mb")} />
-              <Action title={t("filterSizeGt100mb")} onAction={() => handleSizeFilterChange("gt100mb")} />
-              <Action title={t("filterSizeEmpty")} onAction={() => handleSizeFilterChange("empty")} />
-            </ActionPanel>
-          }
-        />
-        <List.Item
-          id="nav:filter:hidden"
-          title={t("filterHiddenTitle")}
-          subtitle={includeHidden ? t("filterHiddenShow") : t("filterHiddenHide")}
-          icon={Icon.Eye}
-          accessories={[{ text: includeHidden ? t("filterHiddenShow") : t("filterHiddenHide") }]}
-          onSelect={handleToggleIncludeHidden}
-        />
-      </List.Section>
+      {sidebarLayout.sectionOrder.map((secId, idx) => renderSidebarSection(secId, idx))}
 
       {bookmarks.length > 0 ? (
-        <List.Section title={t("navSecBookmarks")}>
+        <List.Section
+          id="bookmarks"
+          title={t("navSecBookmarks")}
+          collapsible
+          collapsed={Boolean(sidebarLayout.collapsedSections.bookmarks)}
+          onCollapseChange={(nextCollapsed) => handleToggleSectionCollapse("bookmarks", nextCollapsed)}
+          keepWhenEmpty
+        >
           {bookmarks.map((bm) => (
             <List.Item
               key={bm.id}
@@ -1499,45 +2575,13 @@ export default function EverythingFileSearchCommand() {
               title={bm.title}
               subtitle={bm.pathPrefix ? truncatePath(bm.pathPrefix, 24) : t("navAllFiles")}
               icon={Icon.Star}
-              accessories={[{ text: activeNavId === `bm:${bm.id}` ? t("navActiveTag") : sortOptionLabel(bm.sortOption) }]}
+              active={activeBookmarkId === bm.id}
+              accessories={[{ text: activeBookmarkId === bm.id ? t("navActiveTag") : sortOptionLabel(bm.sortOption) }]}
               onSelect={() => handleApplyBookmark(bm)}
               actions={
                 <ActionPanel>
                   <Action title={bm.title} icon={Icon.Star} onAction={() => handleApplyBookmark(bm)} />
                   <Action title={t("actionDeleteBookmark")} icon={Icon.Trash} style="destructive" onAction={() => handleDeleteBookmark(bm.id)} />
-                </ActionPanel>
-              }
-            />
-          ))}
-        </List.Section>
-      ) : null}
-
-      {history.length > 0 ? (
-        <List.Section title={t("navSecHistory")}>
-          {history.map((term) => (
-            <List.Item
-              key={term}
-              id={`nav:hist:${term}`}
-              title={term}
-              subtitle={t("navSecHistory")}
-              icon={Icon.MagnifyingGlass}
-              accessories={[{ text: t("navSecHistory") }]}
-              onSelect={() => {
-                setQuery(term);
-                if (inClient) runSearch(term, 0, { offset: 0, append: false });
-              }}
-              actions={
-                <ActionPanel>
-                  <Action
-                    title={term}
-                    icon={Icon.MagnifyingGlass}
-                    onAction={() => {
-                      setQuery(term);
-                      if (inClient) runSearch(term, 0, { offset: 0, append: false });
-                    }}
-                  />
-                  <Action title={t("actionDeleteHistory")} icon={Icon.Trash} onAction={() => handleDeleteHistory(term)} />
-                  <Action title={t("actionClearHistory")} icon={Icon.Trash} style="destructive" onAction={handleClearHistory} />
                 </ActionPanel>
               }
             />
