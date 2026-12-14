@@ -1,0 +1,110 @@
+{
+  "id": "hot-trends",
+  "name": "热搜榜",
+  "description": "实时聚合微博、知乎、抖音、快手、今日头条、百度、百度贴吧、B站（热搜/热门）、腾讯新闻、澎湃新闻、网易新闻、豆瓣、QQ音乐、36氪、IT之家、掘金、少数派、CSDN 与 V2EX 等 20 大主流平台热搜榜，支持自定义定时刷新与手动刷新",
+  "version": "1.0.0",
+  "author": "ZTools Team",
+  "category": [
+    "网络工具",
+    "办公效率"
+  ],
+  "categoryId": [
+    "network",
+    "productivity"
+  ],
+  "defaultLocale": "zh-CN",
+  "entry": "dist/index.js",
+  "icon": "icon.svg",
+  "mode": "view",
+  "alias": "hot",
+  "keywords": [
+    "热搜",
+    "热搜榜",
+    "热榜",
+    "热点",
+    "微博热搜",
+    "知乎热榜",
+    "抖音热榜",
+    "快手热榜",
+    "今日头条",
+    "百度热搜",
+    "百度贴吧",
+    "贴吧",
+    "B站",
+    "bilibili",
+    "哔哩哔哩",
+    "腾讯新闻",
+    "澎湃新闻",
+    "网易新闻",
+    "豆瓣",
+    "QQ音乐",
+    "36氪",
+    "IT之家",
+    "掘金",
+    "少数派",
+    "CSDN",
+    "V2EX",
+    "新闻",
+    "资讯",
+    "hot",
+    "trends",
+    "trending",
+    "weibo",
+    "zhihu",
+    "douyin",
+    "kuaishou",
+    "toutiao",
+    "baidu",
+    "tieba"
+  ],
+  "permissions": [
+    "network",
+    "clipboard"
+  ],
+  "targets": [
+    {
+      "id": "windows-electron-any",
+      "platform": "windows",
+      "runtime": "electron",
+      "arch": "any"
+    },
+    {
+      "id": "macos-electron-any",
+      "platform": "macos",
+      "runtime": "electron",
+      "arch": "any"
+    }
+  ],
+  "nativeComponents": [],
+  "i18n": {
+    "en-US": {
+      "name": "Hot Trends",
+      "description": "Real-time trending topics from 20 major platforms including Weibo, Zhihu, Douyin, Kuaishou, Toutiao, Baidu, Tieba, Bilibili, Tencent News, ThePaper, NetEase, Douban, QQ Music, 36Kr, ITHome, Juejin, Sspai, CSDN, and V2EX, with scheduled and manual refresh.",
+      "keywords": [
+        "hot",
+        "trends",
+        "trending",
+        "news",
+        "weibo",
+        "zhihu",
+        "douyin",
+        "kuaishou",
+        "toutiao",
+        "baidu",
+        "tieba",
+        "bilibili",
+        "tencent",
+        "thepaper",
+        "netease",
+        "douban",
+        "qqmusic",
+        "36kr",
+        "ithome",
+        "juejin",
+        "sspai",
+        "csdn",
+        "v2ex"
+      ]
+    }
+  }
+}
