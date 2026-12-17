@@ -128,9 +128,35 @@ export function MockDataCommand(props: MockDataCommandProps = {}) {
           }
         ]
       }}
-      isShowingDetail={true}
+      isShowingDetail={tab === 'batch' || singleItems.length > 0}
+      actions={
+        tab === 'single' && singleItems.length === 0 ? (
+          <ActionPanel>
+            <Action
+              title={t('actionClearSearch')}
+              icon={Icon.XMarkCircle}
+              onAction={() => setSearchText('')}
+            />
+            <Action
+              title={t('btnSwitchToBatch')}
+              icon={Icon.Code}
+              onAction={() => {
+                setTab('batch')
+                setSearchText('')
+              }}
+            />
+          </ActionPanel>
+        ) : undefined
+      }
     >
-      {tab === 'single' && (
+      {tab === 'single' && singleItems.length === 0 && (
+        <List.EmptyView
+          icon={Icon.MagnifyingGlass}
+          title={t('emptySingleTitle')}
+          description={t('emptySingleSubtitle')}
+        />
+      )}
+      {tab === 'single' && singleItems.length > 0 && (
         <List.Section title={t('singleSectionTitle')}>
           {singleItems.map((item) => (
             <List.Item

@@ -19,18 +19,35 @@ test.beforeEach(() => {
   host.ipc.media_metadata_cancel = async () => ({ success: true, cancelRequested: true })
 })
 test.afterEach(() => { views.splice(0).forEach(v => v.unmount()) })
-test('选择后显示真实定位状态，成功只在保存回执之后出现', async () => {
-  const v = await open(); assert.doesNotMatch(v.text(), /非常安全|已清除|无定位|100%/); await pick(v)
+test('选择后显示真实定位状态与内联元数据详情，成功只在保存回执之后出现', async () => {
+  const v = await open()
+  assert.equal(v.tree().props.isShowingDetail, false)
+  assert.ok(v.emptyView())
+  assert.equal(v.tree().props.workbenchPanel, undefined)
+  assert.equal(v.tree().props.subList, undefined)
+  assert.doesNotMatch(v.text(), /非常安全|已清除|无定位|100%/)
+  await pick(v)
+  assert.equal(v.tree().props.isShowingDetail, true)
   assert.match(v.text(), /检测到定位标签/)
+  const detail = v.item('media').props.detail
+  assert.equal(detail.type, 'List.Item.Detail')
+  assert.match(JSON.stringify(detail), /GPS:GPSLatitude/)
+  assert.match(JSON.stringify(detail), /31\.2/)
   const wait = deferred(); host.ipc.media_metadata = () => wait.promise
   const pending = clean(v); await tick(); assert.equal(host.toasts.length, 0)
   wait.resolve(result); await pending; assert.match(host.lastToast().title, /副本已保存/)
   assert.equal(writes()[0][1].mode, 'location'); assert.equal(writes()[0][1].digest, summary.digest)
 })
-test('下拉清理策略实际传给宿主；副本另存不可关闭', async () => {
+test('下拉清理策略实际传给宿主；副本另存不可关闭；ActionPanel 支持切换策略与清除', async () => {
   const v = await open(); await pick(v)
-  v.tree().props.workbenchPanel.fields[0].onChange('metadata'); await tick(); await clean(v)
-  assert.equal(writes()[0][1].mode, 'metadata'); assert.equal(v.tree().props.workbenchPanel.fields.some(f => f.id === 'keepBackup'), false)
+  assert.ok(v.tree().props.filterBar.actions.length <= 2)
+  await v.dropdown('metadata'); await clean(v)
+  assert.equal(writes()[0][1].mode, 'metadata')
+  assert.equal(v.actions(v.item('media')).some(a => /keepBackup/i.test(a.props.title)), false)
+  await v.run(v.item('media'), '清除已选文件')
+  assert.equal(v.items().length, 0)
+  assert.equal(v.tree().props.isShowingDetail, false)
+  assert.ok(v.emptyView())
 })
 test('选择取消和保存取消都不清理，读取失败保留已选文件', async () => {
   const v = await open(); host.ipc.window_show_open_dialog = async () => ({ canceled: true }); await pick(v); assert.equal(v.items().length, 0)
@@ -53,11 +70,17 @@ test('选择对话框迟到回执不继续读取', async () => {
   const pending = pick(v); await tick(); v.unmount(); wait.resolve({ canceled: false, filePath: '/tmp/late.jpg' }); await pending
   assert.equal(host.ipcCalls.filter(([m]) => m === 'media_metadata').length, 0)
 })
-test('三个命令注册；媒体参数命令只有读取动作', async () => {
+test('三个命令注册；媒体参数命令无清理动作且直接内联展示只读流参数', async () => {
   const manifest = JSON.parse(fs.readFileSync(new URL('../plugin.json', import.meta.url)))
   assert.deepEqual(Object.keys(commands).sort(), manifest.features.map(f => f.code).sort())
-  const v = await open(commands['media-stream-info']); await pick(v)
-  assert.deepEqual(v.actions(v.item('media')).map(a => a.props.title), ['查看原始参数'])
+  const streamSummary = { ...summary, canClean: false, hasLocation: false, type: 'MP4', fields: [{ key: 'Video:Codec', value: 'H.264' }, { key: 'Video:FPS', value: '60' }] }
+  host.ipc.media_metadata = async p => p.action === 'inspect' ? { success: true, summary: streamSummary } : result
+  const v = await open(commands['media-stream-info'])
+  assert.equal(v.tree().props.searchBarAccessory, undefined)
+  await pick(v)
+  assert.equal(v.tree().props.isShowingDetail, true)
+  assert.ok(!v.actions(v.item('media')).some(a => /清理/.test(a.props.title)))
+  assert.match(JSON.stringify(v.item('media').props.detail), /H\.264/)
 })
 test('系统窗口不限时、处理仍限时；保存窗口按照片类型限定扩展名，扩展名不符时不清理', async () => {
   const methods = globalThis.__ztoolsElectron.transport.methods, requests = []
@@ -79,19 +102,22 @@ test('HEIF 照片默认另存为 .heif；媒体参数入口不显示清理说明
   const dialog = host.ipcCalls.find(([m]) => m === 'window_show_save_dialog')[1]
   assert.equal(dialog.defaultName, '照片_clean.heif'); assert.equal(dialog.filters, 'HEIF 图片|*.heif;*.heic')
   const info = await open(commands['media-stream-info'])
-  assert.deepEqual(info.tree().props.workbenchPanel.fields.map(f => f.id), ['formats'])
+  assert.equal(info.tree().props.searchBarAccessory, undefined)
+  assert.doesNotMatch(info.text(), /清理说明|定位模式/)
 })
 test('支持范围按命令显示：只读音视频命令不再写照片清理，清理命令只写照片', async () => {
-  const scope = view => view.tree().props.workbenchPanel.fields.find(f => f.id === 'formats').value
   const info = await open(commands['media-stream-info'])
-  assert.match(scope(info), /MP4/); assert.doesNotMatch(scope(info), /JPEG|清理/)
+  assert.match(info.emptyView().props.description, /MP4/); assert.doesNotMatch(info.emptyView().props.description, /JPEG|清理/)
   // 只读命令选中照片也不提供清理动作
   await pick(info)
   assert.ok(!info.actions(info.item('media')).some(a => /清理/.test(a.props.title)))
   const gps = await open(commands['media-clean-gps-fast'])
-  assert.match(scope(gps), /JPEG \/ PNG \/ HEIC/); assert.doesNotMatch(scope(gps), /MP4|音视频/)
+  assert.match(gps.emptyView().props.description, /JPEG \/ PNG \/ HEIC/); assert.doesNotMatch(gps.emptyView().props.description, /MP4|音视频/)
+  assert.equal(gps.tree().props.navigationTitle, '照片定位清理')
+  await pick(gps)
+  assert.match(JSON.stringify(gps.item('media').props.detail), /GPS:GPSLatitude/)
   const bench = await open(commands['media-metadata-workbench'])
-  assert.match(scope(bench), /JPEG/); assert.match(scope(bench), /音视频/)
+  assert.match(bench.emptyView().props.description, /JPEG/); assert.match(bench.emptyView().props.description, /音视频/)
 })
 test('未选文件时 Enter 主动作为“选择文件…”，执行后读取真实元数据；取消选择不读取', async () => {
   for (const code of Object.keys(commands)) {

@@ -322,7 +322,7 @@ export function TableConverterCommand(props: TableConverterCommandProps = {}) {
       {...fileInputProps}
       navigationTitle={t('navTitle')}
       isLoading={isReading}
-      isShowingDetail={true}
+      isShowingDetail={targets.length > 0 || (!isReading && Boolean(result.error))}
       searchText={searchText}
       onSearchTextChange={setSearchText}
       searchBarPlaceholder={t('searchPlaceholder')}
@@ -341,8 +341,7 @@ export function TableConverterCommand(props: TableConverterCommandProps = {}) {
         summaryText: readError || summary,
         actions: [
           { id: 'pick-file', title: t('actionPickFile'), icon: Icon.Folder, onAction: handlePickFile },
-          { id: 'read-clipboard', title: t('actionReadClipboard'), icon: Icon.Clipboard, onAction: handleReadClipboard },
-          { id: 'edit-input', title: t('actionEditInput'), icon: Icon.Pencil, onAction: editInput }
+          { id: 'read-clipboard', title: t('actionReadClipboard'), icon: Icon.Clipboard, onAction: handleReadClipboard }
         ]
       }}
     >

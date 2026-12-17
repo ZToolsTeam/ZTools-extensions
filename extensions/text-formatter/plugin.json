@@ -1,7 +1,7 @@
 {
   "id": "text-formatter",
   "name": "文本排版与转换",
-  "version": "1.0.11",
+  "version": "1.0.12",
   "minAppVersion": "1.1.8.0",
   "description": "中英文混排自动加空格、中英标点与全半角互转、大小写与代码命名风格转换、行去重排序、中文简繁互转与清除多余空行空白",
   "author": "ZTools Team",

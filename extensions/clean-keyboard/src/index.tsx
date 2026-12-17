@@ -1,4 +1,4 @@
-import React, { Action, ActionPanel, Form, Icon, List, Toast, showToast, useEffect, useLocale, useNavigation, useRef, useState } from '@ztools/declarative-ui'
+import React, { Action, ActionPanel, Form, Icon, List, Toast, confirmAlert, showToast, useEffect, useLocale, useNavigation, useRef, useState } from '@ztools/declarative-ui'
 import { CLEAN_DURATION_PRESETS, createLockOperationId, detectLockPlatform, formatCleanDuration, keyboardLock, unlockReasons, type LockClientPlatform } from './keyboard-lock-service.js'
 import type { KeyboardLockState } from './types.js'
 import { t } from './i18n.js'
@@ -49,6 +49,14 @@ export function CleanKeyboardCommand(props?: { platform?: LockClientPlatform }) 
     if (changing.current) return false
     if (seconds !== undefined && (!Number.isInteger(seconds) || seconds < 5 || seconds > 300)) {
       await showToast(Toast.Style.Failure, t('invalidDurationTitle'), t('invalidDurationMessage')); return false
+    }
+    if (seconds !== undefined && pointer) {
+      const confirmed = await confirmAlert({
+        title: t('confirmBothTitle', { duration: formatCleanDuration(seconds) }),
+        message: t(isWindows ? 'confirmBothMsgWin' : 'confirmBothMsgMac'),
+        primaryAction: { title: t('confirmBothBtn'), style: 'destructive' }
+      })
+      if (!confirmed || !alive.current) return false
     }
     changing.current = true; revision.current++; setBusy(true)
     try {

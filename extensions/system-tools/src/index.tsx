@@ -20,8 +20,21 @@ const CATEGORY_KEYS: Record<SystemCategory, "catPower" | "catSchedule" | "catAud
   maintenance: "catMaintenance"
 };
 
+export type SystemCategoryPreset = "all" | "misc" | SystemCategory;
+
 export interface SystemCommandProps {
-  initialCategory?: "all" | SystemCategory;
+  initialCategory?: SystemCategoryPreset;
+  initialCategories?: readonly SystemCategory[];
+}
+
+function resolveInitialCategory(props: SystemCommandProps): SystemCategoryPreset {
+  if (props.initialCategory) return props.initialCategory;
+  if (props.initialCategories && props.initialCategories.length > 0) {
+    const unique = [...new Set(props.initialCategories)];
+    if (unique.length === 1) return unique[0]!;
+    if (unique.length === 2 && unique.includes("audio") && unique.includes("maintenance")) return "misc";
+  }
+  return "all";
 }
 
 /** 复制文本：等宿主确认写入剪贴板成功后才提示成功，失败如实报错，绝不伪造成功 */
@@ -121,8 +134,9 @@ function renderActionPanel(item: SystemActionItem, title: string) {
 
 export default function SystemCommand(props: SystemCommandProps = {}) {
   const locale = useLocale();
+  const initialPreset = resolveInitialCategory(props);
   const [searchText, setSearchText] = useState("");
-  const [category, setCategory] = useState<string>(props.initialCategory ?? "all");
+  const [category, setCategory] = useState<string>(initialPreset);
 
   const filtered = useMemo(() => filterSystemActions(searchText, category), [searchText, category, locale]);
 
@@ -135,44 +149,71 @@ export default function SystemCommand(props: SystemCommandProps = {}) {
     [filtered, locale]
   );
 
+  const hasSearch = searchText.trim().length > 0;
+  const hasCategoryFilter = category !== "all";
+  const emptyActions =
+    sections.length === 0 && (hasSearch || hasCategoryFilter) ? (
+      <ActionPanel>
+        {hasSearch && (
+          <Action title={t("clearSearchAction")} icon={Icon.XMarkCircle} onAction={() => setSearchText("")} />
+        )}
+        {hasCategoryFilter && (
+          <Action title={t("resetCategoryAction")} icon={Icon.ArrowClockwise} onAction={() => setCategory("all")} />
+        )}
+      </ActionPanel>
+    ) : undefined;
+  const emptyDescription =
+    hasSearch && hasCategoryFilter
+      ? t("emptyDescSearchAndCat")
+      : hasCategoryFilter
+        ? t("emptyDescCat")
+        : t("emptyDescSearch");
+
   return (
     <List
       isShowingDetail={false}
+      searchText={searchText}
       searchBarPlaceholder={t("searchPlaceholder")}
       onSearchTextChange={setSearchText}
       searchBarAccessory={
         <List.Dropdown tooltip={t("filterTooltip")} value={category} onChange={setCategory}>
           <List.Dropdown.Item title={t("allCategories")} value="all" />
+          {initialPreset === "misc" && <List.Dropdown.Item title={t("catMisc")} value="misc" />}
           {CATEGORY_ORDER.map((cat) => (
             <List.Dropdown.Item key={cat} title={t(CATEGORY_KEYS[cat])} value={cat} />
           ))}
         </List.Dropdown>
       }
+      actions={emptyActions}
     >
-      {sections.map((section) => (
-        <List.Section key={section.title} title={t("sectionTitle", { title: section.title, count: section.items.length })}>
-          {section.items.map((item) => {
-            const title = item.title;
-            return (
-              <List.Item
-                key={item.id}
-                id={item.id}
-                title={title}
-                subtitle={item.description}
-                icon={item.icon}
-                accessories={renderAccessories(item)}
-                actions={renderActionPanel(item, title)}
-              />
-            );
-          })}
-        </List.Section>
-      ))}
+      {sections.length === 0 ? (
+        <List.EmptyView title={t("emptyTitle")} description={emptyDescription} icon={Icon.MagnifyingGlass} />
+      ) : (
+        sections.map((section) => (
+          <List.Section key={section.title} title={t("sectionTitle", { title: section.title, count: section.items.length })}>
+            {section.items.map((item) => {
+              const title = item.title;
+              return (
+                <List.Item
+                  key={item.id}
+                  id={item.id}
+                  title={title}
+                  subtitle={item.description}
+                  icon={item.icon}
+                  accessories={renderAccessories(item)}
+                  actions={renderActionPanel(item, title)}
+                />
+              );
+            })}
+          </List.Section>
+        ))
+      )}
     </List>
   );
 }
 
 export const commands = {
-  "sys-power": () => <SystemCommand />,
+  "sys-power": () => <SystemCommand initialCategory="power" />,
   "sys-shutdown-timer": () => <SystemCommand initialCategory="schedule" />,
-  "sys-misc": () => <SystemCommand />
+  "sys-misc": () => <SystemCommand initialCategory="misc" />
 };

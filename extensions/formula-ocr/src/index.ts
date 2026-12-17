@@ -607,44 +607,70 @@ export function FormulaCommand() {
       t('introLine2', { size })
     ].join('\n')
     let item
+    let summaryText = ''
+    let filterActions: Array<{ id: string; title: string; icon?: Icon; onAction: () => void }> = []
+    let panelActions: ReturnType<typeof ActionPanel> | undefined
     if (!transport) {
-      item = List.Item({ id: 'not-in-client', title: getNotInClientMessage(), icon: Icon.Info })
+      summaryText = getNotInClientMessage()
+      item = List.Item({ id: 'not-in-client', title: summaryText, icon: Icon.Info })
     } else if (modelError) {
+      summaryText = t('modelErrorTitle')
+      const retryAction = Action({ title: t('retryBtn'), icon: Icon.ArrowClockwise, onAction: () => refreshModel(transport) })
+      panelActions = ActionPanel({ children: [retryAction] })
+      filterActions = [{ id: 'model-retry', title: t('retryBtn'), icon: Icon.ArrowClockwise, onAction: () => { void refreshModel(transport) } }]
       item = List.Item({
         id: 'model-error',
         title: t('modelErrorTitle'),
         subtitle: modelError,
         icon: Icon.ExclamationMark,
-        actions: ActionPanel({ children: [Action({ title: t('retryBtn'), icon: Icon.ArrowClockwise, onAction: () => refreshModel(transport) })] })
+        actions: panelActions
       })
     } else if (!model) {
-      item = List.Item({ id: 'model-loading', title: t('modelCheckingTitle'), icon: Icon.Clock })
+      summaryText = t('modelCheckingTitle')
+      item = List.Item({ id: 'model-loading', title: summaryText, icon: Icon.Clock })
     } else if (model.state === 'downloading') {
       const ratio = model.totalBytes > 0 ? Math.min(1, model.receivedBytes / model.totalBytes) : 0
+      const pct = Math.floor(ratio * 100)
+      summaryText = model.receivedBytes > 0
+        ? t('modelSummaryDownloading', { received: formatMegabytes(model.receivedBytes), size, pct })
+        : t('modelConnectingSub')
+      const cancelAction = Action({ title: t('cancelDownloadBtn'), icon: Icon.XMarkCircle, onAction: handleCancelDownload })
+      panelActions = ActionPanel({ children: [cancelAction] })
+      filterActions = [{ id: 'model-cancel-download', title: t('cancelDownloadBtn'), icon: Icon.XMarkCircle, onAction: () => { void handleCancelDownload() } }]
       item = List.Item({
         id: 'model-downloading',
         title: t('modelDownloadingTitle'),
         // 还没收到数据时多半在连接下载地址（不可用的地址要等超时才换下一个）
         subtitle: model.receivedBytes > 0 ? `${formatMegabytes(model.receivedBytes)} / ${size}` : t('modelConnectingSub'),
         icon: Icon.Download,
-        accessories: [{ text: `${Math.floor(ratio * 100)}%` }],
+        accessories: [{ text: `${pct}%` }],
         detail: Detail({ markdown: `${intro}\n\n${t('modelDownloadNote')}` }),
-        actions: ActionPanel({ children: [Action({ title: t('cancelDownloadBtn'), icon: Icon.XMarkCircle, onAction: handleCancelDownload })] })
+        actions: panelActions
       })
     } else {
       const failed = model.state === 'failed'
+      const actionTitle = failed ? t('redownloadBtn') : t('downloadModelBtn')
+      summaryText = failed ? t('modelSummaryFailed') : t('modelSummaryMissing', { size })
+      const downloadAction = Action({ title: actionTitle, icon: Icon.Download, onAction: handleDownload })
+      panelActions = ActionPanel({ children: [downloadAction] })
+      filterActions = [{ id: failed ? 'model-redownload' : 'model-download', title: actionTitle, icon: Icon.Download, onAction: () => { void handleDownload() } }]
       item = List.Item({
         id: 'model-download',
         title: failed ? t('modelDownloadFailedTitle') : t('modelDownloadTitle'),
         subtitle: failed ? model.error : t('modelDownloadSub', { size }),
         icon: failed ? Icon.ExclamationMark : Icon.Download,
         detail: Detail({ markdown: failed ? t('modelDownloadFailedMd', { error: model.error ?? '', intro }) : intro }),
-        actions: ActionPanel({ children: [Action({ title: failed ? t('redownloadBtn') : t('downloadModelBtn'), icon: Icon.Download, onAction: handleDownload })] })
+        actions: panelActions
       })
     }
     return List({
       searchBarPlaceholder: t('modelViewPlaceholder'),
       isShowingDetail: Boolean(transport && model && !modelError),
+      filterBar: {
+        summaryText,
+        actions: filterActions
+      },
+      ...(panelActions ? { actions: panelActions } : {}),
       children: [item]
     })
   }
@@ -756,6 +782,18 @@ export function FormulaCommand() {
     dropSubtitle: t('dropSubtitle', { max: FORMULA_IMPORT_MAX_FILES })
   })
 
+  const emptyView = entries.length === 0
+    ? List.EmptyView({
+        title: t('emptyIdleTitle'),
+        description: t('emptyIdleDesc'),
+        icon: Icon.Image
+      })
+    : List.EmptyView({
+        title: t('emptyNoMatchTitle'),
+        description: t('emptyNoMatchDesc', { count: entries.length }),
+        icon: Icon.MagnifyingGlass
+      })
+
   return List({
     ...fileInputProps,
     searchBarPlaceholder: t('searchPlaceholder'),
@@ -773,7 +811,7 @@ export function FormulaCommand() {
       ]
     },
     actions: ActionPanel({ children: startActions }),
-    children: items
+    children: items.length > 0 ? items : [emptyView]
   })
 }
 

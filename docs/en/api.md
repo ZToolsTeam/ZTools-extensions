@@ -73,6 +73,8 @@ Search bar + list; all three standard layouts are built on `List`.
 | `isLoading` | Displays a loading indicator |
 | `navigationTitle` | View title |
 | `isShowingDetail` | Toggles the right-hand preview pane populated from the selected item's `detail` |
+| `sectionLayout` | Section layout mode: `"list"` (default vertical sections) or `"cards"` (responsive multi-column cards per `List.Section`, Layout 1 full-width only) |
+| `sectionCardVisibleItems` | Default visible rows per card in `"cards"` mode (default `10`, clamped to `4..20`); additional rows scroll inside each card |
 | `selectedItemId` / `onSelectionChange` | Controls or observes the currently selected `List.Item` by `id` |
 | `filterBar` | Single-line status bar under the search bar: `{ summaryText, actions }` where each action is `{ id, title, icon?, onAction }` (max 2 global actions) |
 | `subList` | Right-hand detail list for Layouts 2 & 3: `{ title?, subtitle?, emptyText?, checkable?, checked?, onCheckChange?, items }` (`items` is a `List.Item` array) |

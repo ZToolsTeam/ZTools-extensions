@@ -265,8 +265,9 @@ export const SYSTEM_ACTIONS: readonly SystemActionItem[] = Object.freeze([
     descKey: "itemDescToggleMute",
     category: "audio",
     icon: Icon.SpeakerOff,
+    platforms: ["windows", "macos"],
     keywords: ["mute", "unmute"],
-    invoke: { kind: "system-actions", func: "toggleMute" }
+    invoke: { kind: "execute-action", actionKey: "volume-mute" }
   }),
   createSystemAction({
     id: "volume-up",
@@ -274,8 +275,9 @@ export const SYSTEM_ACTIONS: readonly SystemActionItem[] = Object.freeze([
     descKey: "itemDescVolumeUp",
     category: "audio",
     icon: Icon.ArrowUp,
+    platforms: ["windows", "macos"],
     keywords: ["volume up"],
-    invoke: { kind: "system-actions", func: "volumeUp" }
+    invoke: { kind: "execute-action", actionKey: "volume-up" }
   }),
   createSystemAction({
     id: "volume-down",
@@ -283,8 +285,9 @@ export const SYSTEM_ACTIONS: readonly SystemActionItem[] = Object.freeze([
     descKey: "itemDescVolumeDown",
     category: "audio",
     icon: Icon.ArrowDown,
+    platforms: ["windows", "macos"],
     keywords: ["volume down"],
-    invoke: { kind: "system-actions", func: "volumeDown" }
+    invoke: { kind: "execute-action", actionKey: "volume-down" }
   }),
   createSystemAction({
     id: "toggle-hidden-files",
@@ -330,9 +333,19 @@ export const SYSTEM_ACTIONS: readonly SystemActionItem[] = Object.freeze([
 /**
  * 按关键字与分类过滤；在全部或定时关机分类下输入非预设分钟数时，自动在顶部生成自定义定时关机项
  */
-export function filterSystemActions(query: string, category?: string): SystemActionItem[] {
+export function filterSystemActions(
+  query: string,
+  category?: string | readonly SystemCategory[]
+): SystemActionItem[] {
   let list = [...SYSTEM_ACTIONS];
-  if (category && category !== "all") {
+  if (Array.isArray(category)) {
+    if (category.length > 0) {
+      const allowed = new Set<SystemCategory>(category);
+      list = list.filter((item) => allowed.has(item.category));
+    }
+  } else if (category === "misc") {
+    list = list.filter((item) => item.category === "audio" || item.category === "maintenance");
+  } else if (category && category !== "all") {
     list = list.filter((item) => item.category === category);
   }
   const q = typeof query === "string" ? query.trim().toLowerCase() : "";
@@ -345,7 +358,12 @@ export function filterSystemActions(query: string, category?: string): SystemAct
       Boolean(item.keywords?.some((k) => k.toLowerCase().includes(q)))
   );
 
-  if (!category || category === "all" || category === "schedule") {
+  const includesSchedule =
+    !category ||
+    category === "all" ||
+    category === "schedule" ||
+    (Array.isArray(category) && category.includes("schedule"));
+  if (includesSchedule) {
     const customMinutes = parseCustomShutdownMinutes(query);
     if (customMinutes !== null && !PRESET_SHUTDOWN_MINUTES.has(customMinutes)) {
       return [createScheduledShutdownAction(customMinutes, `shutdown-custom-${customMinutes}m`), ...matched];
@@ -400,6 +418,19 @@ function describeSuccess(item: SystemActionItem, data: Record<string, unknown>):
       const state = readRecord(data.state);
       if (typeof state.caffeinated !== "boolean") return t("successCaffeinateToggled");
       return state.caffeinated ? t("successCaffeinateOn") : t("successCaffeinateOff");
+    }
+    case "toggle-mute": {
+      const state = readRecord(data.state);
+      if (typeof state.muted !== "boolean") return t("successMuteToggled");
+      return state.muted ? t("successMuteOn") : t("successMuteOff");
+    }
+    case "volume-up":
+    case "volume-down": {
+      const state = readRecord(data.state);
+      if (typeof state.volume === "number" && Number.isFinite(state.volume)) {
+        return t("successVolumeAdjusted", { volume: Math.round(state.volume) });
+      }
+      return t("successExecuted", { title: item.title });
     }
     default:
       return t("successExecuted", { title: item.title });

@@ -115,7 +115,14 @@ const rawT = createTranslator(
       summaryBusyPart: "，正在识别",
       dropTitle: "拖入公式图片或文件夹",
       dropSubtitle: "文件夹内 5 层以内的图片会一并导入（最多 {max} 张）",
-      searchPlaceholder: "搜索识别结果"
+      searchPlaceholder: "搜索识别结果",
+      modelSummaryDownloading: "正在下载识别模型：{received} / {size}（{pct}%）",
+      modelSummaryFailed: "模型下载失败，可重新下载",
+      modelSummaryMissing: "首次使用需下载本地识别模型（约 {size}）",
+      emptyIdleTitle: "尚未识别公式",
+      emptyIdleDesc: "点击上方「截图识别」或「添加图片」，也可选择文件夹、识别剪贴板或直接拖入图片",
+      emptyNoMatchTitle: "没有匹配的识别结果",
+      emptyNoMatchDesc: "请更换搜索关键词，或清空搜索框查看全部 {count} 条结果"
     },
     "en-US": {
       notInClientMessage: "Requires ZTools client environment",
@@ -230,7 +237,14 @@ const rawT = createTranslator(
       summaryBusyPart: ", recognizing",
       dropTitle: "Drop Formula Images or Folders",
       dropSubtitle: "Scans up to 5 folder levels (max {max} [[max:image|images]])",
-      searchPlaceholder: "Search results"
+      searchPlaceholder: "Search results",
+      modelSummaryDownloading: "Downloading OCR model: {received} / {size} ({pct}%)",
+      modelSummaryFailed: "Model download failed; retry download",
+      modelSummaryMissing: "One-time local OCR model download required (~{size})",
+      emptyIdleTitle: "No formulas recognized yet",
+      emptyIdleDesc: "Use Capture Region or Add Images above, or choose a folder, OCR clipboard, or drop images here",
+      emptyNoMatchTitle: "No matching results",
+      emptyNoMatchDesc: "Try another keyword or clear the search bar to view all {count} [[count:result|results]]"
     }
   }
 )

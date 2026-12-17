@@ -402,70 +402,12 @@ export default function MacSshCommand({ featureCode = 'ssh-all', platform = 'mac
   const hasAnyBackupItems = Boolean(recoveryPath) || backups.length > 0
 
   const renderHostDetail = (h: SshHost) => (
-    <Detail
-      markdown={buildHostDetailMarkdown(h, windows)}
-      metadata={
-        <Detail.Metadata>
-          <Detail.Metadata.Label title={t('metaHostName')} text={h.hostName || t('conditionalHostFallback')} />
-          <Detail.Metadata.Label title={t('metaUser')} text={h.user || t('metaUnset')} />
-          <Detail.Metadata.Label title={t('metaPort')} text={h.port ? String(h.port) : t('metaDefaultPort')} />
-          <Detail.Metadata.Label
-            title={t('metaIdentity')}
-            text={h.identityFiles.length ? h.identityFiles.join(', ') : t('metaUnset')}
-          />
-          <Detail.Metadata.Label title={t('metaProxyJump')} text={h.proxyJump || t('metaNone')} />
-          <Detail.Metadata.Label
-            title={t('metaLocalForward')}
-            text={h.localForwards.length ? t('metaLocalForwardCount', { count: h.localForwards.length }) : t('metaNone')}
-          />
-          <Detail.Metadata.Separator />
-          <Detail.Metadata.Label
-            title={t('metaParseStatus')}
-            text={h.previewComplete ? t('metaComplete') : t('metaPartial')}
-          />
-          <Detail.Metadata.Label
-            title={t('metaBackups')}
-            text={t('metaBackupCount', { count: snapshot?.backups.length ?? 0 })}
-          />
-        </Detail.Metadata>
-      }
-    />
+    <Detail markdown={buildHostDetailMarkdown(h, windows)} />
   )
 
   const renderProxyDetail = (p: ProxyRow) => {
     const label = getProxyToolLabel(p.tool)
-    const toolBackups = (snapshot?.backups ?? []).filter(b => b.tool === p.tool).length
-    return (
-      <Detail
-        markdown={buildProxyDetailMarkdown(p, label)}
-        metadata={
-          <Detail.Metadata>
-            <Detail.Metadata.Label title={t('metaTool')} text={label} />
-            <Detail.Metadata.Label
-              title={t('metaProxyStatus')}
-              text={
-                p.status === 'error'
-                  ? t('proxyErrorBadge')
-                  : p.values.length > 0
-                    ? t('proxyActiveBadge')
-                    : t('proxyUnsetBadge')
-              }
-            />
-            {p.status === 'ready' && (
-              <Detail.Metadata.Label
-                title={t('metaFileExists')}
-                text={p.exists ? t('metaExists') : t('metaNotCreated')}
-              />
-            )}
-            {p.status === 'ready' && (
-              <Detail.Metadata.Label title={t('metaValueCount')} text={String(p.values.length)} />
-            )}
-            <Detail.Metadata.Separator />
-            <Detail.Metadata.Label title={t('metaBackups')} text={t('metaBackupCount', { count: toolBackups })} />
-          </Detail.Metadata>
-        }
-      />
-    )
+    return <Detail markdown={buildProxyDetailMarkdown(p, label)} />
   }
 
   return (
@@ -681,24 +623,7 @@ export default function MacSshCommand({ featureCode = 'ssh-all', platform = 'mac
               }
               icon={Icon.Gear}
               accessories={[{ tag: activeProxyCount > 0 ? t('proxyActiveBadge') : t('proxyUnsetBadge') }]}
-              detail={
-                <Detail
-                  markdown={buildBatchProxyDetailMarkdown(snapshot.proxies, lastPort)}
-                  metadata={
-                    <Detail.Metadata>
-                      <Detail.Metadata.Label
-                        title={t('metaProxyStatus')}
-                        text={`${activeProxyCount}/2`}
-                      />
-                      <Detail.Metadata.Label title={t('metaPort')} text={String(lastPort)} />
-                      <Detail.Metadata.Label
-                        title={t('metaBackups')}
-                        text={t('metaBackupCount', { count: snapshot.backups.length })}
-                      />
-                    </Detail.Metadata>
-                  }
-                />
-              }
+              detail={<Detail markdown={buildBatchProxyDetailMarkdown(snapshot.proxies, lastPort)} />}
               actions={
                 <ActionPanel>
                   {activeProxyCount > 0 ? (
@@ -736,16 +661,7 @@ export default function MacSshCommand({ featureCode = 'ssh-all', platform = 'mac
               title={t('newTerminalProxy')}
               subtitle={t('terminalProxySubtitle')}
               icon={Icon.Terminal}
-              detail={
-                <Detail
-                  markdown={buildTerminalProxyDetailMarkdown(lastPort, windows)}
-                  metadata={
-                    <Detail.Metadata>
-                      <Detail.Metadata.Label title={t('metaPort')} text={String(lastPort)} />
-                    </Detail.Metadata>
-                  }
-                />
-              }
+              detail={<Detail markdown={buildTerminalProxyDetailMarkdown(lastPort, windows)} />}
               actions={
                 <ActionPanel>
                   <Action title={t('openTerminalWithProxy')} onAction={() => editProxy()} />
@@ -783,22 +699,6 @@ export default function MacSshCommand({ featureCode = 'ssh-all', platform = 'mac
                       p
                         ? buildTunnelDetailMarkdown(item.alias, 'local', p.localPort, p.remoteHost, p.remotePort, windows)
                         : `### ${t('detailTunnelCmdTitle')}\n\n\`\`\`bash\n${cmd}\n\`\`\``
-                    }
-                    metadata={
-                      <Detail.Metadata>
-                        <Detail.Metadata.Label title={t('metaHostAlias')} text={item.alias} />
-                        <Detail.Metadata.Label title={t('metaForwardMode')} text={t('presetLocalBadge')} />
-                        <Detail.Metadata.Label
-                          title={t('metaListenAddr')}
-                          text={p ? `127.0.0.1:${p.localPort}` : item.spec}
-                        />
-                        {p && (
-                          <Detail.Metadata.Label
-                            title={t('metaRemoteTarget')}
-                            text={`${p.remoteHost}:${p.remotePort}`}
-                          />
-                        )}
-                      </Detail.Metadata>
                     }
                   />
                 }
@@ -847,22 +747,6 @@ export default function MacSshCommand({ featureCode = 'ssh-all', platform = 'mac
                       preset.remotePort,
                       windows
                     )}
-                    metadata={
-                      <Detail.Metadata>
-                        <Detail.Metadata.Label title={t('metaHostAlias')} text={preset.alias} />
-                        <Detail.Metadata.Label
-                          title={t('metaForwardMode')}
-                          text={isLocal ? t('presetLocalBadge') : t('presetDynamicBadge')}
-                        />
-                        <Detail.Metadata.Label title={t('metaListenAddr')} text={`127.0.0.1:${preset.localPort}`} />
-                        {isLocal && (
-                          <Detail.Metadata.Label
-                            title={t('metaRemoteTarget')}
-                            text={`${preset.remoteHost}:${preset.remotePort}`}
-                          />
-                        )}
-                      </Detail.Metadata>
-                    }
                   />
                 }
                 actions={
@@ -1000,17 +884,7 @@ export default function MacSshCommand({ featureCode = 'ssh-all', platform = 'mac
               subtitle={b.createdAt}
               icon={Icon.Document}
               accessories={[{ tag: getProxyToolLabel(b.tool) }]}
-              detail={
-                <Detail
-                  markdown={buildBackupDetailMarkdown(b)}
-                  metadata={
-                    <Detail.Metadata>
-                      <Detail.Metadata.Label title={t('metaTool')} text={getProxyToolLabel(b.tool)} />
-                      <Detail.Metadata.Label title={t('metaCreatedAt')} text={b.createdAt} />
-                    </Detail.Metadata>
-                  }
-                />
-              }
+              detail={<Detail markdown={buildBackupDetailMarkdown(b)} />}
               actions={
                 <ActionPanel>
                   <Action

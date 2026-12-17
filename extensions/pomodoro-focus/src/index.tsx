@@ -249,7 +249,7 @@ export function PomodoroFocusCommand({ startImmediately = false, newCountdown = 
           />
         ))}
       </List.Section>
-      {rows.length > 0 && (
+      {rows.length > 0 ? (
         <List.Section title={t('sectionCountdownsTitle', { count: rows.length })}>
           {rows.map(item => { const original = items.find(value => value.id === item.id)!; return <List.Item key={item.id} id={item.id} title={item.title} subtitle={item.targetDateFormatted} icon={Icon.Calendar} accessories={[{ text: item.daysLeftText }]} actions={<ActionPanel>
             <Action title={t('actionEditCountdown')} onAction={() => push(<CountdownForm initialItem={original} onSaved={setItems} />)} />
@@ -257,7 +257,25 @@ export function PomodoroFocusCommand({ startImmediately = false, newCountdown = 
             <Action title={t('actionDeleteCountdown')} style={Action.Style.Destructive} onAction={() => remove(original)} />
           </ActionPanel>} /> })}
         </List.Section>
-      )}
+      ) : customFocusMinutes === null ? (
+        <List.Section title={t('sectionCountdownsEmptyTitle')}>
+          <List.Item
+            id="countdown-empty-guide"
+            title={items.length === 0 ? t('emptyNoCountdowns') : t('emptyNoMatch')}
+            subtitle={t('emptySubtitle')}
+            icon={Icon.Calendar}
+            actions={
+              <ActionPanel>
+                <Action
+                  title={t('btnNewCountdown')}
+                  icon={Icon.Plus}
+                  onAction={() => push(<CountdownForm onSaved={setItems} />)}
+                />
+              </ActionPanel>
+            }
+          />
+        </List.Section>
+      ) : null}
     </> : null}
   </List>
 }

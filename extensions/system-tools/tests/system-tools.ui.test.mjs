@@ -68,14 +68,14 @@ test('清空回收站：确认后调用客户端并按结果提示', async () =>
 })
 
 test('[故障] 调高音量时客户端返回失败：提示失败原因，不提示成功', async () => {
-  host.ipc.dllplugin_call = async () => ({ ok: false, success: false, error: 'ACTION_FAILED: 发送音量按键未得到确认' })
+  host.ipc.system_execute_action = async () => ({ ok: false, success: false, error: 'ACTION_FAILED: 音频服务不可用' })
   const view = await mount(SystemCommand)
   await view.run(view.item('volume-up'), '调高系统音量')
   await tick(10)
   assert.equal(host.confirms.length, 0)
   assert.equal(host.lastToast().style, Toast.Style.Failure)
   assert.equal(host.lastToast().title, '调高系统音量失败')
-  assert.match(host.lastToast().message, /发送音量按键未得到确认/)
+  assert.match(host.lastToast().message, /音频服务不可用/)
   assert.deepEqual(rejections, [])
   view.unmount()
 })
@@ -246,5 +246,58 @@ test('[故障] 剪贴板写入失败时提示复制失败与真实原因，绝�
   assert.equal(host.lastToast().title, '复制失败')
   assert.equal(host.lastToast().message, 'IPC 管道已断开')
   assert.deepEqual(rejections, [])
+  view.unmount()
+})
+
+test('sys-power 与 sys-misc 入口按特征分别筛选，且支持通过下拉框切回全部', async () => {
+  const powerView = await mount(commands['sys-power'])
+  assert.deepEqual(
+    powerView.items().map((i) => i.props.id),
+    ['lock-screen', 'sleep', 'hibernate', 'restart', 'shut-down', 'log-out']
+  )
+  await powerView.dropdown('all')
+  assert.ok(powerView.items().some((i) => i.props.id === 'toggle-mute'))
+  powerView.unmount()
+
+  const miscView = await mount(commands['sys-misc'])
+  assert.deepEqual(
+    miscView.items().map((i) => i.props.id),
+    ['toggle-mute', 'volume-up', 'volume-down', 'toggle-hidden-files', 'empty-trash', 'toggle-caffeinate', 'toggle-dark-mode']
+  )
+  assert.equal(miscView.items().some((i) => i.props.id === 'lock-screen' || i.props.id === 'shutdown-10m'), false)
+  // 在 sys-misc 下输入数字不会插入定时关机；切回 all 后恢复全部操作
+  await miscView.search('45')
+  assert.equal(miscView.items().length, 0)
+  await miscView.dropdown('all')
+  assert.ok(miscView.items().some((i) => i.props.id === 'shutdown-custom-45m'))
+  miscView.unmount()
+})
+
+test('无匹配结果时渲染 List.EmptyView，并通过 List.actions 支持清空搜索与重置分类', async () => {
+  const view = await mount(commands['sys-misc'])
+  await view.search('锁屏')
+  assert.equal(view.items().length, 0)
+
+  const empty = view.emptyView()
+  assert.ok(empty, '无匹配项时应渲染 List.EmptyView')
+  assert.equal(empty.props.title, '没有匹配的系统操作')
+  assert.deepEqual(
+    view.actions(null).map((a) => a.props.title),
+    ['清空搜索', '显示全部类别']
+  )
+
+  // 重置分类为全部后，「锁屏」匹配出现
+  await view.run(null, '显示全部类别')
+  assert.deepEqual(view.items().map((i) => i.props.id), ['lock-screen'])
+  assert.equal(view.emptyView(), null)
+
+  // 再次搜不到任何内容 -> 点击「清空搜索」恢复全部操作
+  await view.search('不存在的操作xyz')
+  assert.equal(view.items().length, 0)
+  assert.deepEqual(view.actions(null).map((a) => a.props.title), ['清空搜索'])
+  await view.run(null, '清空搜索')
+  assert.equal(view.tree().props.searchText, '')
+  assert.ok(view.items().length > 5)
+  assert.equal(view.emptyView(), null)
   view.unmount()
 })

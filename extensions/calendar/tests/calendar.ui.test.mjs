@@ -128,6 +128,11 @@ test('顶栏不放针对单条日程的「加入会议」；每条会议日程�
   assert.equal(first.props.url, 'https://meet.example.com/deep')
   assert.ok(!view.actions(view.item('gym')).some((a) => a.type === 'Action.OpenInBrowser'))
   assert.doesNotMatch(view.item('m2').props.detail.props.markdown, emoji)
+  // Detail.Metadata 仅保留独立状态（有会议链接时保留“可一键入会”，无会议链接时省略 metadata，不重复左栏与正文信息）
+  const m2Meta = JSON.stringify(view.item('m2').props.detail.props.metadata)
+  assert.match(m2Meta, /可一键入会/)
+  assert.doesNotMatch(m2Meta, /时间段|日历分组|地点|会议平台|重复/)
+  assert.equal(view.item('gym').props.detail.props.metadata, undefined)
   view.unmount()
 })
 

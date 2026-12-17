@@ -526,33 +526,38 @@ export default function TextFormatterCommand() {
                 ? textPreviewMarkdown(result, t("noOutputDetail"))
                 : t("emptyInputDetail")
             }),
-            actions: ActionPanel({ title: item.label }, [
-              Action({
-                title: t("actionCopyPrefix", { label: item.label }),
-                icon: Icon.CopyClipboard,
-                onAction: () => handleCopy(result, item.label)
-              }),
-              Action({
-                title: t("actionPasteResultPrefix", { label: item.label }),
-                icon: Icon.ArrowRight,
-                shortcut: { modifiers: ["ctrl"], key: "return" },
-                onAction: () => handlePasteResult(result, item.label)
-              }),
-              Action({
-                title: t("actionUseAsInput"),
-                icon: Icon.Repeat,
-                onAction: async () => {
-                  if (!result) {
-                    await showToast(Toast.Style.Failure, t("toastEmptyResult"));
-                    return;
-                  }
-                  userEditedRef.current = true;
-                  setInputText(result);
-                  setInputSource("manual");
-                  await showToast(Toast.Style.Success, t("toastAppliedAsInput"));
-                }
-              })
-            ])
+            actions: ActionPanel(
+              { title: item.label },
+              hasInput
+                ? [
+                    Action({
+                      title: t("actionCopyPrefix", { label: item.label }),
+                      icon: Icon.CopyClipboard,
+                      onAction: () => handleCopy(result, item.label)
+                    }),
+                    Action({
+                      title: t("actionPasteResultPrefix", { label: item.label }),
+                      icon: Icon.ArrowRight,
+                      shortcut: { modifiers: ["ctrl"], key: "return" },
+                      onAction: () => handlePasteResult(result, item.label)
+                    }),
+                    Action({
+                      title: t("actionUseAsInput"),
+                      icon: Icon.Repeat,
+                      onAction: async () => {
+                        if (!result) {
+                          await showToast(Toast.Style.Failure, t("toastEmptyResult"));
+                          return;
+                        }
+                        userEditedRef.current = true;
+                        setInputText(result);
+                        setInputSource("manual");
+                        await showToast(Toast.Style.Success, t("toastAppliedAsInput"));
+                      }
+                    })
+                  ]
+                : [editAction, pasteAction]
+            )
           });
         })
       )

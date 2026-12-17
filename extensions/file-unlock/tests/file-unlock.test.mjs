@@ -401,3 +401,52 @@ test('Windows 挂载零扫盘且不读剪贴板；usb-unlock 只列磁盘不扫�
   releaseMacInspect()
   await macInspecting
 })
+
+test('Windows 危险操作「结束进程并移入回收站」不绑定 Ctrl+Enter 快捷键，且二次确认明确提示移入回收站与 destructive 主按钮', async () => {
+  host.reset()
+  host.ipc.system_get_platform = async () => ({ success: true, platform: 'windows' })
+  host.ipc.file_unlock = async (p) => {
+    if (p.action === 'close' || p.action === 'cancel') return { success: true, cancelRequested: true }
+    if (p.action === 'inspect') {
+      return {
+        success: true,
+        sessionId,
+        targetPath: p.targetPath,
+        isDirectory: false,
+        notice: 'Windows Restart Manager',
+        mutationBlockedReason: '',
+        processes: [{ id: 'win-danger-1', pid: 8888, name: 'notepad.exe', executablePath: 'C:\\Windows\\notepad.exe', userId: 0, paths: [p.targetPath], protected: false, reason: '' }]
+      }
+    }
+    if (p.action === 'terminate') return { success: true, terminated: p.pids, failures: [] }
+    if (p.action === 'trash') return { success: true, status: 'trashed' }
+    return { success: true }
+  }
+
+  const winView = await open(commands['file-unlock'])
+  await winView.search('D:\\Locked\\important.docx')
+  await tick(10)
+
+  const procItem = winView.item('win-danger-1')
+  const actions = winView.actions(procItem)
+  const trashAction = actions.find((a) => a.props.title === '结束进程并移入回收站')
+  assert.ok(trashAction, '文案应为「结束进程并移入回收站」而非「删除目标文件」')
+  assert.equal(actions.some((a) => a.props.title === '结束进程并删除目标文件'), false)
+  assert.equal(trashAction.props.shortcut, undefined, '危险操作禁止绑定 Ctrl+Enter 快捷键')
+  assert.equal(actions.some((a) => a.props.shortcut?.key === 'return' && a.props.shortcut?.modifiers?.includes('ctrl')), false)
+
+  host.setConfirm(false)
+  await winView.run(procItem, '结束进程并移入回收站')
+  assert.equal(host.confirms.length, 1)
+  assert.match(host.confirms[0].title, /移入回收站/)
+  assert.match(host.confirms[0].message, /回收站/)
+  assert.equal(host.confirms[0].primaryAction?.style, 'destructive')
+  assert.match(host.confirms[0].primaryAction?.title ?? '', /移入回收站/)
+  assert.equal(calls('terminate').length, 0)
+  assert.equal(calls('trash').length, 0)
+
+  host.setConfirm(true)
+  await winView.run(procItem, '结束进程并移入回收站')
+  assert.equal(calls('terminate').length, 1)
+  assert.equal(calls('trash').length, 1)
+})

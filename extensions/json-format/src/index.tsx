@@ -10,7 +10,8 @@ import {
   Toast,
   Clipboard,
   useNavigation,
-  useLocale
+  useLocale,
+  getHostTransport
 } from "@ztools/declarative-ui";
 import { useMemo } from "@ztools/declarative-ui";
 import { t } from "./i18n.js";
@@ -38,31 +39,99 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-async function readTextFileFromHost(filePath: string): Promise<string> {
-  const g = globalThis as {
-    window?: { __ztoolsElectron?: { transport?: { methods?: Record<string, unknown> } } };
+type TransportMethodFn = (req: { messageId: string; params: Record<string, unknown> }) => Promise<unknown>;
+
+interface HostGlobalLike {
+  window?: {
     __ztoolsElectron?: { transport?: { methods?: Record<string, unknown> } };
+    ztools?: {
+      transport?: {
+        methods?: Record<string, unknown>;
+        call?: (method: string, params: Record<string, unknown>) => Promise<unknown>;
+      };
+    };
   };
-  const methods = g.window?.__ztoolsElectron?.transport?.methods ?? g.__ztoolsElectron?.transport?.methods;
-  const fn = methods?.filesystem_read_file;
-  if (typeof fn !== "function") {
-    throw new Error(t("hostNoReadFile"));
+  __ztoolsElectron?: { transport?: { methods?: Record<string, unknown> } };
+  ztools?: {
+    transport?: {
+      methods?: Record<string, unknown>;
+      call?: (method: string, params: Record<string, unknown>) => Promise<unknown>;
+    };
+  };
+}
+
+function unwrapHostResponse(raw: unknown, fallbackError: string): unknown {
+  if (isRecord(raw)) {
+    if (raw.success === false || raw.ok === false) {
+      const err = raw.error;
+      const msg = isRecord(err) ? String(err.message || err.code || fallbackError) : String(err || fallbackError);
+      throw new Error(msg);
+    }
+    if ("data" in raw && raw.data !== undefined) {
+      return unwrapHostResponse(raw.data, fallbackError);
+    }
   }
-  jsonFileSeq = (jsonFileSeq + 1) % 1_000_000;
-  const raw = await (fn as (req: Record<string, unknown>) => Promise<unknown>)({
-    messageId: `json_file_${Date.now()}_${jsonFileSeq}`,
-    params: { path: filePath, encoding: "utf8" }
-  });
-  if (isRecord(raw) && raw.success === false) {
-    const err = raw.error;
-    const msg = isRecord(err) ? String(err.message || err.code || t("readFileFailed")) : String(err || t("readFileFailed"));
-    throw new Error(msg);
+  return raw;
+}
+
+async function callJsonHostMethod(
+  method: string,
+  params: Record<string, unknown>,
+  unsupportedMsg: string,
+  fallbackError: string
+): Promise<unknown> {
+  const hostTransport = typeof getHostTransport === "function" ? getHostTransport() : null;
+  if (hostTransport && typeof hostTransport.call === "function") {
+    const raw = await hostTransport.call(method, params);
+    return unwrapHostResponse(raw, fallbackError);
   }
-  const data = isRecord(raw) && "data" in raw ? raw.data : raw;
+
+  const g = globalThis as unknown as HostGlobalLike;
+  const methods =
+    g.window?.__ztoolsElectron?.transport?.methods ??
+    g.__ztoolsElectron?.transport?.methods ??
+    g.window?.ztools?.transport?.methods ??
+    g.ztools?.transport?.methods;
+  const fn = methods?.[method];
+  if (typeof fn === "function") {
+    jsonFileSeq = (jsonFileSeq + 1) % 1_000_000;
+    const raw = await (fn as TransportMethodFn)({
+      messageId: `json_file_${Date.now()}_${jsonFileSeq}`,
+      params
+    });
+    return unwrapHostResponse(raw, fallbackError);
+  }
+
+  const directCall = g.window?.ztools?.transport?.call ?? g.ztools?.transport?.call;
+  if (typeof directCall === "function") {
+    const raw = await directCall(method, params);
+    return unwrapHostResponse(raw, fallbackError);
+  }
+
+  throw new Error(unsupportedMsg);
+}
+
+async function readTextFileFromHost(filePath: string): Promise<string> {
+  const data = await callJsonHostMethod(
+    "filesystem_read_file",
+    { path: filePath, encoding: "utf8" },
+    t("hostNoReadFile"),
+    t("readFileFailed")
+  );
   if (typeof data === "string") return data;
   if (isRecord(data) && typeof data.content === "string") return data.content;
   throw new Error(t("readFileInvalid"));
 }
+
+const SAMPLE_JSON_DATA = {
+  name: "ZTools",
+  version: "1.3.0",
+  features: ["json-format", "codegen", "validation"],
+  config: {
+    indent: 2,
+    strict: true
+  }
+};
 
 /** JSONPath 索引在详情页里只展示前 N 项，取值过长时截断（复制动作给全量） */
 const PATH_PREVIEW_LIMIT = 15;
@@ -314,6 +383,10 @@ export default function JsonFormatCommand(props: { featureCode?: string } = {}) 
 
   const handleSubmit = async (values: Record<string, unknown>) => {
     const text = typeof values.jsonInput === "string" ? values.jsonInput : jsonText;
+    if (!text.trim()) {
+      await showToast(Toast.Style.Success, t("emptySubmitTitle"), t("emptySubmitMessage"));
+      return;
+    }
     const res = validateJson(text);
     if (!res.valid) {
       await showToast(Toast.Style.Failure, t("syntaxErrorToast"), res.error);
@@ -376,26 +449,63 @@ export default function JsonFormatCommand(props: { featureCode?: string } = {}) 
     }
   };
 
+  const loadJsonFileByPath = async (targetPath: string) => {
+    const trimmed = targetPath.trim();
+    if (!trimmed) return;
+    try {
+      const content = await readTextFileFromHost(trimmed);
+      setJsonText(content);
+      const res = validateJson(content);
+      if (res.valid) {
+        await showToast(Toast.Style.Success, t("fileLoadedValid"));
+      } else {
+        await showToast(Toast.Style.Failure, t("fileLoadedInvalid"), res.error);
+      }
+    } catch (err: unknown) {
+      await showToast(
+        Toast.Style.Failure,
+        t("readFileFailed"),
+        err instanceof Error ? err.message : String(err)
+      );
+    }
+  };
+
+  const handlePickJsonFile = async () => {
+    try {
+      const data = await callJsonHostMethod(
+        "window_show_open_dialog",
+        {
+          title: t("pickJsonFileTitle"),
+          properties: ["openFile"],
+          filters: [{ name: t("pickJsonFileFilter"), extensions: ["json", "jsonl", "txt"] }]
+        },
+        t("hostNoDialog"),
+        t("readFileFailed")
+      );
+      if (!isRecord(data) || data.canceled === true) return;
+      const firstPath =
+        (Array.isArray(data.filePaths) && typeof data.filePaths[0] === "string" ? data.filePaths[0] : "") ||
+        (typeof data.filePath === "string" ? data.filePath : "");
+      await loadJsonFileByPath(firstPath);
+    } catch (err: unknown) {
+      await showToast(
+        Toast.Style.Failure,
+        t("readFileFailed"),
+        err instanceof Error ? err.message : String(err)
+      );
+    }
+  };
+
+  const handleLoadSampleJson = async () => {
+    const space = codegen ? 2 : indent === "tab" ? "\t" : indent;
+    const sample = JSON.stringify(SAMPLE_JSON_DATA, null, space);
+    setJsonText(sample);
+    await showToast(Toast.Style.Success, t("sampleLoadedToast"));
+  };
+
   const fileInputProps = createCompatFileInputProps(
     async (files) => {
-      const targetPath = files[0]?.trim();
-      if (!targetPath) return;
-      try {
-        const content = await readTextFileFromHost(targetPath);
-        setJsonText(content);
-        const res = validateJson(content);
-        if (res.valid) {
-          await showToast(Toast.Style.Success, t("fileLoadedValid"));
-        } else {
-          await showToast(Toast.Style.Failure, t("fileLoadedInvalid"), res.error);
-        }
-      } catch (err: unknown) {
-        await showToast(
-          Toast.Style.Failure,
-          t("readFileFailed"),
-          err instanceof Error ? err.message : String(err)
-        );
-      }
+      if (files[0]) await loadJsonFileByPath(files[0]);
     },
     {
       extensions: [".json", ".jsonl", ".txt"],
@@ -495,6 +605,17 @@ export default function JsonFormatCommand(props: { featureCode?: string } = {}) 
             icon={Icon.Clipboard}
             shortcut={{ modifiers: ["ctrl", "shift"], key: "v" }}
             onAction={handleLoadClipboard}
+          />
+          <Action
+            title={t("pickJsonFile")}
+            icon={Icon.Folder}
+            shortcut={{ modifiers: ["ctrl"], key: "o" }}
+            onAction={handlePickJsonFile}
+          />
+          <Action
+            title={t("loadSampleJson")}
+            icon={Icon.Document}
+            onAction={handleLoadSampleJson}
           />
         </ActionPanel>
       }

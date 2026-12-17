@@ -44,6 +44,19 @@ test('真实链路 JTBD-1: 单栏全宽队列无空左栏 -> 选入真实非空�
     // 勾选 2 个文件后顶栏依然保留「选择文件夹」
     assert.equal(view.tree().props.filterBar.actions.some((a) => a.id === 'pick-folder'), true, '勾选后顶栏仍应保留选择文件夹入口')
 
+    // 校验行尾主动作始终为「勾选 / 取消勾选」闭环：点击勾选后原地变为「取消勾选」，再次点击可取消勾选
+    const row0Initial = view.items()[0]
+    assert.equal(view.actions(row0Initial)[0].props.title, '勾选', '未勾选时行尾主动作应为「勾选」')
+    await view.run(row0Initial, '勾选')
+    await tick(5)
+    assert.equal(view.items()[0].props.checked, true, '点击「勾选」后第 1 行应为已勾选')
+    assert.equal(view.actions(view.items()[0])[0].props.title, '取消勾选', '已勾选后行尾主动作必须变为「取消勾选」')
+    assert.equal(view.actions(view.items()[1])[0].props.title, '勾选', '有其他行已勾选时，未勾选行行尾仍应保持「勾选」')
+    await view.run(view.items()[0], '取消勾选')
+    await tick(5)
+    assert.equal(view.items()[0].props.checked, false, '点击「取消勾选」后第 1 行应恢复未勾选')
+    assert.equal(view.actions(view.items()[0])[0].props.title, '勾选', '取消勾选后行尾主动作应恢复为「勾选」')
+
     // 勾选全部 2 个文件并触发粉碎：强确认 + 自动按父目录补写授权 -> 真实物理覆写并从磁盘消失
     for (const row of view.items()) {
       row.props.onCheckChange(true)
@@ -52,7 +65,10 @@ test('真实链路 JTBD-1: 单栏全宽队列无空左栏 -> 选入真实非空�
     realHost.setConfirm(true)
     realHost.queueSelectFolderDialog(path.dirname(secretFile))
     const firstRow = view.items()[0]
-    await view.run(firstRow, view.actions(firstRow)[0].props.title)
+    assert.equal(view.actions(firstRow)[0].props.title, '取消勾选', '全选后行尾主动作仍应为「取消勾选」而非危险粉碎按钮')
+    const shredMenuAction = view.actions(firstRow).find((a) => a.props.title.includes('粉碎已勾选文件'))
+    assert.ok(shredMenuAction, '勾选后动作面板中仍应提供「粉碎已勾选文件」入口')
+    await view.run(firstRow, shredMenuAction.props.title)
 
     const shredded = await waitUntil(() => !fs.existsSync(secretFile) && !fs.existsSync(emptyLock))
     assert.equal(shredded, true, `两个真实文件应已被彻底物理销毁，toasts=${JSON.stringify(realHost.toasts)}`)

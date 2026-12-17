@@ -28,14 +28,16 @@ const folder = (id, sourcePath, sizeBytes = GB) => ({
 /** 模拟客户端：原目录状态、目标位置已有内容、迁移行为与目录授权窗口 */
 function installMoverHost({ sources = [], destDirs = [], destFiles = [], relocate, folderPick } = {}) {
   const state = {
-    sources: new Map(sources.map(p => [lower(p), { isJunction: false }])),
+    sources: new Map(sources.map(p => [lower(p), { isJunction: false, targetPath: '' }])),
     destDirs: new Set(destDirs.map(lower)),
     destFiles: new Set(destFiles.map(lower)),
     deleted: [],
     relocated: [],
+    restored: [],
     scanError: null,
     existsError: null,
-    deleteError: null
+    deleteError: null,
+    restoreError: null
   }
   host.ipc.dllplugin_call = ({ plugin, func, params }) => {
     assert.equal(plugin, 'MoverPlugin')
@@ -43,7 +45,14 @@ function installMoverHost({ sources = [], destDirs = [], destFiles = [], relocat
       if (state.scanError) throw state.scanError
       const items = params.customPaths
         .filter(p => state.sources.has(lower(p)))
-        .map(p => ({ sourcePath: p, isJunction: state.sources.get(lower(p)).isJunction }))
+        .map(p => {
+          const entry = state.sources.get(lower(p))
+          return {
+            sourcePath: p,
+            isJunction: entry.isJunction,
+            ...(entry.targetPath ? { targetPath: entry.targetPath } : {})
+          }
+        })
       return hostOk({ ok: true, success: true, items, candidates: items })
     }
     if (func === 'relocateWithJunction') {
@@ -51,8 +60,21 @@ function installMoverHost({ sources = [], destDirs = [], destFiles = [], relocat
       const dest = mover.destinationPathFor(params.sourcePath, params.targetRoot)
       if (relocate) return relocate(params, dest, state)
       state.destDirs.add(lower(dest))
-      state.sources.set(lower(params.sourcePath), { isJunction: true })
+      state.sources.set(lower(params.sourcePath), { isJunction: true, targetPath: dest })
       return hostOk({ ok: true, success: true, targetPath: dest })
+    }
+    if (func === 'restore' || func === 'restoreJunction') {
+      state.restored.push(params)
+      if (state.restoreError) throw state.restoreError
+      const entry = state.sources.get(lower(params.sourcePath))
+      if (!entry || !entry.isJunction) {
+        return hostFail('该路径不是目录联接')
+      }
+      if (entry.targetPath) {
+        state.destDirs.delete(lower(entry.targetPath))
+      }
+      state.sources.set(lower(params.sourcePath), { isJunction: false, targetPath: '' })
+      return hostOk({ ok: true, success: true, sourcePath: params.sourcePath, message: '已恢复原目录' })
     }
     throw new Error(`unexpected ${func}`)
   }
@@ -344,6 +366,14 @@ test('界面：未勾选时不暴露 0 目录迁移主按钮；勾选后需确�
 
     await view.run(row(), '勾选')
     await tick()
+    assert.deepEqual(
+      view.actions(row()).map((a) => a.props.title),
+      ['取消勾选', '迁移已勾选的 1 个目录', '在资源管理器中显示']
+    )
+    assert.equal(view.tree().props.filterBar.actions.length, 2)
+    assert.equal(view.tree().props.filterBar.actions[0].id, 'move-checked')
+    assert.equal(view.tree().props.filterBar.actions[0].style, 'primary')
+
     host.setConfirm(false)
     await view.run(row(), '迁移已勾选的 1 个目录')
     assert.equal(host.confirms.length, 1)
@@ -668,12 +698,29 @@ test('左栏防裁切、右栏简化抽样体积与 0 勾选主按钮为勾选',
     }
     assert.match(view.item('nav-mover-social_office').props.subtitle, /1 项/)
 
-    // 2. 0 勾选时第 1 主动作是「勾选」；按主动作后勾选成功且第 1 主动作切换为「迁移已勾选的 1 个目录」
+    // 2. 0 勾选时第 1 主动作是「勾选」；勾选后行内 Enter 仍保持为「取消勾选」，次动作与顶栏主按钮才触发迁移
     const dlRow = () => view.item('mover-item-mover_downloads')
+    assert.equal(view.tree().props.filterBar.actions.length, 2)
+    assert.deepEqual(view.tree().props.filterBar.actions.map(a => a.id), ['add-custom-folder', 'rescan'])
     assert.equal(view.actions(dlRow())[0].props.title, '勾选')
     await view.run(dlRow(), '勾选')
     assert.equal(dlRow().props.checked, true)
-    assert.equal(view.actions(dlRow())[0].props.title, '迁移已勾选的 1 个目录')
+    assert.equal(view.actions(dlRow())[0].props.title, '取消勾选')
+    assert.equal(view.actions(dlRow())[1].props.title, '迁移已勾选的 1 个目录')
+    assert.deepEqual(view.actions(dlRow())[1].props.shortcut, { modifiers: ['ctrl'], key: 'return' })
+    assert.equal(view.tree().props.filterBar.actions.length, 2)
+    assert.equal(view.tree().props.filterBar.actions[0].id, 'move-checked')
+    assert.equal(view.tree().props.filterBar.actions[0].style, 'primary')
+
+    // 对其他行按 Enter（第一动作）也只是勾选，绝不误触发迁移确认框
+    const wxRowBefore = () => view.item('mover-item-mover_wechat')
+    assert.equal(view.actions(wxRowBefore())[0].props.title, '勾选')
+    await view.run(wxRowBefore(), '勾选')
+    assert.equal(wxRowBefore().props.checked, true)
+    assert.equal(host.confirms.length, 0)
+    assert.ok(!host.ipcCalls.some(([, p]) => p?.func === 'relocateWithJunction'))
+    await view.run(wxRowBefore(), '取消勾选')
+    assert.equal(wxRowBefore().props.checked, false)
 
     // 3. 抽样体积文本简化为 "≥ 8.00 GB"（不含冗余的 "（抽样）"），且选中具体分类时省略 categoryName tag
     const wxRowAll = view.item('mover-item-mover_wechat')
@@ -749,5 +796,106 @@ test('自定义待搬家目录：严格校验非 C 盘/C盘根/系统目录/重�
     assert.ok(view.items().some(i => i.props.title === 'SteamApps'), '重新扫描后自定义目录仍保留')
   } finally {
     view.unmount()
+  }
+})
+
+test('迁回原位：迁移后持久化映射并在「已迁移目录（可迁回）」展示，支持确认+授权后调用 MoverPlugin.restore 迁回', async () => {
+  installScanHost()
+  const state = installMoverHost({
+    sources: ['C:\\Users\\U\\Downloads', 'C:\\Users\\U\\Documents\\WeChat Files']
+  })
+  const view = await mount(MoverCommand)
+  try {
+    // 1. 勾选 Downloads 并通过 filterBar 主按钮执行迁移
+    await view.run(view.item('mover-item-mover_downloads'), '勾选')
+    await tick()
+    const moveBtn = view.tree().props.filterBar.actions.find(a => a.id === 'move-checked')
+    assert.ok(moveBtn && moveBtn.style === 'primary')
+
+    host.setConfirm(true)
+    host.ipc.window_show_select_folder_dialog = params => {
+      if (String(params.defaultPath).startsWith('C:')) return { canceled: false, folderPath: 'C:\\Users\\U' }
+      return { canceled: false, folderPath: 'D:\\' }
+    }
+    await moveBtn.onAction()
+    await tick()
+
+    // 迁移成功后：Downloads 从待迁移列表移出，出现在「已迁移目录（可迁回）」分组，并写入 LocalStorage 映射
+    assert.equal(view.items().some(i => i.props.id === 'mover-item-mover_downloads'), false)
+    const migratedItem = () => view.item('mover-migrated-mover_downloads')
+    assert.equal(migratedItem().props.title, '下载')
+    assert.match(migratedItem().props.subtitle, /C:\\Users\\U\\Downloads ← D:\\ZToolsMoved\\Downloads/)
+    const migratedSection = view.tree().children.find(n => n?.props?.id === 'section-mover-migrated')
+    assert.equal(migratedSection.props.title, '已迁移目录（可迁回）')
+
+    const savedMappings = await mover.loadMigratedMappings()
+    assert.equal(savedMappings.length, 1)
+    assert.equal(savedMappings[0].targetPath, 'D:\\ZToolsMoved\\Downloads')
+
+    // 2. 取消 confirmAlert 时不触发弹窗和 restore
+    host.confirms.length = 0
+    host.setConfirm(false)
+    await view.run(migratedItem(), '迁回原位')
+    assert.equal(host.confirms.length, 1)
+    assert.equal(host.confirms[0].primaryAction.style, 'destructive')
+    assert.match(host.confirms[0].message, /D:\\ZToolsMoved\\Downloads/)
+    assert.deepEqual(state.restored, [])
+
+    // 3. 确认但取消目录写入授权时不调用 restore
+    host.setConfirm(true)
+    host.ipc.window_show_select_folder_dialog = () => ({ canceled: true })
+    await view.run(migratedItem(), '迁回原位')
+    assert.deepEqual(state.restored, [])
+    assert.match(view.tree().props.filterBar.summaryText, /已取消迁回/)
+
+    // 4. 确认并完成授权后调用 MoverPlugin.restore 迁回原位，恢复到 C 盘待迁移列表
+    host.ipc.window_show_select_folder_dialog = params => {
+      assert.equal(params.defaultPath, 'C:\\Users\\U')
+      return { canceled: false, folderPath: 'C:\\Users\\U' }
+    }
+    await view.run(migratedItem(), '迁回原位')
+    assert.deepEqual(state.restored, [{ sourcePath: 'C:\\Users\\U\\Downloads' }])
+    assert.equal(host.lastToast().style, 'SUCCESS')
+    assert.match(host.lastToast().title, /已迁回「下载」/)
+    assert.equal(view.items().some(i => i.props.id === 'mover-migrated-mover_downloads'), false)
+    assert.equal(view.items().some(i => i.props.id === 'mover-item-mover_downloads'), true)
+    assert.deepEqual(await mover.loadMigratedMappings(), [])
+  } finally {
+    view.unmount()
+  }
+})
+
+test('迁回原位：宿主返回失败时如实报错且保留已迁移条目；en-US 界面无中文与 Emoji', async () => {
+  installScanHost()
+  const state = installMoverHost({
+    sources: ['C:\\Users\\U\\Downloads']
+  })
+  state.sources.set(lower('C:\\Users\\U\\Downloads'), {
+    isJunction: true,
+    targetPath: 'D:\\ZToolsMoved\\Downloads'
+  })
+  state.restoreError = internalError()
+
+  const view = await mount(MoverCommand)
+  try {
+    const migratedItem = () => view.item('mover-migrated-mover_downloads')
+    host.setConfirm(true)
+    host.ipc.window_show_select_folder_dialog = () => ({ canceled: false, folderPath: 'C:\\Users\\U' })
+    await view.run(migratedItem(), '迁回原位')
+    assert.equal(host.lastToast().style, 'FAILURE')
+    assert.equal(host.lastToast().title, '迁回原位失败')
+    assert.ok(view.items().some(i => i.props.id === 'mover-migrated-mover_downloads'))
+  } finally {
+    view.unmount()
+  }
+
+  host.setLocale('en-US')
+  const viewEn = await mount(MoverCommand)
+  try {
+    const jsonText = viewEn.text()
+    assert.doesNotMatch(jsonText, /[\u4e00-\u9fa5]/, 'en-US 界面不得出现中文字符')
+  } finally {
+    viewEn.unmount()
+    host.setLocale('zh-CN')
   }
 })

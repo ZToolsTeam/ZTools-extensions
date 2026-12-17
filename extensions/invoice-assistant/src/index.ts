@@ -195,6 +195,7 @@ export function InvoiceAssistantCommand() {
   }
 
   const selectedInvoices = invoices.filter((i) => checkedIds.includes(i.id))
+  const mergeableSelectedInvoices = selectedInvoices.filter((i) => i.sourceKind === 'pdf' || i.sourceKind === 'image')
   const selectedSum = selectedInvoices.reduce((acc, i) => acc + (i.totalAmount ?? 0), 0)
   const incompleteCount = invoices.filter((i) => !isInvoiceComplete(i)).length
   const duplicateCount = invoices.filter((i) => i.isDuplicate).length
@@ -359,24 +360,62 @@ export function InvoiceAssistantCommand() {
     ...fileInputProps,
     filterBar: FilterBar({
       summaryText: t('subListSubtitle', { selected: selectedInvoices.length, sum: formatCurrency(selectedSum) }),
-      actions: [
-        {
-          id: 'inv-merge-pdf',
-          label: t('actionMergePdf', { count: selectedInvoices.length }),
-          title: t('actionMergePdf', { count: selectedInvoices.length }),
-          style: 'primary',
-          onAction: () => {
-            void handleMergePdf(selectedInvoices)
-          }
-        },
-        {
-          id: 'inv-pick-files',
-          label: t('actionPickFiles'),
-          title: t('actionPickFiles'),
-          style: 'secondary',
-          onAction: handlePickFiles
-        }
-      ]
+      actions:
+        invoices.length === 0
+          ? [
+              {
+                id: 'inv-pick-files',
+                label: t('actionPickFiles'),
+                title: t('actionPickFiles'),
+                style: 'primary',
+                onAction: handlePickFiles
+              },
+              {
+                id: 'inv-pick-folder',
+                label: t('actionPickFolder'),
+                title: t('actionPickFolder'),
+                style: 'secondary',
+                onAction: handlePickFolder
+              }
+            ]
+          : mergeableSelectedInvoices.length > 0
+            ? [
+                {
+                  id: 'inv-merge-pdf',
+                  label: t('actionMergePdf', { count: mergeableSelectedInvoices.length }),
+                  title: t('actionMergePdf', { count: mergeableSelectedInvoices.length }),
+                  style: 'primary',
+                  onAction: () => {
+                    void handleMergePdf(mergeableSelectedInvoices)
+                  }
+                },
+                {
+                  id: 'inv-pick-files',
+                  label: t('actionPickFiles'),
+                  title: t('actionPickFiles'),
+                  style: 'secondary',
+                  onAction: handlePickFiles
+                }
+              ]
+            : [
+                {
+                  id: 'inv-pick-files',
+                  label: t('actionPickFiles'),
+                  title: t('actionPickFiles'),
+                  style: 'primary',
+                  onAction: handlePickFiles
+                },
+                {
+                  id: 'inv-merge-pdf',
+                  label: t('actionMergePdf', { count: 0 }),
+                  title: t('actionMergePdf', { count: 0 }),
+                  style: 'secondary',
+                  disabled: true,
+                  onAction: () => {
+                    void handleMergePdf([])
+                  }
+                }
+              ]
     }),
     workbenchPanel: {
       title: t('wbTitle'),

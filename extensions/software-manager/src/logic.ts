@@ -21,6 +21,33 @@ import {
 import { resolveErrorMessage } from './error-i18n.js'
 
 export const getNotInClientMessage = (): string => t('notInClient')
+export const LARGE_SOFTWARE_MIN_BYTES = 100 * 1024 * 1024
+
+export interface SoftwareDriveOption {
+  value: string
+  count: number
+}
+
+export function getInstalledDriveOptions(list: SoftwareItem[]): SoftwareDriveOption[] {
+  if (!Array.isArray(list) || list.length === 0) return []
+  const driveCounts = new Map<string, number>()
+  let unknownCount = 0
+  for (const item of list) {
+    const drive = (item.installDrive ?? extractInstallDrive(item.installLocation, item.uninstallString)).trim()
+    if (drive) {
+      driveCounts.set(drive, (driveCounts.get(drive) || 0) + 1)
+    } else {
+      unknownCount += 1
+    }
+  }
+  const options: SoftwareDriveOption[] = Array.from(driveCounts.entries())
+    .sort(([a], [b]) => a.localeCompare(b))
+    .map(([value, count]) => ({ value, count }))
+  if (unknownCount > 0) {
+    options.push({ value: 'UNKNOWN', count: unknownCount })
+  }
+  return options
+}
 
 export type SoftwareSmartCategoryId =
   | 'dev_geek'
@@ -513,7 +540,8 @@ export function filterSoftwareList(
   list: SoftwareItem[],
   query: string,
   smartCatFilter = 'all',
-  driveFilter = 'all'
+  driveFilter = 'all',
+  minSizeBytes = 0
 ): SoftwareItem[] {
   if (!Array.isArray(list)) return []
   let filtered = list.map(enrichSoftwareItem)
@@ -523,11 +551,15 @@ export function filterSoftwareList(
   }
 
   if (driveFilter && driveFilter !== 'all') {
-    if (driveFilter === 'OTHER') {
-      filtered = filtered.filter((s) => s.installDrive !== 'C:' && s.installDrive !== 'D:')
+    if (driveFilter === 'UNKNOWN') {
+      filtered = filtered.filter((s) => !s.installDrive)
     } else {
       filtered = filtered.filter((s) => s.installDrive === driveFilter)
     }
+  }
+
+  if (minSizeBytes > 0) {
+    filtered = filtered.filter((s) => (s.estimatedSize || 0) >= minSizeBytes)
   }
 
   const q = typeof query === 'string' ? query.trim().toLowerCase() : ''

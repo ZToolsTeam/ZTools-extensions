@@ -355,8 +355,13 @@ test("plugin.json 清单元数据与 20 平台分组注册完整性", () => {
   assert.equal(manifest.id, "hot-trends");
   assert.equal(manifest.entry, "dist/index.js");
   assert.equal(manifest.defaultLocale, "zh-CN");
+  assert.equal(manifest.minAppVersion, "1.3.2.2");
   assert.deepEqual(manifest.permissions, ["network", "clipboard"]);
   assert.equal(manifest.targets.length, 2);
+  const winTarget = manifest.targets.find((target) => target.platform === "windows");
+  const macTarget = manifest.targets.find((target) => target.platform === "macos");
+  assert.equal(winTarget?.minAppVersion, "1.3.3.2");
+  assert.equal(macTarget?.minAppVersion, "1.3.2.2");
   assert.equal(PLATFORM_GROUPS.length, 4);
   assert.equal(PLATFORM_ORDER.length, 20);
   assert.equal(new Set(PLATFORM_ORDER).size, 20);
@@ -548,14 +553,26 @@ test("UI 集成：加载全部 20 平台、切至快手/贴吧单榜、搜索、
   await tick(25);
 
   assert.equal(fetchCount, PLATFORM_ORDER.length);
+  // 全部热榜默认使用卡片视图（每卡默认展示前 10 条高度、可滚动看前 20 条）
+  assert.equal(view.tree().props.sectionLayout, "cards");
+  assert.equal(view.tree().props.sectionCardVisibleItems, 10);
+  // 顶栏 2 个快捷按钮：手动刷新 + 显示平台
+  const topActions = view.tree().props.filterBar.actions;
+  assert.equal(topActions.length, 2);
+  assert.equal(topActions[0].id, "manual-refresh");
+  assert.equal(topActions[0].title, "手动刷新");
+  assert.equal(topActions[1].id, "manage-platforms");
+  assert.equal(topActions[1].title, "显示平台");
+
   const text = view.text();
   assert.ok(text.includes("国产大飞机新航线首飞"));
   assert.ok(text.includes("快手冰雪节直播盛况"));
   assert.ok(text.includes("贴吧热议社区新动态"));
   assert.ok(text.includes("自研物理引擎演示视频"));
 
-  // 下拉切换至快手热榜
+  // 下拉切换至快手热榜：自动切回全宽列表查看完整榜
   await view.dropdown("kuaishou");
+  assert.equal(view.tree().props.sectionLayout, "list");
   assert.equal(view.items().length, 2);
   assert.ok(view.items()[0].props.title.includes("快手冰雪节直播盛况"));
 
@@ -577,18 +594,53 @@ test("UI 集成：加载全部 20 平台、切至快手/贴吧单榜、搜索、
   assert.ok(view.emptyView());
 });
 
-test("UI 集成：定时刷新启停与刷新间隔切换持久化", async (t) => {
+test("UI 集成：卡片前 20 条截断、卡片/列表视图切换与定时刷新启停持久化", async (t) => {
   const host = createHost();
-  host.ipc.network_http_request = createAllPlatformsIpcHandler();
+  const largeWeiboSample = {
+    ok: 1,
+    data: {
+      realtime: Array.from({ length: 25 }, (_, i) => ({
+        word: `微博热点词条${i + 1}`,
+        note: `微博热点词条${i + 1}`,
+        num: 1_000_000 - i * 10_000
+      }))
+    }
+  };
+  host.storage.set(
+    SETTINGS_STORAGE_KEY,
+    JSON.stringify({
+      refreshIntervalMs: 300_000,
+      autoRefreshEnabled: true,
+      selectedPlatform: "all",
+      enabledPlatforms: ["weibo"]
+    })
+  );
+  host.ipc.network_http_request = createAllPlatformsIpcHandler({
+    "weibo.com": () => okResponse(largeWeiboSample)
+  });
 
   const view = await mount(Command, host);
   t.after(() => view.unmount());
   await tick(25);
 
-  const pauseBtn = view.tree().props.filterBar.actions.find((a) => a.id === "toggle-auto-refresh");
-  assert.equal(pauseBtn.title, "暂停定时");
-  pauseBtn.onAction();
-  await tick(5);
+  // 卡片模式下单平台最多渲染前 20 条供卡片内滚动查看（卡片视口默认展示前 10 条）
+  assert.equal(view.tree().props.sectionLayout, "cards");
+  assert.equal(view.tree().props.sectionCardVisibleItems, 10);
+  assert.equal(view.items().length, 20);
+
+  // 通过动作面板切换为列表视图：保留 10 条预览并持久化
+  await view.run(view.items()[0], "切换为列表视图");
+  assert.equal(view.tree().props.sectionLayout, "list");
+  assert.equal(view.items().length, 10);
+  assert.equal(JSON.parse(host.storage.get(SETTINGS_STORAGE_KEY)).viewMode, "list");
+
+  // 切换回卡片视图
+  await view.run(view.items()[0], "切换为卡片视图");
+  assert.equal(view.tree().props.sectionLayout, "cards");
+  assert.equal(view.items().length, 20);
+
+  // 通过动作面板启停定时刷新与修改刷新间隔
+  await view.run(view.items()[0], "暂停定时");
   assert.equal(JSON.parse(host.storage.get(SETTINGS_STORAGE_KEY)).autoRefreshEnabled, false);
 
   await view.run(view.items()[0], "每 1 分钟");
@@ -618,6 +670,7 @@ test("UI 集成：宿主不支持网络通道、存储写入失败与英文语�
   await tick(25);
   assert.equal(viewEn.tree().props.navigationTitle, "Hot Trends");
   assert.equal(viewEn.tree().props.filterBar.actions[0].title, "Refresh");
+  assert.equal(viewEn.tree().props.filterBar.actions[1].title, "Platforms");
   assert.ok(viewEn.tree().props.filterBar.summaryText.includes("Loaded 20/20 sources"));
   assert.equal(hostEn.storage.get(CACHE_STORAGE_KEY), undefined);
 });
@@ -661,8 +714,11 @@ test("平台自定义配置：仅请求已启用平台、防呆至少保留 1 �
   assert.ok(view.text().includes("贴吧热议社区新动态"));
   assert.ok(!view.text().includes("自研物理引擎演示视频"));
 
-  // 3. 通过动作面板触发「配置显示平台」并挂载推入导航栈的二级视图
-  await view.run(view.items()[0], "配置显示平台");
+  // 3. 通过顶栏「显示平台」按钮直接推入二级配置页并挂载
+  const manageBtn = view.tree().props.filterBar.actions.find((a) => a.id === "manage-platforms");
+  assert.ok(manageBtn, "顶栏应直接露出显示平台快捷按钮");
+  manageBtn.onAction();
+  await tick(5);
   assert.equal(host.pushed.length, 1, "应向导航栈推入二级配置页工厂函数");
   const configView = await mount(host.pushed[0], host);
   t.after(() => configView.unmount());

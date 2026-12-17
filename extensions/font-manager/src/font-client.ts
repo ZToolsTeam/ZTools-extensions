@@ -10,8 +10,9 @@ interface Reply {
     preview?: FontPreview
     revealRequested?: boolean
     canceled?: boolean
-    filePaths?: string[]
-    path?: string
+    filePath?: unknown
+    filePaths?: unknown
+    path?: unknown
   }
   error?: { message?: string }
 }
@@ -60,9 +61,31 @@ export class FontClient {
     })
     if (result?.success !== true) throw new Error(resolveErrorMessage(result?.error, t('openLocalFailed')))
     const data = result.data
-    if (!data || data.canceled === true) return []
-    if (Array.isArray(data.filePaths)) return data.filePaths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0)
-    if (typeof data.path === 'string' && data.path.trim().length > 0) return [data.path.trim()]
-    return []
+    if (!data || typeof data !== 'object') throw new Error(t('openLocalInvalidResult'))
+    if (data.canceled === true) return []
+    const paths = extractOpenDialogPaths(data)
+    // 宿主声明未取消却没给路径：如实报错，不静默吞掉
+    if (paths.length === 0) throw new Error(t('openLocalInvalidResult'))
+    return paths
   }
+}
+
+/**
+ * 解析 window_show_open_dialog 的选择结果：
+ * 单选 { filePath }；多选 { filePaths: [{ path, fileUrl? }] }；兼容旧宿主的字符串数组与 { path }。去重、去空白。
+ */
+export function extractOpenDialogPaths(data: { filePath?: unknown; filePaths?: unknown; path?: unknown }): string[] {
+  const out: string[] = []
+  const push = (value: unknown) => {
+    if (typeof value === 'string' && value.trim()) out.push(value.trim())
+  }
+  push(data.filePath)
+  if (Array.isArray(data.filePaths)) {
+    for (const item of data.filePaths) {
+      if (typeof item === 'string') push(item)
+      else if (item && typeof item === 'object' && !Array.isArray(item)) push((item as Record<string, unknown>).path)
+    }
+  }
+  if (out.length === 0) push(data.path)
+  return Array.from(new Set(out))
 }

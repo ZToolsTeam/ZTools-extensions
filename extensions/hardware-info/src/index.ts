@@ -26,24 +26,32 @@ export * from './logic.js'
 
 type HardwareDropdownFilter = 'all' | 'cpu-mem' | 'storage' | 'display' | 'benchmark' | 'report'
 
-export default function HardwareInfoCommand() {
+interface HardwareInfoProps {
+  fetchSnapshot?: () => Promise<HardwareTelemetrySnapshot>
+}
+
+export default function HardwareInfoCommand(props?: HardwareInfoProps) {
   const locale = useLocale()
   const [searchText, setSearchText] = useState('')
   const [dropdownFilter, setDropdownFilter] = useState<HardwareDropdownFilter>('all')
   const [snapshot, setSnapshot] = useState<HardwareTelemetrySnapshot | null>(null)
+  const [loadError, setLoadError] = useState<string | null>(null)
   const [isLoading, setIsLoading] = useState(true)
   // 连续刷新时只采用最后一次请求的结果，避免较慢的旧请求覆盖新数据；卸载后不再更新状态或弹提示
   const requestSeq = useRef(0)
   const mounted = useRef(true)
+  const fetchSnapshot = props?.fetchSnapshot ?? fetchHardwareTelemetrySnapshot
 
   // showIndicator：用户主动刷新时才弹成功提示；读取失败无论首次加载还是刷新都要如实提示
   async function refreshTelemetry(showIndicator = false) {
     const seq = ++requestSeq.current
     const isCurrent = () => mounted.current && seq === requestSeq.current
-    if (showIndicator) setIsLoading(true)
+    setLoadError(null)
+    if (showIndicator || loadError !== null) setIsLoading(true)
     try {
-      const snap = await fetchHardwareTelemetrySnapshot()
+      const snap = await fetchSnapshot()
       if (!isCurrent()) return
+      setLoadError(null)
       setSnapshot(snap)
       if (snap.failures.length > 0) {
         showToast({
@@ -67,10 +75,13 @@ export default function HardwareInfoCommand() {
       }
     } catch (err) {
       if (!isCurrent()) return
+      const errMessage = err instanceof Error ? err.message : String(err)
+      setSnapshot(null)
+      setLoadError(errMessage || t('readFailed'))
       showToast({
         style: Toast.Style.Failure,
         title: t('toastAllReadFailed'),
-        message: err instanceof Error ? err.message : String(err)
+        message: errMessage
       })
     } finally {
       if (isCurrent()) setIsLoading(false)
@@ -128,11 +139,57 @@ export default function HardwareInfoCommand() {
     )
   })
 
+  const isReportMode = dropdownFilter === 'report'
+  const hasVisibleItems = !loadError && (isReportMode ? Boolean(snapshot) : filtered.length > 0)
+
+  const renderEmptyView = () => {
+    if (loadError) {
+      return List.EmptyView({
+        title: t('emptyErrorTitle'),
+        description: t('emptyErrorDescription', { error: loadError }),
+        icon: Icon.ExclamationMark
+      })
+    }
+    if (q) {
+      return List.EmptyView({
+        title: t('emptySearchTitle'),
+        description: t('emptySearchDescription', { query: searchText.trim() }),
+        icon: Icon.MagnifyingGlass
+      })
+    }
+    return List.EmptyView({
+      title: t('emptyCategoryTitle'),
+      description: t('emptyCategoryDescription'),
+      icon: Icon.Desktop
+    })
+  }
+
   return List({
     searchBarPlaceholder: t('searchPlaceholder'),
+    searchText,
     onSearchTextChange: setSearchText,
-    isShowingDetail: true,
+    isShowingDetail: !isLoading && hasVisibleItems,
     isLoading,
+    actions: ActionPanel({
+      title: t('listActionsTitle'),
+      children: [
+        Action({
+          title: t('actionRefresh'),
+          icon: Icon.ArrowClockwise,
+          shortcut: { modifiers: ['ctrl'], key: 'r' },
+          onAction: () => void refreshTelemetry(true)
+        }),
+        ...(q
+          ? [
+              Action({
+                title: t('actionClearSearch'),
+                icon: Icon.XMarkCircle,
+                onAction: () => setSearchText('')
+              })
+            ]
+          : [])
+      ]
+    }),
     searchBarAccessory: List.Dropdown({
       tooltip: t('dropdownTooltip'),
       value: dropdownFilter,
@@ -147,7 +204,7 @@ export default function HardwareInfoCommand() {
       ]
     }),
     filterBar: {
-      summaryText: buildSummaryText(snapshot),
+      summaryText: loadError ? t('summaryAllFailed') : buildSummaryText(snapshot),
       actions: [
         {
           id: 'refresh-hw',
@@ -166,7 +223,7 @@ export default function HardwareInfoCommand() {
       ]
     },
     children:
-      dropdownFilter === 'report' && snapshot
+      isReportMode && snapshot
         ? [
             List.Section({
               title: t('reportSectionTitle'),
@@ -234,58 +291,62 @@ export default function HardwareInfoCommand() {
               ]
             })
           ]
-        : [
-            List.Section({
-              title: t('specSectionTitle', { count: filtered.length }),
-              children: filtered.map((item) =>
-                List.Item({
-                  id: item.id,
-                  title: item.title,
-                  subtitle: item.subtitle,
-                  icon:
-                    item.category === 'cpu'
-                      ? Icon.Bolt
-                      : item.category === 'gpu'
-                      ? Icon.Monitor
-                      : item.category === 'memory'
-                      ? Icon.Gear
-                      : item.category === 'storage'
-                      ? Icon.HardDrive
-                      : item.category === 'display'
-                      ? Icon.Monitor
-                      : item.category === 'benchmark'
-                      ? Icon.Star
-                      : Icon.Desktop,
-                  accessories: [
-                    { tag: { value: item.tag } },
-                    ...(item.value ? [{ text: item.value }] : [])
-                  ],
-                  detail: List.Item.Detail({
-                    markdown: item.detailMarkdown
-                  }),
-                  actions: ActionPanel({
-                    title: item.title,
-                    children: [
-                      Action({
-                        title: t('copySpecAction'),
-                        icon: Icon.Clipboard,
-                        onAction: () =>
-                          copyText(
-                            [item.title, item.subtitle, item.value].filter(Boolean).join(' | '),
-                            t('copiedSpecToast'),
-                            item.title
-                          )
+        : !isLoading && !hasVisibleItems
+          ? [renderEmptyView()]
+          : filtered.length > 0
+            ? [
+                List.Section({
+                  title: t('specSectionTitle', { count: filtered.length }),
+                  children: filtered.map((item) =>
+                    List.Item({
+                      id: item.id,
+                      title: item.title,
+                      subtitle: item.subtitle,
+                      icon:
+                        item.category === 'cpu'
+                          ? Icon.Bolt
+                          : item.category === 'gpu'
+                          ? Icon.Monitor
+                          : item.category === 'memory'
+                          ? Icon.Gear
+                          : item.category === 'storage'
+                          ? Icon.HardDrive
+                          : item.category === 'display'
+                          ? Icon.Monitor
+                          : item.category === 'benchmark'
+                          ? Icon.Star
+                          : Icon.Desktop,
+                      accessories: [
+                        { tag: { value: item.tag } },
+                        ...(item.value ? [{ text: item.value }] : [])
+                      ],
+                      detail: List.Item.Detail({
+                        markdown: item.detailMarkdown
                       }),
-                      Action({
-                        title: t('copyDetailAction'),
-                        icon: Icon.Document,
-                        onAction: () => copyText(item.detailMarkdown, t('copiedDetailToast'), item.title)
+                      actions: ActionPanel({
+                        title: item.title,
+                        children: [
+                          Action({
+                            title: t('copySpecAction'),
+                            icon: Icon.Clipboard,
+                            onAction: () =>
+                              copyText(
+                                [item.title, item.subtitle, item.value].filter(Boolean).join(' | '),
+                                t('copiedSpecToast'),
+                                item.title
+                              )
+                          }),
+                          Action({
+                            title: t('copyDetailAction'),
+                            icon: Icon.Document,
+                            onAction: () => copyText(item.detailMarkdown, t('copiedDetailToast'), item.title)
+                          })
+                        ]
                       })
-                    ]
-                  })
+                    })
+                  )
                 })
-              )
-            })
-          ]
+              ]
+            : []
   })
 }

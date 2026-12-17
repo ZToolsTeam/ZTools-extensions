@@ -4,7 +4,7 @@ import { Color } from '@ztools/declarative-ui'
 import { createHost, mount, mountPushed, tick } from '../../shared/test-harness.mjs'
 import { installSecureStorage } from './secure-storage-double.mjs'
 import GoogleAuthCommand from '../dist/index.js'
-import { generateTOTP, generateNextTOTP, maskToken, isExpiringSoon, parseOTPAuthURL, sanitizeStoredAccounts, createAccount, ACCOUNTS_STORAGE_KEY } from '../dist/logic.js'
+import { generateTOTP, generateNextTOTP, maskToken, isExpiringSoon, parseOTPAuthURL, extractOTPAuthURL, sanitizeStoredAccounts, createAccount, ACCOUNTS_STORAGE_KEY } from '../dist/logic.js'
 
 const host = createHost()
 let ss
@@ -118,7 +118,92 @@ test('从剪贴板导入 otpauth 链接：成功写入加密存储；非链接�
     assert.equal(stored[0].issuer, 'GitHub')
     assert.equal(host.lastToast().title, '已添加账号 me@x.com')
     assert.ok(view.items().some(i => i.props.title.startsWith('me@x.com')))
+
+    // 支持从多行文本 / OCR 文本中提取嵌入式 otpauth:// 链接
+    const extracted = extractOTPAuthURL('Backup QR text:\notpauth://totp/GitLab:dev%40x.com?secret=JBSWY3DPEHPK3PXP&issuer=GitLab\nKeep safe')
+    assert.equal(extracted, 'otpauth://totp/GitLab:dev%40x.com?secret=JBSWY3DPEHPK3PXP&issuer=GitLab')
+    host.clipboard.text = 'Please save this URI:\notpauth://totp/GitLab:dev%40x.com?secret=JBSWY3DPEHPK3PXP&issuer=GitLab\nThanks'
+    await view.run(null, '从剪贴板导入 otpauth 链接')
+    const storedAfterMulti = ss.read(ACCOUNTS_STORAGE_KEY)
+    assert.equal(storedAfterMulti.length, 2)
+    assert.ok(view.items().some(i => i.props.title.startsWith('dev@x.com')))
   } finally { view.unmount() }
+})
+
+test('编辑已有账号：预填原配置、留空保留原密钥、支持更新参数及密钥并持久化', async () => {
+  const original = createAccount({
+    name: 'old@example.com',
+    issuer: 'GitHub',
+    secret: 'JBSWY3DPEHPK3PXP',
+    digits: 6,
+    period: 30,
+    algorithm: 'SHA1'
+  })
+  ss.put(ACCOUNTS_STORAGE_KEY, [original])
+
+  const view = await mount(GoogleAuthCommand)
+  try {
+    await tick()
+    const item = view.items().find(i => i.props.id === original.id)
+    const editAction = view.actions(item).find(a => a.props.title === '编辑账号')
+    assert.ok(editAction, '列表项 ActionPanel 应包含「编辑账号」动作')
+    assert.equal(editAction.type, 'Action.Push')
+
+    host.pushed.push(editAction.props.target)
+    const editForm = await mountPushed(host)
+    try {
+      assert.equal(editForm.field('name').props.value, 'old@example.com')
+      assert.equal(editForm.field('issuer').props.value, 'GitHub')
+      assert.equal(editForm.field('digits').props.value, '6')
+      assert.equal(editForm.field('period').props.value, '30')
+      assert.equal(editForm.field('secret').props.value, '', '密钥框默认留空以保留原密钥')
+
+      // 修改名称、服务商与周期，不填密钥 -> 保留原密钥
+      await editForm.fill('name', 'new@example.com')
+      await editForm.fill('issuer', 'GitHub Enterprise')
+      await editForm.fill('period', '60')
+      await editForm.run(null, '保存修改')
+      await tick()
+
+      assert.equal(host.pushed.length, 0, '保存成功后应自动关闭编辑表单')
+      const savedList = ss.read(ACCOUNTS_STORAGE_KEY)
+      assert.equal(savedList.length, 1)
+      assert.equal(savedList[0].id, original.id)
+      assert.equal(savedList[0].name, 'new@example.com')
+      assert.equal(savedList[0].issuer, 'GitHub Enterprise')
+      assert.equal(savedList[0].period, 60)
+      assert.equal(savedList[0].secret, 'JBSWY3DPEHPK3PXP')
+      assert.ok(view.items().some(i => i.props.title.startsWith('new@example.com')))
+    } finally {
+      editForm.unmount()
+    }
+
+    // 再次编辑并更新密钥与位数；先测试存储写入失败时不关闭表单
+    const updatedItem = view.items().find(i => i.props.id === original.id)
+    const secondEdit = view.actions(updatedItem).find(a => a.props.title === '编辑账号')
+    host.pushed.push(secondEdit.props.target)
+    const editForm2 = await mountPushed(host)
+    try {
+      ss.faults.set = new Error('写入受阻')
+      await editForm2.fill('digits', '8')
+      await editForm2.fill('secret', 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ')
+      await editForm2.run(null, '保存修改')
+      await tick()
+      assert.equal(host.pushed.length, 1, '写入失败时不应关闭编辑表单')
+
+      ss.faults.set = null
+      await editForm2.run(null, '保存修改')
+      await tick()
+      assert.equal(host.pushed.length, 0)
+      const savedList2 = ss.read(ACCOUNTS_STORAGE_KEY)
+      assert.equal(savedList2[0].digits, 8)
+      assert.equal(savedList2[0].secret, 'GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ')
+    } finally {
+      editForm2.unmount()
+    }
+  } finally {
+    view.unmount()
+  }
 })
 
 test('[敏感剪贴板] 复制原始密钥走 clipboard_copy_text(sensitive: true)，取消不复制，TOTP 口令复制保持顺手', async () => {

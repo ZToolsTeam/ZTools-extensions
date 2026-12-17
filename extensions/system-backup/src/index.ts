@@ -31,6 +31,7 @@ import {
   type RestorePreviewResult
 } from './logic.js'
 import { t } from './i18n.js'
+import { resolveErrorMessage } from './error-i18n.js'
 
 export * from './logic.js'
 
@@ -54,6 +55,10 @@ export function SystemBackupCommand() {
       title: directories ? t('actionAddDirs') : t('actionAddFiles'),
       properties: directories ? ['openDirectory', 'multiSelections'] : ['openFile', 'multiSelections']
     })
+    if (picked.error) {
+      await showToast({ style: Toast.Style.Failure, title: t('errPickSourcesFailed'), message: resolveErrorMessage(picked, '') || undefined })
+      return
+    }
     if (picked.canceled || picked.paths.length === 0) return
     const { accepted, blockedPrivileged } = buildAuthorizedSources(picked.paths)
     if (blockedPrivileged.length > 0) {
@@ -237,7 +242,116 @@ export function SystemBackupCommand() {
     })
   )
 
-  const activeItems = mode === 'backup' ? backupItems : restoreItems
+  const backupGuideItems =
+    sources.length === 0
+      ? [
+          List.Item({
+            id: 'guide-add-dirs',
+            title: t('actionAddDirs'),
+            subtitle: t('guideAddDirsSubtitle'),
+            icon: { source: Icon.Folder },
+            accessories: [{ tag: t('tagNotConfigured') }],
+            actions: ActionPanel({
+              title: t('actionAddDirs'),
+              children: [
+                Action({ title: t('actionAddDirs'), icon: Icon.Folder, onAction: () => handleSelectBackupSources(true) })
+              ]
+            })
+          }),
+          List.Item({
+            id: 'guide-add-files',
+            title: t('actionAddFiles'),
+            subtitle: t('guideAddFilesSubtitle'),
+            icon: { source: Icon.Document },
+            accessories: [{ tag: t('tagNotConfigured') }],
+            actions: ActionPanel({
+              title: t('actionAddFiles'),
+              children: [
+                Action({ title: t('actionAddFiles'), icon: Icon.Plus, onAction: () => handleSelectBackupSources(false) })
+              ]
+            })
+          }),
+          List.Item({
+            id: 'guide-choose-output',
+            title: t('actionChooseOutputDir'),
+            subtitle: outputDir ? t('guideConfiguredPath', { path: outputDir }) : t('guideChooseOutputSubtitle'),
+            icon: { source: Icon.Folder },
+            accessories: [{ tag: outputDir ? t('tagConfigured') : t('tagNotConfigured') }],
+            actions: ActionPanel({
+              title: t('actionChooseOutputDir'),
+              children: [
+                Action({ title: t('actionChooseOutputDir'), icon: Icon.Folder, onAction: handleChooseOutputDir })
+              ]
+            })
+          })
+        ]
+      : []
+
+  const restorePreviewEntries = restorePreview?.entries ?? []
+  const restoreGuideItems =
+    restorePreviewEntries.length === 0
+      ? [
+          ...(snapshotArchivePath && restoreTargetDir && restorePreview
+            ? [
+                List.Item({
+                  id: 'guide-restore-status',
+                  title: restorePreview.ok ? t('guideRestoreEmptyArchiveTitle') : t('guideRestoreCheckFailed'),
+                  subtitle: restorePreview.ok
+                    ? t('guideRestoreEmptyArchiveSubtitle')
+                    : resolveErrorMessage(restorePreview, t('toastPreviewFail')),
+                  icon: { source: restorePreview.ok ? Icon.Info : Icon.ExclamationMark },
+                  accessories: [{ tag: restorePreview.ok ? t('tagEmptyArchive') : t('tagCheckBlocked') }],
+                  actions: ActionPanel({
+                    title: t('actionPreviewRestore'),
+                    children: [
+                      Action({ title: t('actionPickSnapshot'), icon: Icon.Document, onAction: handlePickSnapshotArchive }),
+                      Action({
+                        title: t('actionPreviewRestore'),
+                        icon: Icon.ArrowClockwise,
+                        onAction: () => refreshRestorePreview(snapshotArchivePath, restoreTargetDir)
+                      })
+                    ]
+                  })
+                })
+              ]
+            : []),
+          List.Item({
+            id: 'guide-pick-snapshot',
+            title: t('actionPickSnapshot'),
+            subtitle: snapshotArchivePath
+              ? t('guideConfiguredPath', { path: snapshotArchivePath })
+              : t('guidePickSnapshotSubtitle'),
+            icon: { source: Icon.Document },
+            accessories: [{ tag: snapshotArchivePath ? t('tagConfigured') : t('tagNotConfigured') }],
+            actions: ActionPanel({
+              title: t('actionPickSnapshot'),
+              children: [
+                Action({ title: t('actionPickSnapshot'), icon: Icon.Document, onAction: handlePickSnapshotArchive })
+              ]
+            })
+          }),
+          List.Item({
+            id: 'guide-choose-restore-dir',
+            title: t('actionChooseRestoreDir'),
+            subtitle: restoreTargetDir
+              ? t('guideConfiguredPath', { path: restoreTargetDir })
+              : t('guideChooseRestoreDirSubtitle'),
+            icon: { source: Icon.Folder },
+            accessories: [{ tag: restoreTargetDir ? t('tagConfigured') : t('tagNotConfigured') }],
+            actions: ActionPanel({
+              title: t('actionChooseRestoreDir'),
+              children: [
+                Action({ title: t('actionChooseRestoreDir'), icon: Icon.Folder, onAction: handleChooseRestoreDir })
+              ]
+            })
+          })
+        ]
+      : []
+
+  const activeItems =
+    mode === 'backup'
+      ? (sources.length === 0 ? backupGuideItems : backupItems)
+      : (restorePreviewEntries.length === 0 ? restoreGuideItems : restoreItems)
   const conflictsCount = restorePreview?.conflicts.length ?? 0
 
   return List({
@@ -253,18 +367,59 @@ export function SystemBackupCommand() {
           : t('summaryRestore', { total: restorePreview?.entries.length ?? 0, conflicts: conflictsCount }),
       actions:
         mode === 'backup'
-          ? [
-              {
-                id: 'create-backup',
-                label: t('actionCreateSnapshot', { count: sources.length }),
-                title: t('actionCreateSnapshot', { count: sources.length }),
-                style: 'primary',
-                onAction: () => {
-                  void handleCreateSnapshot()
+          ? sources.length === 0
+            ? [
+                {
+                  id: 'add-dirs',
+                  label: t('actionAddDirs'),
+                  title: t('actionAddDirs'),
+                  style: 'primary',
+                  onAction: () => {
+                    void handleSelectBackupSources(true)
+                  }
+                },
+                {
+                  id: 'add-files',
+                  label: t('actionAddFiles'),
+                  title: t('actionAddFiles'),
+                  style: 'secondary',
+                  onAction: () => {
+                    void handleSelectBackupSources(false)
+                  }
                 }
-              },
-              outputDir && sources.length > 0
-                ? {
+              ]
+            : !outputDir
+              ? [
+                  {
+                    id: 'choose-output-dir',
+                    label: t('actionChooseOutputDir'),
+                    title: t('actionChooseOutputDir'),
+                    style: 'primary',
+                    onAction: () => {
+                      void handleChooseOutputDir()
+                    }
+                  },
+                  {
+                    id: 'add-dirs',
+                    label: t('actionAddDirs'),
+                    title: t('actionAddDirs'),
+                    style: 'secondary',
+                    onAction: () => {
+                      void handleSelectBackupSources(true)
+                    }
+                  }
+                ]
+              : [
+                  {
+                    id: 'create-backup',
+                    label: t('actionCreateSnapshot', { count: sources.length }),
+                    title: t('actionCreateSnapshot', { count: sources.length }),
+                    style: 'primary',
+                    onAction: () => {
+                      void handleCreateSnapshot()
+                    }
+                  },
+                  {
                     id: 'open-output',
                     label: t('actionOpenDir'),
                     title: t('actionOpenDir'),
@@ -273,37 +428,40 @@ export function SystemBackupCommand() {
                       void openDirectoryPath(outputDir)
                     }
                   }
-                : {
-                    id: 'add-files',
-                    label: t('actionAddFiles'),
-                    title: t('actionAddFiles'),
-                    style: 'secondary',
-                    onAction: () => {
-                      void handleSelectBackupSources(false)
-                    }
+                ]
+          : !snapshotArchivePath
+            ? [
+                {
+                  id: 'pick-snapshot',
+                  label: t('actionPickSnapshot'),
+                  title: t('actionPickSnapshot'),
+                  style: 'primary',
+                  onAction: () => {
+                    void handlePickSnapshotArchive()
                   }
-            ]
-          : [
-              {
-                id: 'execute-restore',
-                label: t('actionExecuteRestore'),
-                title: t('actionExecuteRestore'),
-                style: 'primary',
-                onAction: () => {
-                  void handleExecuteRestore()
+                },
+                {
+                  id: 'choose-restore-dir',
+                  label: t('actionChooseRestoreDir'),
+                  title: t('actionChooseRestoreDir'),
+                  style: 'secondary',
+                  onAction: () => {
+                    void handleChooseRestoreDir()
+                  }
                 }
-              },
-              snapshotArchivePath && restoreTargetDir
-                ? {
-                    id: 'rescan',
-                    label: t('actionPreviewRestore'),
-                    title: t('actionPreviewRestore'),
-                    style: 'secondary',
+              ]
+            : !restoreTargetDir
+              ? [
+                  {
+                    id: 'choose-restore-dir',
+                    label: t('actionChooseRestoreDir'),
+                    title: t('actionChooseRestoreDir'),
+                    style: 'primary',
                     onAction: () => {
-                      void refreshRestorePreview(snapshotArchivePath, restoreTargetDir)
+                      void handleChooseRestoreDir()
                     }
-                  }
-                : {
+                  },
+                  {
                     id: 'pick-snapshot',
                     label: t('actionPickSnapshot'),
                     title: t('actionPickSnapshot'),
@@ -312,7 +470,27 @@ export function SystemBackupCommand() {
                       void handlePickSnapshotArchive()
                     }
                   }
-            ]
+                ]
+              : [
+                  {
+                    id: 'execute-restore',
+                    label: t('actionExecuteRestore'),
+                    title: t('actionExecuteRestore'),
+                    style: 'primary',
+                    onAction: () => {
+                      void handleExecuteRestore()
+                    }
+                  },
+                  {
+                    id: 'rescan',
+                    label: t('actionPreviewRestore'),
+                    title: t('actionPreviewRestore'),
+                    style: 'secondary',
+                    onAction: () => {
+                      void refreshRestorePreview(snapshotArchivePath, restoreTargetDir)
+                    }
+                  }
+                ]
     }),
     workbenchPanel: {
       title: t('wbTitle'),
@@ -334,6 +512,32 @@ export function SystemBackupCommand() {
         ...(mode === 'backup'
           ? [
               {
+                id: 'bak-sources',
+                label: t('wbSourcesLabel'),
+                type: 'info' as const,
+                value: sources.length > 0 ? t('wbSourcesValue', { count: sources.length }) : t('notSelected'),
+                action: {
+                  label: t('actionAddDirs'),
+                  icon: Icon.Folder,
+                  onAction: () => {
+                    void handleSelectBackupSources(true)
+                  }
+                }
+              },
+              {
+                id: 'bak-output-dir',
+                label: t('metricOutputDir'),
+                type: 'info' as const,
+                value: outputDir || t('notSelected'),
+                action: {
+                  label: t('actionChooseOutputDir'),
+                  icon: Icon.Folder,
+                  onAction: () => {
+                    void handleChooseOutputDir()
+                  }
+                }
+              },
+              {
                 id: 'bak-sensitive-policy',
                 label: t('wbSensitiveLabel'),
                 type: 'select' as const,
@@ -347,7 +551,34 @@ export function SystemBackupCommand() {
                 ]
               }
             ]
-          : [])
+          : [
+              {
+                id: 'bak-snapshot-zip',
+                label: t('wbSnapshotLabel'),
+                type: 'info' as const,
+                value: snapshotArchivePath || t('notSelected'),
+                action: {
+                  label: t('actionPickSnapshot'),
+                  icon: Icon.Folder,
+                  onAction: () => {
+                    void handlePickSnapshotArchive()
+                  }
+                }
+              },
+              {
+                id: 'bak-restore-dir',
+                label: t('wbRestoreDirLabel'),
+                type: 'info' as const,
+                value: restoreTargetDir || t('notSelected'),
+                action: {
+                  label: t('actionChooseRestoreDir'),
+                  icon: Icon.Folder,
+                  onAction: () => {
+                    void handleChooseRestoreDir()
+                  }
+                }
+              }
+            ])
       ],
       previewCard: {
         title: t('wbCardTitle'),

@@ -69,6 +69,17 @@ export const HOST_API_REQUIREMENTS = Object.freeze([
     api: 'tool_media_capture_pause_resume',
     minAppVersion: Object.freeze({ windows: '1.3.2.0', macos: null }),
     pattern: /\btool_media_capture_(?:pause|resume)\b/
+  }),
+  Object.freeze({
+    api: 'browser_bookmarks_mutate',
+    // 写回引擎随 Windows 1.3.3.2 首发；macOS 尚未发布包含该接口的版本
+    minAppVersion: Object.freeze({ windows: '1.3.3.2', macos: null }),
+    pattern: /\bbrowser_bookmarks_mutate\b/
+  }),
+  Object.freeze({
+    api: 'browser_history_mutate',
+    minAppVersion: Object.freeze({ windows: '1.3.3.2', macos: null }),
+    pattern: /\bbrowser_history_mutate\b/
   })
 ])
 

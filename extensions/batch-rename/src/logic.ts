@@ -83,6 +83,7 @@ export function getForbiddenReason(): string {
 }
 
 export const RENAME_RULE_IDS: readonly RenameRuleType[] = [
+  'replace',
   'number',
   'number_cn',
   'number_roman',
@@ -97,6 +98,7 @@ export const RENAME_RULE_IDS: readonly RenameRuleType[] = [
 
 export function getRenameRulePresets(): Array<{ id: RenameRuleType; label: string; desc: string }> {
   return [
+    { id: 'replace', label: t('ruleReplaceLabel'), desc: t('ruleReplaceDesc') },
     { id: 'number', label: t('ruleNumberLabel'), desc: t('ruleNumberDesc') },
     { id: 'number_cn', label: t('ruleNumberCnLabel'), desc: t('ruleNumberCnDesc') },
     { id: 'number_roman', label: t('ruleNumberRomanLabel'), desc: t('ruleNumberRomanDesc') },
