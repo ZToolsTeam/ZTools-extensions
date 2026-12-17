@@ -73,7 +73,10 @@ test('每项操作都对应客户端真实存在的方法和参数', () => {
       assert.equal(inv.command, CANCEL_SHUTDOWN_COMMAND)
     } else {
       assert.equal(inv.kind, 'execute-action')
-      assert.equal(inv.actionKey, 'toggle-caffeinate')
+      assert.ok(
+        ['toggle-caffeinate', 'volume-mute', 'volume-up', 'volume-down'].includes(inv.actionKey),
+        `${item.id}: 宿主不支持 execute-action ${inv.actionKey}`
+      )
     }
     if (item.timeoutSeconds !== undefined) {
       assert.ok(Number.isInteger(item.timeoutSeconds) && item.timeoutSeconds >= 1 && item.timeoutSeconds <= MAX_SHUTDOWN_SECONDS)
@@ -89,9 +92,12 @@ test('每项操作都对应客户端真实存在的方法和参数', () => {
 test('调高 / 调低音量与休眠接到客户端真实存在的方法', async () => {
   const calls = []
   const hostOverride = {
-    dllplugin_call: async (payload) => {
-      calls.push(payload)
-      return { ok: true, success: true, action: payload.func }
+    system_execute_action: async (payload) => {
+      calls.push({ method: 'system_execute_action', payload })
+      if (payload.actionKey === 'volume-up') return { success: true, action: 'volume-up', state: { volume: 60 } }
+      if (payload.actionKey === 'volume-down') return { success: true, action: 'volume-down', state: { volume: 50 } }
+      if (payload.actionKey === 'volume-mute') return { success: true, action: 'volume-mute', state: { muted: true } }
+      return { success: true, action: payload.actionKey }
     },
     system_hibernate: async (payload) => {
       calls.push({ method: 'system_hibernate', payload })
@@ -100,15 +106,20 @@ test('调高 / 调低音量与休眠接到客户端真实存在的方法', async
   }
   const up = await executeSystemAction('volume-up', { hostOverride })
   assert.equal(up.success, true)
-  assert.equal(calls[0].plugin, 'SystemActionsPlugin')
-  assert.equal(normalize(calls[0].func), 'volumeup')
+  assert.equal(up.message, '系统音量已调至 60%')
+  assert.deepEqual(calls[0], { method: 'system_execute_action', payload: { actionKey: 'volume-up' } })
   const down = await executeSystemAction('volume-down', { hostOverride })
   assert.equal(down.success, true)
-  assert.equal(normalize(calls[1].func), 'volumedown')
+  assert.equal(down.message, '系统音量已调至 50%')
+  assert.deepEqual(calls[1], { method: 'system_execute_action', payload: { actionKey: 'volume-down' } })
+  const mute = await executeSystemAction('toggle-mute', { hostOverride })
+  assert.equal(mute.success, true)
+  assert.equal(mute.message, '系统音频已静音')
+  assert.deepEqual(calls[2], { method: 'system_execute_action', payload: { actionKey: 'volume-mute' } })
   const hib = await executeSystemAction('hibernate', { hostOverride })
   assert.equal(hib.success, true)
   assert.equal(hib.message, '已发送休眠指令')
-  assert.deepEqual(calls[2], { method: 'system_hibernate', payload: {} })
+  assert.deepEqual(calls[3], { method: 'system_hibernate', payload: {} })
 })
 
 test('锁屏调用 system_lock，防止熄屏只传宿主接受的参数并按返回状态提示', async () => {
@@ -145,7 +156,7 @@ test('切换隐藏文件按宿主返回的状态提示（回收站见界面测�
 
 test('[故障] 客户端调用抛错、返回失败结果时如实报错，不报成功', async () => {
   const thrown = await executeSystemAction('volume-up', {
-    hostOverride: { dllplugin_call: async () => { throw new Error('IPC 通道已关闭') } }
+    hostOverride: { system_execute_action: async () => { throw new Error('IPC 通道已关闭') } }
   })
   assert.equal(thrown.success, false)
   assert.equal(thrown.executed, false)
@@ -153,11 +164,11 @@ test('[故障] 客户端调用抛错、返回失败结果时如实报错，不�
 
   const failed = await executeSystemAction('toggle-mute', {
     hostOverride: {
-      dllplugin_call: async () => ({ ok: false, success: false, errorCode: 'ACTION_FAILED', error: 'ACTION_FAILED: 发送音量按键未得到确认' })
+      system_execute_action: async () => ({ ok: false, success: false, errorCode: 'ACTION_FAILED', error: 'ACTION_FAILED: 音频服务不可用' })
     }
   })
   assert.equal(failed.success, false)
-  assert.match(failed.message, /发送音量按键未得到确认/)
+  assert.match(failed.message, /音频服务不可用/)
 
   const rejected = await executeSystemAction('sleep', {
     hostOverride: {

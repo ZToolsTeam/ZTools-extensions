@@ -624,9 +624,8 @@ export function OcrCommand() {
       summaryText,
       actions: transport
         ? [
-            { id: 'ocr-add', title: t('actionAddImages'), icon: Icon.Plus, onAction: handleAddImages },
-            { id: 'ocr-clipboard', title: t('actionRecognizeClipboard'), icon: Icon.Clipboard, onAction: () => handleClipboard() },
-            { id: 'ocr-region', title: t('actionCaptureRegion'), icon: Icon.Camera, onAction: () => handleRegion() }
+            { id: 'ocr-region', title: t('actionCaptureRegion'), icon: Icon.Camera, style: 'primary' as const, onAction: () => handleRegion() },
+            { id: 'ocr-add', title: t('actionAddImages'), icon: Icon.Plus, style: 'secondary' as const, onAction: handleAddImages }
           ]
         : []
     },

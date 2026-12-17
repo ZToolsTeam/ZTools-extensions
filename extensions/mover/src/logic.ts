@@ -8,6 +8,7 @@ type DynamicBridge = ReturnType<typeof JSON.parse>;
  * 4. 迁移失败时，只有确认原目录仍完整、且目标位置是本次新建的，才删除复制到目标位置的内容；无法确认时不删除，如实提示手动检查
  */
 
+import { LocalStorage } from "@ztools/declarative-ui";
 import {
   callHostTransport,
   formatBytes,
@@ -83,11 +84,31 @@ export interface MovableFolderItem {
   isApproximate?: boolean;
 }
 
+export const MIGRATED_MAPPINGS_STORAGE_KEY = "mover_migrated_mappings";
+
+export interface MigratedMappingRecord {
+  sourcePath: string;
+  targetPath: string;
+  name: string;
+  category: MoverCategory;
+}
+
+export interface MigratedFolderItem {
+  id: string;
+  name: string;
+  sourcePath: string;
+  targetPath: string;
+  category: MoverCategory;
+  categoryName: string;
+  sizeBytes: number;
+}
+
 export interface MoverSnapshot {
   cDriveTotalBytes: number;
   cDriveFreeBytes: number;
   targetDrives: TargetDriveOption[];
   folders: MovableFolderItem[];
+  migratedFolders: MigratedFolderItem[];
   totalMovableBytes: number;
   error?: string;
 }
@@ -116,9 +137,74 @@ export function createEmptyMoverSnapshot(error?: string): MoverSnapshot {
     cDriveFreeBytes: 0,
     targetDrives: [],
     folders: [],
+    migratedFolders: [],
     totalMovableBytes: 0,
     ...(error ? { error } : {})
   };
+}
+
+export async function loadMigratedMappings(): Promise<MigratedMappingRecord[]> {
+  try {
+    const raw = await LocalStorage.getItem<unknown>(MIGRATED_MAPPINGS_STORAGE_KEY);
+    if (!Array.isArray(raw)) return [];
+    const out: MigratedMappingRecord[] = [];
+    const seen = new Set<string>();
+    for (const entry of raw) {
+      if (!entry || typeof entry !== "object") continue;
+      const rec = entry as Record<string, unknown>;
+      const sourcePath = trimTrailingSeparators(String(rec.sourcePath || ""));
+      const targetPath = trimTrailingSeparators(String(rec.targetPath || ""));
+      if (!sourcePath) continue;
+      const key = normalizeWinPath(sourcePath);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      const name = String(rec.name || sourcePath.split(/[\\/]/).pop() || sourcePath);
+      const category = (typeof rec.category === "string" ? rec.category : "custom") as MoverCategory;
+      out.push({ sourcePath, targetPath, name, category });
+    }
+    return out;
+  } catch (err) {
+    console.warn("[mover] loadMigratedMappings failed:", err);
+    return [];
+  }
+}
+
+async function saveMigratedMappings(records: MigratedMappingRecord[]): Promise<void> {
+  try {
+    await LocalStorage.setItem(MIGRATED_MAPPINGS_STORAGE_KEY, records);
+  } catch (err) {
+    console.warn("[mover] saveMigratedMappings failed:", err);
+  }
+}
+
+async function recordMigratedMappings(newRecords: MigratedMappingRecord[]): Promise<void> {
+  if (newRecords.length === 0) return;
+  const existing = await loadMigratedMappings();
+  const byPath = new Map<string, MigratedMappingRecord>();
+  for (const rec of existing) {
+    byPath.set(normalizeWinPath(rec.sourcePath), rec);
+  }
+  for (const rec of newRecords) {
+    const cleanSource = trimTrailingSeparators(rec.sourcePath);
+    if (!cleanSource) continue;
+    byPath.set(normalizeWinPath(cleanSource), {
+      sourcePath: cleanSource,
+      targetPath: trimTrailingSeparators(rec.targetPath),
+      name: rec.name || cleanSource.split(/[\\/]/).pop() || cleanSource,
+      category: rec.category
+    });
+  }
+  await saveMigratedMappings(Array.from(byPath.values()));
+}
+
+async function removeMigratedMapping(sourcePath: string): Promise<void> {
+  const targetKey = normalizeWinPath(sourcePath);
+  if (!targetKey) return;
+  const existing = await loadMigratedMappings();
+  const filtered = existing.filter((rec) => normalizeWinPath(rec.sourcePath) !== targetKey);
+  if (filtered.length !== existing.length) {
+    await saveMigratedMappings(filtered);
+  }
 }
 
 function trimTrailingSeparators(value: string): string {
@@ -268,14 +354,71 @@ export async function fetchMoverSnapshot(hostBridge?: DynamicBridge): Promise<Mo
       })
     );
     let folders = scanned.filter((item): item is MovableFolderItem => item !== null);
-    if (folders.length > 0) {
+    const savedMappings = await loadMigratedMappings();
+    const mappingByPath = new Map(savedMappings.map((m) => [normalizeWinPath(m.sourcePath), m]));
+    const candidateByPath = new Map(candidateDefs.map((d) => [normalizeWinPath(d.sourcePath), d]));
+    const scannedByPath = new Map(folders.map((f) => [normalizeWinPath(f.sourcePath), f]));
+
+    const checkPathMap = new Map<string, string>();
+    for (const f of folders) checkPathMap.set(normalizeWinPath(f.sourcePath), f.sourcePath);
+    for (const d of candidateDefs) {
+      if (/^c:[\\/]/i.test(d.sourcePath)) {
+        const key = normalizeWinPath(d.sourcePath);
+        if (!checkPathMap.has(key)) checkPathMap.set(key, d.sourcePath);
+      }
+    }
+    for (const m of savedMappings) {
+      const key = normalizeWinPath(m.sourcePath);
+      if (!checkPathMap.has(key)) checkPathMap.set(key, m.sourcePath);
+    }
+
+    const migratedFolders: MigratedFolderItem[] = [];
+    if (checkPathMap.size > 0) {
       const states = await readSourceStates(
-        folders.map((f) => f.sourcePath),
+        Array.from(checkPathMap.values()),
         hostBridge,
         { skipSize: true }
       );
       if (states.ok) {
         folders = folders.filter((f) => states.map.get(normalizeWinPath(f.sourcePath))?.isJunction !== true);
+        const migratedSeen = new Set<string>();
+        for (const [normPath, state] of states.map.entries()) {
+          if (state.isJunction !== true) continue;
+          if (!/^c:[\\/]/i.test(state.sourcePath)) continue;
+          if (migratedSeen.has(normPath)) continue;
+          migratedSeen.add(normPath);
+
+          const cand = candidateByPath.get(normPath);
+          const scannedItem = scannedByPath.get(normPath);
+          const saved = mappingByPath.get(normPath);
+          const category = cand?.category ?? saved?.category ?? "custom";
+          const categoryName =
+            cand?.categoryName ??
+            (getMoverCategories().find((c) => c.id === category)?.name || t("catCustomName"));
+          const name =
+            cand?.name ??
+            saved?.name ??
+            (state.name || state.sourcePath.split(/[\\/]/).pop() || state.sourcePath);
+          const id = cand?.id ?? buildCustomFolderId(state.sourcePath);
+          const targetPath = trimTrailingSeparators(state.targetPath || saved?.targetPath || "");
+          const sizeBytes = scannedItem?.sizeBytes ?? state.sizeBytes ?? 0;
+
+          migratedFolders.push({
+            id,
+            name,
+            sourcePath: state.sourcePath,
+            targetPath,
+            category,
+            categoryName,
+            sizeBytes
+          });
+        }
+
+        const activeJunctionKeys = new Set(migratedFolders.map((m) => normalizeWinPath(m.sourcePath)));
+        const survivingMappings = savedMappings.filter((m) => activeJunctionKeys.has(normalizeWinPath(m.sourcePath)));
+        if (survivingMappings.length !== savedMappings.length) {
+          await saveMigratedMappings(survivingMappings);
+        }
       }
     }
     return {
@@ -283,6 +426,7 @@ export async function fetchMoverSnapshot(hostBridge?: DynamicBridge): Promise<Mo
       cDriveFreeBytes: cDrive?.availableBytes || 0,
       targetDrives,
       folders,
+      migratedFolders,
       totalMovableBytes: folders.reduce((acc, item) => acc + item.sizeBytes, 0),
       ...(volumeResult.error ? { error: volumeResult.error } : {})
     };
@@ -388,6 +532,27 @@ function computeCommonParentDir(paths: string[]): string {
   return common.length === 1 ? `${common[0]}\\` : common.join("\\");
 }
 
+async function authorizeSourcePathsDialog(
+  paths: string[],
+  title: string,
+  mismatchError: string,
+  hostOverride?: DynamicBridge
+): Promise<{ ok: boolean; canceled?: boolean; error?: string }> {
+  const defaultPath = computeCommonParentDir(paths);
+  const picked = await callHostTransport<{ canceled?: boolean; folderPath?: string }>(
+    "window_show_select_folder_dialog",
+    { title, defaultPath },
+    hostOverride
+  );
+  if (!picked.ok) return { ok: false, error: resolveErrorMessage(picked, t("errOpenFolderDialog")) };
+  if (picked.data?.canceled) return { ok: false, canceled: true };
+  const folder = String(picked.data?.folderPath || "");
+  if (!folder || !paths.every((p) => isSameOrInside(p, folder))) {
+    return { ok: false, error: mismatchError };
+  }
+  return { ok: true };
+}
+
 /**
  * 让用户在系统窗口里选择源目录的共同父目录（或覆盖全部勾选目录的上级目录），授权插件对原目录执行迁移与建立联接
  */
@@ -397,19 +562,32 @@ export async function authorizeMoveSources(
 ): Promise<{ ok: boolean; canceled?: boolean; error?: string }> {
   const list = (items || []).filter(Boolean);
   if (list.length === 0) return { ok: false, error: t("errSelectFolderFirst") };
-  const defaultPath = computeCommonParentDir(list.map((item) => item.sourcePath));
-  const picked = await callHostTransport<{ canceled?: boolean; folderPath?: string }>(
-    "window_show_select_folder_dialog",
-    { title: t("authorizeSourceDialogTitle", { defaultPath }), defaultPath },
+  const paths = list.map((item) => item.sourcePath);
+  const defaultPath = computeCommonParentDir(paths);
+  return authorizeSourcePathsDialog(
+    paths,
+    t("authorizeSourceDialogTitle", { defaultPath }),
+    t("errAuthorizeSourceMismatch", { defaultPath }),
     hostOverride
   );
-  if (!picked.ok) return { ok: false, error: resolveErrorMessage(picked, t("errOpenFolderDialog")) };
-  if (picked.data?.canceled) return { ok: false, canceled: true };
-  const folder = String(picked.data?.folderPath || "");
-  if (!folder || !list.every((item) => isSameOrInside(item.sourcePath, folder))) {
-    return { ok: false, error: t("errAuthorizeSourceMismatch", { defaultPath }) };
-  }
-  return { ok: true };
+}
+
+/**
+ * 迁回原位前授权原目录（目录联接所在位置）写入权限
+ */
+export async function authorizeRestoreSource(
+  item: Pick<MigratedFolderItem, "sourcePath">,
+  hostOverride?: DynamicBridge
+): Promise<{ ok: boolean; canceled?: boolean; error?: string }> {
+  if (!item?.sourcePath) return { ok: false, error: t("errRestorePathMissing") };
+  const paths = [item.sourcePath];
+  const defaultPath = computeCommonParentDir(paths);
+  return authorizeSourcePathsDialog(
+    paths,
+    t("authorizeRestoreDialogTitle", { defaultPath }),
+    t("errAuthorizeRestoreMismatch", { defaultPath }),
+    hostOverride
+  );
 }
 
 /**
@@ -435,11 +613,19 @@ export async function authorizeMoveTarget(
   return { ok: true };
 }
 
+interface SourceStateEntry {
+  isJunction: boolean;
+  sourcePath: string;
+  targetPath: string;
+  name: string;
+  sizeBytes: number;
+}
+
 interface SourceStates {
   ok: boolean;
   error?: string;
-  /** 规范化路径 → 是否已是目录联接；不在表中表示目录不存在或读取不到 */
-  map: Map<string, { isJunction: boolean }>;
+  /** 规范化路径 → 原目录状态；不在表中表示目录不存在或读取不到 */
+  map: Map<string, SourceStateEntry>;
 }
 
 /** 通过客户端读取原目录状态（存在与否、是否已经是目录联接） */
@@ -463,10 +649,17 @@ async function readSourceStates(
   }
   const list = Array.isArray(res.data?.items) ? res.data.items : Array.isArray(res.data?.candidates) ? res.data.candidates : null;
   if (!list) return { ok: false, error: t("errInvalidHostFormat"), map: new Map() };
-  const map = new Map<string, { isJunction: boolean }>();
+  const map = new Map<string, SourceStateEntry>();
   for (const entry of list) {
     if (entry && typeof entry.sourcePath === "string") {
-      map.set(normalizeWinPath(entry.sourcePath), { isJunction: entry.isJunction === true });
+      const cleanSource = trimTrailingSeparators(entry.sourcePath);
+      map.set(normalizeWinPath(cleanSource), {
+        isJunction: entry.isJunction === true,
+        sourcePath: cleanSource,
+        targetPath: typeof entry.targetPath === "string" ? trimTrailingSeparators(entry.targetPath) : "",
+        name: typeof entry.name === "string" ? entry.name.trim() : "",
+        sizeBytes: typeof entry.sizeBytes === "number" && Number.isFinite(entry.sizeBytes) ? entry.sizeBytes : 0
+      });
     }
   }
   return { ok: true, map };
@@ -603,13 +796,59 @@ export async function executeDirectoryMove(
     stopped = true;
   }
 
-  const movedCount = results.filter((r) => r.status === "moved").length;
+  const movedItems = results
+    .filter((r) => r.status === "moved")
+    .map((r) => {
+      const matched = items.find((i) => normalizeWinPath(i.sourcePath) === normalizeWinPath(r.sourcePath));
+      return {
+        sourcePath: r.sourcePath,
+        targetPath: r.destinationPath,
+        name: r.name,
+        category: matched?.category ?? ("custom" as MoverCategory)
+      };
+    });
+  await recordMigratedMappings(movedItems);
+
+  const movedCount = movedItems.length;
   return {
     ok: movedCount > 0 && results.every((r) => r.status === "moved"),
     movedCount,
     freedBytes,
     message: summarizeMoveResults(results, root, freedBytes),
     results
+  };
+}
+
+/**
+ * 调用宿主 MoverPlugin.restore 原语，将已迁移的目录联接迁回原位。
+ */
+export async function restoreMigratedFolder(
+  item: Pick<MigratedFolderItem, "name" | "sourcePath">,
+  hostOverride?: DynamicBridge
+): Promise<{ ok: boolean; message: string }> {
+  const sourcePath = trimTrailingSeparators(item?.sourcePath || "");
+  if (!sourcePath) {
+    return { ok: false, message: t("errRestorePathMissing") };
+  }
+  const res = await invokePluginService<DynamicBridge>(
+    DLL_PLUGIN_NAME,
+    "restore",
+    { sourcePath },
+    hostOverride
+  );
+  if (res.ok && res.data?.ok !== false && res.data?.success !== false) {
+    await removeMigratedMapping(sourcePath);
+    return {
+      ok: true,
+      message: t("restoreSuccessMessage", {
+        name: item.name || sourcePath.split(/[\\/]/).pop() || sourcePath,
+        sourcePath
+      })
+    };
+  }
+  return {
+    ok: false,
+    message: resolveErrorMessage(res.error ? res : res.data, t("errRestoreFailed"))
   };
 }
 

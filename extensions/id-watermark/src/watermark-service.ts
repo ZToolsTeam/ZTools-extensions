@@ -16,12 +16,13 @@ export function formatWatermarkDate(now = new Date()): string {
 
 export function resolveTemplate(
   rawText: string,
-  businessName = t('defaultBusiness'),
+  businessName = '',
   fixedDate?: string
 ): string {
   const dateStr = fixedDate || formatWatermarkDate()
   return String(rawText ?? '')
     .replace(/\{(?:业务名|business|房屋地址|项目\/招投标名称|date)\}/g, token => token === '{date}' ? dateStr : businessName)
+    .replace(/\s{2,}/g, ' ')
     .trim()
 }
 
@@ -105,7 +106,7 @@ export function validateImageBufferHeader(bytes: Uint8Array): {
 
 export function wrapWatermarkLines(text: string, maxCharsPerLine = 24): string[] {
   const clean = String(text ?? '').trim()
-  if (!clean) return [t('defaultWrapFallback')]
+  if (!clean) return []
   const chars = Array.from(clean)
   if (chars.length <= maxCharsPerLine) {
     return [clean]

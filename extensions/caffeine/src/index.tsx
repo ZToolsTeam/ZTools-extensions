@@ -113,11 +113,16 @@ export function CaffeineCommand(props: { featureCode?: string; hostOverride?: un
   const filteredPresets = useMemo<CaffeinePreset[]>(() => {
     const q = searchText.trim().toLowerCase()
     const presets = getCaffeinePresets()
-    const matched: CaffeinePreset[] = presets.filter(
-      p => !q || `${p.title} ${p.subtitle} ${p.minutes}`.toLowerCase().includes(q)
-    )
-    const modeLabel = mode === 'system' ? t('summaryModeSystem') : t('summaryModeDisplay')
     const parsed = parseCaffeineInput(searchText)
+    const matched: CaffeinePreset[] = presets.filter((p) => {
+      if (!q) return true
+      const aliases = p.minutes > 0 ? `${p.minutes}m ${p.minutes / 60}h` : ''
+      if (`${p.title} ${p.subtitle} ${p.minutes} ${aliases}`.toLowerCase().includes(q)) {
+        return true
+      }
+      return parsed !== null && p.minutes === parsed.minutes
+    })
+    const modeLabel = mode === 'system' ? t('summaryModeSystem') : t('summaryModeDisplay')
 
     const customItems: CaffeinePreset[] = []
 
@@ -214,7 +219,25 @@ export function CaffeineCommand(props: { featureCode?: string; hostOverride?: un
           ...(status.active && !activePresetVisible ? [{ id: 'stop', title: t('stopAction'), onAction: () => perform(() => stopCaffeineSession(props.hostOverride)) }] : []),
           ...(statusError ? [{ id: 'retry', title: t('retryAction'), onAction: () => refresh() }] : [])
         ]
-      }}>
+      }}
+      actions={
+        filteredPresets.length === 0 && searchText.trim().length > 0 ? (
+          <ActionPanel>
+            <Action
+              title={t('clearSearchAction')}
+              icon={Icon.XMarkCircle}
+              onAction={() => setSearchText('')}
+            />
+          </ActionPanel>
+        ) : undefined
+      }>
+      {filteredPresets.length === 0 ? (
+        <List.EmptyView
+          icon={Icon.Clock}
+          title={t('emptySearchTitle')}
+          description={t('emptySearchSubtitle')}
+        />
+      ) : (
       <List.Section title={t('sectionTitle')} subtitle={t('sectionSubtitle')}>
         {filteredPresets.map(preset => {
           const isCurrentActive = status.active && status.durationMinutes === preset.minutes
@@ -241,6 +264,7 @@ export function CaffeineCommand(props: { featureCode?: string; hostOverride?: un
           )
         })}
       </List.Section>
+      )}
     </List>
   )
 }

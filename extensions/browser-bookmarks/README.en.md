@@ -15,7 +15,7 @@ Read-only aggregation of web bookmarks across local browser profiles; search by 
 
 ## Platforms & Requirements
 
-- Supported: Windows, macOS
+- Supported: Windows (macOS version not yet available)
 - Requires client version 1.1.8.5 or later.
 
 ## Network & Data

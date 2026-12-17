@@ -44,6 +44,13 @@ export type RecordMode = 'fullscreen' | 'window' | 'region'
 export type RecordFps = '15' | '30' | '60'
 export type RecordFormat = 'mp4' | 'webm' | 'gif'
 export type RecordCountdownSec = 0 | 3 | 5
+/** 录制画面鼠标特效三档：关闭 / 仅点击特效 / 光圈 + 点击特效 */
+export type RecordCursorFx = 'off' | 'clicks' | 'all'
+/** 宿主 tool_media_capture_start 的 cursorEffects 参数结构 */
+export interface RecordCursorEffectsParam {
+  highlight: boolean
+  clicks: boolean
+}
 export type RecordStartState = 'selecting' | 'armed' | 'recording'
 export type RecordSessionState =
   | 'selecting'
@@ -72,6 +79,11 @@ export const RECORD_FPS_OPTIONS: ReadonlyArray<{ value: RecordFps; label: string
 export const RECORD_MODE_VALUES: readonly RecordMode[] = ['fullscreen', 'window', 'region']
 export const RECORD_FORMAT_VALUES: readonly RecordFormat[] = ['mp4', 'webm', 'gif']
 export const RECORD_COUNTDOWN_VALUES: readonly RecordCountdownSec[] = [0, 3, 5]
+export const RECORD_CURSOR_FX_VALUES: readonly RecordCursorFx[] = ['off', 'clicks', 'all']
+/** 鼠标特效默认档位：光圈 + 点击特效 */
+export const DEFAULT_RECORD_CURSOR_FX: RecordCursorFx = 'all'
+/** media.capture 声明支持鼠标特效的可选扩展名（能力探测，不依赖宿主版本号） */
+export const CURSOR_EFFECTS_EXTENSION = 'cursor-effects'
 export const ACTIVE_RECORD_STATES: readonly RecordSessionState[] = [
   'selecting',
   'armed',
@@ -124,6 +136,36 @@ export function getRecordCountdownOptions(): ReadonlyArray<{ value: string; labe
   ]
 }
 
+export function getRecordCursorFxOptions(): ReadonlyArray<{ value: RecordCursorFx; label: string }> {
+  return [
+    { value: 'off', label: t('cursorFxOff') },
+    { value: 'clicks', label: t('cursorFxClicks') },
+    { value: 'all', label: t('cursorFxAll') }
+  ]
+}
+
+/** 将宿主稳定错误码映射为当前语言的鼠标特效未生效原因（未知码返回通用原因） */
+export function getCursorFxErrorReason(code: unknown): string {
+  const key = typeof code === 'string' ? code.trim().toUpperCase() : ''
+  switch (key) {
+    case 'CURSOR_FX_HELPER_MISSING':
+      return t('cursorFxReasonHelperMissing')
+    case 'CURSOR_FX_TRACKER_FAILED':
+      return t('cursorFxReasonTrackerFailed')
+    case 'CURSOR_FX_TRACKER_EXITED':
+      return t('cursorFxReasonTrackerExited')
+    case 'CURSOR_FX_COMPOSITOR_UNSUPPORTED':
+      return t('cursorFxReasonCompositorUnsupported')
+    default:
+      return t('cursorFxReasonUnknown')
+  }
+}
+
+/** 组装「本次录制鼠标特效未生效」提示文案 */
+export function getCursorFxInactiveMessage(code: unknown): string {
+  return t('cursorFxInactiveToast', { reason: getCursorFxErrorReason(code) })
+}
+
 export function getRecordModeLabel(mode: RecordMode): string {
   if (mode === 'window') return t('modeWindow')
   if (mode === 'region') return t('modeRegion')
@@ -162,6 +204,8 @@ export const SAVE_DIR_STORAGE_KEY = 'record_save_dir_v1'
 export const HIDE_WINDOW_STORAGE_KEY = 'record_hide_window_v1'
 /** 开始前倒计时秒数的持久化键（允许 0 | 3 | 5，默认 0） */
 export const COUNTDOWN_STORAGE_KEY = 'record_countdown_v1'
+/** 录制画面鼠标特效档位的持久化键（允许 off | clicks | all，默认 all） */
+export const CURSOR_FX_STORAGE_KEY = 'record_cursor_fx_v1'
 
 /** 读取上次经目录选择框授权的保存目录（无宿主存储或未设置时返回空串） */
 export async function loadSavedRecordDir(): Promise<string> {
@@ -236,6 +280,47 @@ export async function persistCountdownSetting(sec: RecordCountdownSec): Promise<
   }
 }
 
+/** 将未知输入归一化为合法的鼠标特效档位，非法值（含 null / undefined / 数字 / 空串）回退默认 all */
+export function normalizeCursorFx(raw: unknown): RecordCursorFx {
+  if (typeof raw !== 'string') return DEFAULT_RECORD_CURSOR_FX
+  const trimmed = raw.trim()
+  return (RECORD_CURSOR_FX_VALUES as readonly string[]).includes(trimmed)
+    ? (trimmed as RecordCursorFx)
+    : DEFAULT_RECORD_CURSOR_FX
+}
+
+/** 读取「鼠标特效」档位配置（默认 all） */
+export async function loadCursorFxSetting(): Promise<RecordCursorFx> {
+  try {
+    const raw = await LocalStorage.getItem<unknown>(CURSOR_FX_STORAGE_KEY)
+    return normalizeCursorFx(raw)
+  } catch (err) {
+    void err
+    return DEFAULT_RECORD_CURSOR_FX
+  }
+}
+
+/** 持久化「鼠标特效」档位配置 */
+export async function persistCursorFxSetting(fx: RecordCursorFx): Promise<void> {
+  try {
+    await LocalStorage.setItem(CURSOR_FX_STORAGE_KEY, normalizeCursorFx(fx))
+  } catch (err) {
+    void err
+  }
+}
+
+/** 能力探测：宿主 media.capture 声明了 cursor-effects 可选扩展才允许传 cursorEffects（老宿主会拒绝未知字段） */
+export function isCursorEffectsSupported(snapshot: ToolRuntimeCapabilitiesSnapshot | null | undefined): boolean {
+  return hasCapabilityExtension(snapshot, 'media.capture', CURSOR_EFFECTS_EXTENSION)
+}
+
+/** 档位映射为宿主 cursorEffects 参数；off 返回 null 表示不传该字段 */
+export function buildCursorEffectsParam(fx: unknown): RecordCursorEffectsParam | null {
+  const normalized = normalizeCursorFx(fx)
+  if (normalized === 'off') return null
+  return { highlight: normalized === 'all', clicks: true }
+}
+
 const RECORDING_FILE_REGEX = /\.(?:mp4|webm|gif)$/i
 const RECORDING_SCAN_LIMIT = 200
 
@@ -278,6 +363,8 @@ export interface RecordSessionInfo {
   bytesWritten: number | null
   includeSystemAudio?: boolean
   includeMicrophone?: boolean
+  cursorEffectsActive?: boolean
+  cursorEffectsError?: string
 }
 
 export interface RecordCaptureControls {
@@ -296,6 +383,10 @@ export interface RecordSessionConfig {
   includeMicrophone: boolean
   saveDir?: string
   controls?: RecordCaptureControls
+  /** 鼠标特效档位（缺省按默认 all 处理，仅在宿主支持时生效） */
+  cursorFx?: RecordCursorFx
+  /** 宿主是否声明 media.capture 的 cursor-effects 扩展；非 true 时绝不传 cursorEffects */
+  cursorEffectsSupported?: boolean
 }
 
 export interface RecordActionResult {
@@ -348,6 +439,8 @@ export interface RecordProgressEvent {
   includeMicrophone?: boolean
   message?: string
   errorCode?: string
+  cursorEffectsActive?: boolean
+  cursorEffectsError?: string
 }
 
 export interface RecordProbeSummary {
@@ -584,6 +677,8 @@ export function parseRecordProgressEvent(raw: unknown): RecordProgressEvent | nu
   const includeMicrophone = readOptionalBoolean(rec, 'includeMicrophone')
   const message = readOptionalNonEmptyString(rec, 'message')
   const errorCode = readOptionalNonEmptyString(rec, 'errorCode')
+  const cursorEffectsActive = readOptionalBoolean(rec, 'cursorEffectsActive')
+  const cursorEffectsError = readOptionalNonEmptyString(rec, 'cursorEffectsError')
 
   return {
     taskId,
@@ -596,7 +691,9 @@ export function parseRecordProgressEvent(raw: unknown): RecordProgressEvent | nu
     ...(includeSystemAudio !== undefined ? { includeSystemAudio } : {}),
     ...(includeMicrophone !== undefined ? { includeMicrophone } : {}),
     ...(message ? { message } : {}),
-    ...(errorCode ? { errorCode } : {})
+    ...(errorCode ? { errorCode } : {}),
+    ...(cursorEffectsActive !== undefined ? { cursorEffectsActive } : {}),
+    ...(cursorEffectsError ? { cursorEffectsError } : {})
   }
 }
 
@@ -696,6 +793,8 @@ export function parseSessions(raw: unknown): RecordSessionInfo[] {
     const bytesVal = parseFiniteNumber(s.bytesWritten)
     const includeSystemAudio = readOptionalBoolean(s, 'includeSystemAudio')
     const includeMicrophone = readOptionalBoolean(s, 'includeMicrophone')
+    const cursorEffectsActive = readOptionalBoolean(s, 'cursorEffectsActive')
+    const cursorEffectsError = readOptionalNonEmptyString(s, 'cursorEffectsError')
     out.push({
       id: taskId,
       taskId,
@@ -707,7 +806,9 @@ export function parseSessions(raw: unknown): RecordSessionInfo[] {
       durationMs: durationVal !== null && durationVal >= 0 ? Math.round(durationVal) : null,
       bytesWritten: bytesVal !== null && bytesVal >= 0 ? Math.round(bytesVal) : null,
       ...(includeSystemAudio !== undefined ? { includeSystemAudio } : {}),
-      ...(includeMicrophone !== undefined ? { includeMicrophone } : {})
+      ...(includeMicrophone !== undefined ? { includeMicrophone } : {}),
+      ...(cursorEffectsActive !== undefined ? { cursorEffectsActive } : {}),
+      ...(cursorEffectsError ? { cursorEffectsError } : {})
     })
   }
   return out
@@ -1020,6 +1121,11 @@ export async function startScreenRecording(
         controlsPayload.countdownSec = normalizeCountdownSec(config.controls.countdownSec)
       }
       params.controls = controlsPayload
+    }
+    // 仅在宿主能力探测明确支持且档位非 off 时附带 cursorEffects，否则绝不传该字段（老宿主拒绝未知字段）
+    if (config.cursorEffectsSupported === true) {
+      const cursorEffects = buildCursorEffectsParam(config.cursorFx)
+      if (cursorEffects) params.cursorEffects = cursorEffects
     }
 
     const res = await callHostTransport<unknown>('tool_media_capture_start', params, hostOverride)

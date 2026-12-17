@@ -496,12 +496,6 @@ export function CurlHttpCommand() {
           style: 'secondary',
           onAction: () => handleOpenEditorForm(),
         },
-        {
-          id: 'load-clipboard',
-          title: t('action.loadClipboard'),
-          style: 'secondary',
-          onAction: () => void handleLoadClipboard(),
-        },
       ]
     : [
         {

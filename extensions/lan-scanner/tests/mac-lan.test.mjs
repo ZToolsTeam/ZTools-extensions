@@ -176,6 +176,10 @@ test('回归 [P2-#3]：宿主英文告警中英文本地化映射 + 超过 3 个
    '读取邻居 MAC 地址失败：arp timed out'
   )
   assert.equal(localizeScanWarning('已本地化的中文提示'), '已本地化的中文提示')
+  // 客户端 helper 与 ARP 回退都失败：英文原因整体本地化，不再露出 “network topology permission” 英文原文
+  const bothFailed = localizeScanWarning('Failed to read MAC addresses: Could not read device MAC addresses (both the network topology helper and the system ARP cache are unavailable); responding devices and ports are still listed, and you can enter a MAC address manually for Wake-on-LAN')
+  assert.match(bothFailed, /未能读取设备 MAC 地址/)
+  assert.doesNotMatch(bothFailed, /[A-Za-z]{5,} [a-z]{3,}/, '中文界面不夹带英文原文')
 
   assert.deepEqual(formatOpenPortsSummary([22, 80, 443]), { text: '端口 22, 80, 443' })
   assert.deepEqual(formatOpenPortsSummary([22, 80, 443, 445, 3389, 8080]), {

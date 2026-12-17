@@ -152,3 +152,31 @@ test('界面文案统一使用全角括号，不出现半角括号', async () =>
     }
   } finally { view.unmount() }
 })
+
+test('单项模式搜索 0 匹配时关闭详情栏并渲染 EmptyView，支持清空搜索与切至批量模式', async () => {
+  createHost()
+  const view = await mount(commands['mock-quick'])
+  try {
+    assert.equal(view.tree().props.isShowingDetail, true)
+    assert.equal(view.emptyView(), null)
+
+    await view.search('NO_SUCH_MOCK_FIELD_XYZ')
+    assert.equal(view.items().length, 0)
+    assert.equal(view.tree().props.isShowingDetail, false)
+    assert.ok(view.emptyView(), '单项 0 匹配时应渲染 List.EmptyView')
+    assert.equal(view.emptyView().props.title, '未找到匹配的测试数据字段')
+    assert.deepEqual(view.actions().map((a) => a.props.title), ['清空搜索词', '批量造数'])
+
+    await view.run(undefined, '清空搜索词')
+    assert.equal(view.tree().props.searchText, '')
+    assert.equal(view.items().length, 9)
+    assert.equal(view.tree().props.isShowingDetail, true)
+
+    await view.search('NO_SUCH_MOCK_FIELD_XYZ')
+    assert.equal(view.tree().props.isShowingDetail, false)
+    await view.run(undefined, '批量造数')
+    assert.equal(view.tree().props.searchBarAccessory.props.value, 'batch')
+    assert.equal(view.tree().props.searchText, '')
+    assert.equal(view.tree().props.isShowingDetail, true)
+  } finally { view.unmount() }
+})

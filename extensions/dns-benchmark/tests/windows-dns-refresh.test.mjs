@@ -191,3 +191,30 @@ test('回归 [P1-#1]：加载期顶栏显示检测中文案且不渲染空白下
   await settled()
   assert.equal(host.toasts.length, toastsBeforeUnmount, '卸载后迟到的测速报错绝不能弹出串台 Toast')
 })
+
+test('Windows：Enter 应用 DNS 与恢复 DHCP（列表动作、底栏按钮）都必须先确认，取消不调用宿主写接口', async () => {
+  const v = await open()
+  host.setConfirm(false)
+  await v.run(v.item('114dns'), v.actions(v.item('114dns'))[0].props.title); await settled()
+  assert.equal(calls('apply').length, 0, '取消后不得写入网卡 DNS')
+  const applyConfirm = host.confirms.at(-1)
+  assert.match(applyConfirm.title, /以太网/); assert.match(applyConfirm.message, /114\.114\.114\.114/)
+  assert.match(applyConfirm.message, /223\.5\.5\.5/, '确认内容应列出当前 DNS'); assert.equal(applyConfirm.primaryAction.style, 'destructive')
+  await v.run(v.item('alidns'), '恢复自动获取'); await settled()
+  await v.tree().props.filterBar.actions.find(a => a.id === 'reset-dhcp').onAction(); await settled()
+  assert.equal(calls('reset').length, 0, '取消后不得恢复 DHCP')
+  assert.equal(host.confirms.length, 3)
+  assert.ok(!host.toasts.some(t => String(t.style).toUpperCase() === 'SUCCESS'))
+  host.setConfirm(true)
+  await v.run(v.item('114dns'), v.actions(v.item('114dns'))[0].props.title); await settled()
+  assert.equal(calls('apply').length, 1); assert.deepEqual(calls('apply')[0][1].servers.slice(0, 1), ['114.114.114.114'])
+})
+
+test('Windows：超时节点直接拒绝应用，不弹确认也不写入', async () => {
+  host.ipc.dns_benchmark = (orig => async params => params.action === 'benchmark'
+    ? { success: true, domain: 'example.com', results: params.servers.map(server => ({ server, milliseconds: null, answers: [], error: 'ETIMEOUT' })) }
+    : orig(params))(host.ipc.dns_benchmark)
+  const v = await open()
+  await v.run(v.item('114dns'), v.actions(v.item('114dns'))[0].props.title); await settled()
+  assert.equal(host.confirms.length, 0); assert.equal(calls('apply').length, 0)
+})

@@ -39,11 +39,24 @@ test('输入为空：显示输入提示，不去翻译任何内置句子；显�
   const tree = view.tree()
   assert.equal(tree.type, 'List')
   assert.equal(tree.props.isShowingDetail, true)
-  assert.equal(tree.props.searchBarAccessory, undefined, '方向固定为中英互译，不再提供无效的语种下拉框')
+  assert.equal(tree.props.searchBarAccessory?.type, 'List.Dropdown')
+  assert.equal(tree.props.searchBarAccessory?.props?.value, 'auto')
+  assert.deepEqual(
+    tree.props.searchBarAccessory?.children?.map((c) => ({ title: c.props.title, value: c.props.value })),
+    [
+      { title: '自动', value: 'auto' },
+      { title: '在线', value: 'online' },
+      { title: 'AI', value: 'ai' },
+      { title: '离线', value: 'offline' }
+    ]
+  )
+  assert.match(tree.props.filterBar.props.summaryText, /自动/)
   assert.equal(/[\u{1F300}-\u{1FAFF}]/u.test(view.text()), false)
 
   const empty = view.item('translation-empty')
   assert.match(empty.props.title, /输入中文或英文/)
+  assert.deepEqual(view.actions(empty).slice(0, 3).map((a) => a.props.title), ['翻译剪贴板', '开始划词', '翻译选中文本'])
+  assert.deepEqual(view.actions(empty)[1].props.shortcut, { modifiers: ['ctrl'], key: 'enter' })
   assert.equal(translateCalls().length, 0)
   assert.equal(view.text().includes('quarterly financial report'), false)
 
@@ -325,5 +338,75 @@ test('[异常与取消] 「开始划词」取消时静默恢复；超时/不支�
   await tick(5)
   assert.equal(host.lastToast().title, '未检测到外部选中文本')
   assert.throws(() => view.item('translation-result'))
+  view.unmount()
+})
+
+test('引擎切换下拉框：在空态、结果态、失败态持续可见；切换后同步宿主配置并重译当前文本（含 en-US 本地化）', async () => {
+  installTranslator()
+  let currentMode = 'auto'
+  host.ipc.translator_get_config = async () => ({ mode: currentMode })
+  host.ipc.translator_set_config = async ({ mode }) => {
+    currentMode = mode
+    return { mode: currentMode }
+  }
+
+  const view = await mount(TranslatorCommand, host)
+  await tick(10)
+
+  // 空态切换引擎不触发翻译，summaryIdle 动态反映当前模式
+  const accessory = () => view.tree().props.searchBarAccessory
+  assert.equal(accessory().type, 'List.Dropdown')
+  await accessory().props.onChange('online')
+  await tick(10)
+
+  assert.equal(currentMode, 'online')
+  assert.equal(accessory().props.value, 'online')
+  assert.match(view.tree().props.filterBar.props.summaryText, /在线/)
+  assert.equal(host.lastToast().title, '已切换翻译模式：在线')
+  assert.equal(translateCalls().length, 0)
+
+  // 有输入文本时切换引擎：先落盘模式，再重新翻译，结果态与失败态均保留下拉框与 ActionPanel
+  await view.search('meeting')
+  await waitTranslate()
+  assert.equal(accessory().type, 'List.Dropdown')
+  assert.ok(view.actions(view.item('translation-result')).length > 0)
+
+  const callsBefore = translateCalls().length
+  await accessory().props.onChange('ai')
+  await tick(10)
+  assert.equal(currentMode, 'ai')
+  assert.equal(accessory().props.value, 'ai')
+  assert.equal(host.lastToast().title, '已切换翻译模式：AI')
+  assert.equal(translateCalls().length, callsBefore + 1)
+
+  const setIdx = host.ipcCalls.findLastIndex(([m, p]) => m === 'translator_set_config' && p?.mode === 'ai')
+  const transIdx = host.ipcCalls.findLastIndex(([m]) => m === 'translator_translate')
+  assert.ok(setIdx >= 0 && transIdx > setIdx, 'translator_set_config 必须在重译前完成')
+
+  // 失败态仍保留 searchBarAccessory 与 ActionPanel
+  await view.search('unknown-failure-input')
+  await waitTranslate()
+  const failed = view.item('translation-failed')
+  assert.equal(accessory().type, 'List.Dropdown')
+  assert.deepEqual(view.actions(failed).map((a) => a.props.title), ['重新翻译', '复制原文'])
+
+  // en-US 语言下零中文且无彩色 Emoji，summaryIdle 反映当前模式
+  await view.search('')
+  await tick(5)
+  host.setLocale('en-US')
+  try {
+    await tick(5)
+    const enTree = view.tree()
+    assert.equal(enTree.props.searchBarAccessory.type, 'List.Dropdown')
+    assert.deepEqual(
+      enTree.props.searchBarAccessory.children.map((c) => c.props.title),
+      ['Auto', 'Online', 'AI', 'Offline']
+    )
+    assert.match(enTree.props.filterBar.props.summaryText, /\(AI\)/)
+    assert.equal(/[\u4e00-\u9fa5]/.test(enTree.props.filterBar.props.summaryText), false)
+    assert.equal(/[\u{1F300}-\u{1FAFF}]/u.test(view.text()), false)
+  } finally {
+    host.setLocale('zh-CN')
+  }
   view.unmount()
 })

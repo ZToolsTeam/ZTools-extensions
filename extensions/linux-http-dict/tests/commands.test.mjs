@@ -19,8 +19,36 @@ test('各快捷入口按对应分类查询，并复制该条目的真实内容',
       assert.equal(host.clipboard.text, expected)
       await view.search('MAC-AUDIT-no-such-entry')
       assert.equal(view.items().length, 0)
+      assert.equal(view.tree().props.isShowingDetail, false)
+      assert.ok(view.emptyView(), '0 匹配时应渲染 List.EmptyView')
+      assert.equal(view.emptyView().props.title, '未找到匹配的命令、状态码或端口')
+      const emptyActionTitles = view.actions().map((a) => a.props.title)
+      assert.deepEqual(emptyActionTitles, ['清空搜索词', '切换至全部字典'])
+      await view.run(undefined, '清空搜索词')
+      assert.equal(view.tree().props.searchText, '')
+      assert.ok(view.items().length > 0)
+      assert.equal(view.tree().props.isShowingDetail, true)
     } finally { view.unmount() }
   }
+})
+
+test('0 匹配空状态下可通过 List.actions 切换至全部字典，且收藏分类无匹配时同样隐藏详情栏', async () => {
+  createHost()
+  const view = await mount(commands['linux-commands'])
+  try {
+    await view.search('MAC-AUDIT-no-such-entry')
+    assert.equal(view.tree().props.isShowingDetail, false)
+    assert.ok(view.emptyView())
+    await view.run(undefined, '切换至全部字典')
+    assert.equal(view.tree().props.searchBarAccessory.props.value, 'all')
+
+    await view.dropdown('favorites')
+    assert.equal(view.tree().props.isShowingDetail, false)
+    assert.equal(view.emptyView().props.title, '未找到匹配的命令、状态码或端口')
+    await view.run(undefined, '清空搜索词')
+    assert.equal(view.emptyView().props.title, '暂无收藏条目')
+    assert.equal(view.tree().props.isShowingDetail, false)
+  } finally { view.unmount() }
 })
 
 test('从不同字典切换时保留当前搜索词，默认入口仍是命令库', async () => {

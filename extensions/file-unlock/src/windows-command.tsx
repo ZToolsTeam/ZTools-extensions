@@ -249,12 +249,19 @@ export default function FileUnlockCommand(props?: {
       ? t('confirmSingleTrashTitle', { name: proc.name, pid: proc.pid })
       : t('confirmSingleKillTitle', { name: proc.name, pid: proc.pid })
 
+    const isExplorer = normalizeProcessBaseName(proc.name) === 'explorer'
+    const baseMsg = isExplorer
+      ? t('confirmExplorerMsg')
+      : t('confirmTargetProcMsg', { target: targetPath, exec: proc.executablePath })
+
     const confirmed = await confirmAlert({
       title: actionTitle,
-      message:
-        normalizeProcessBaseName(proc.name) === 'explorer'
-          ? t('confirmExplorerMsg')
-          : t('confirmTargetProcMsg', { target: targetPath, exec: proc.executablePath })
+      message: trashAfterUnlock ? t('confirmSingleTrashMsg', { details: baseMsg }) : baseMsg,
+      primaryAction: {
+        title: trashAfterUnlock ? t('confirmSingleTrashPrimary') : t('confirmSingleKillPrimary'),
+        style: 'destructive'
+      },
+      dismissAction: { title: t('cancelAction') }
     })
     if (!confirmed) return
     const epoch = targetEpoch.current
@@ -657,7 +664,6 @@ export default function FileUnlockCommand(props?: {
                     title={t('actionKillAndDelete')}
                     icon={Icon.Trash}
                     style={Action.Style.Destructive}
-                    shortcut={{ modifiers: ['ctrl'], key: 'return' }}
                     onAction={() => {
                       void handleUnlockSingle(proc, true)
                     }}

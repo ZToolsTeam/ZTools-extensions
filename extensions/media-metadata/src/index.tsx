@@ -1,4 +1,4 @@
-import React, { Action, ActionPanel, Detail, Icon, List, Toast, showToast, useEffect, useLocale, useMemo, useRef, useState } from '@ztools/declarative-ui'
+import React, { Action, ActionPanel, Icon, List, Toast, showToast, useEffect, useLocale, useMemo, useRef, useState } from '@ztools/declarative-ui'
 import { createCompatFileInputProps, isDeclarativeFileInputSupported } from './host-compat.js'
 import { t } from './i18n.js'
 import { extractDroppedMediaPath, MediaClient, mediaSize, photoFormat } from './media-service.js'
@@ -92,28 +92,114 @@ export function MediaMetadataCommand({ featureCode = 'media-metadata-workbench' 
     }
   })
   const readonly = featureCode === 'media-stream-info'
-  const visible = summary && summary.name.toLowerCase().includes(query.trim().toLowerCase())
-  const details = <Detail markdown={t('detailMarkdown')} metadata={<Detail.Metadata>{summary?.fields.map(field => <Detail.Metadata.Label key={field.key} title={field.key} text={field.value} />)}</Detail.Metadata>} />
-  return <List {...fileInputProps} navigationTitle={readonly ? t('navTitleReadonly') : t('navTitleClean')} isLoading={busy} isShowingDetail={false} searchText={query} onSearchTextChange={setQuery} searchBarPlaceholder={t('searchPlaceholder')}
-    actions={<ActionPanel><Action title={t('actionChooseFileEllipsis')} icon={Icon.Folder} onAction={pick} /></ActionPanel>}
-    filterBar={{
-      summaryText: error || (saved ? t('summarySaved', { name: saved.name, size: mediaSize(saved.size) }) : t('summaryLocalLimit')),
-      actions: summary?.canClean && !readonly
-        ? [
-            { id: 'clean', title: t('actionCleanAndSave'), style: 'primary', onAction: clean },
-            { id: 'pick', title: t('actionChooseFile'), onAction: pick }
-          ]
-        : [{ id: 'pick', title: t('actionChooseFile'), style: 'primary', onAction: pick }]
-    }}
-    workbenchPanel={{ title: readonly ? t('panelTitleReadonly') : t('panelTitleClean'), fields: [
-      ...(readonly ? [] : [{ id: 'mode', label: t('fieldModeLabel'), type: 'select' as const, value: mode, options: [{ label: t('modeLocation'), value: 'location' }, { label: t('modeMetadata'), value: 'metadata' }], onChange: (v: unknown) => { if (!active.current && (v === 'location' || v === 'metadata')) setMode(v) } }]),
-      { id: 'formats', label: t('fieldFormatsLabel'), type: 'info', value: supportScope(featureCode) },
-      ...(readonly ? [] : [{ id: 'scope', label: t('fieldScopeLabel'), type: 'info' as const, value: t('fieldScopeValue') }])
-    ] }}
-    subList={{ title: t('subListTitle'), emptyText: summary ? t('emptyNoMatch') : t('emptyPickFirst'), items: visible ? [
-      <List.Item id="media" key="media" title={summary.name} subtitle={`${summary.type} · ${mediaSize(summary.size)} · ${summary.hasLocation ? t('statusHasLocation') : t('statusNoLocation')}`} icon={Icon.Document}
-        actions={<ActionPanel>{summary.canClean && !readonly ? <Action title={t('actionCleanAndSave')} icon={Icon.Download} onAction={clean} /> : null}<Action.Push title={t('actionViewRawMetadata')} target={details} /></ActionPanel>} />
-    ] : [] }} />
+  const cleanGpsFast = featureCode === 'media-clean-gps-fast'
+  const navTitle = readonly ? t('navTitleReadonly') : cleanGpsFast ? t('navTitleCleanGps') : t('navTitleClean')
+  const visible = Boolean(summary && summary.name.toLowerCase().includes(query.trim().toLowerCase()))
+  const clearSelected = () => {
+    if (active.current) return
+    source.current = ''
+    setSummary(null)
+    setSaved(null)
+    setError('')
+  }
+  const switchMode = (next: unknown) => {
+    if (!active.current && (next === 'location' || next === 'metadata')) {
+      setMode(next)
+    }
+  }
+  const detailNode = summary ? (
+    <List.Item.Detail
+      markdown={summary.fields.length > 0 ? t('detailMarkdown') : t('detailEmptyFields')}
+      metadata={
+        <List.Item.Detail.Metadata>
+          {!readonly && (
+            <List.Item.Detail.Metadata.Label
+              title={t('fieldModeLabel')}
+              text={mode === 'location' ? t('modeLocation') : t('modeMetadata')}
+            />
+          )}
+          <List.Item.Detail.Metadata.Label title={t('fieldFormatsLabel')} text={supportScope(featureCode)} />
+          {!readonly && (
+            <List.Item.Detail.Metadata.Label title={t('fieldScopeLabel')} text={t('fieldScopeValue')} />
+          )}
+          {summary.fields.length > 0 && <List.Item.Detail.Metadata.Separator />}
+          {summary.fields.map(field => (
+            <List.Item.Detail.Metadata.Label key={field.key} title={field.key} text={field.value} />
+          ))}
+        </List.Item.Detail.Metadata>
+      }
+    />
+  ) : undefined
+
+  return (
+    <List
+      {...fileInputProps}
+      navigationTitle={navTitle}
+      isLoading={busy}
+      isShowingDetail={Boolean(summary && visible)}
+      searchText={query}
+      onSearchTextChange={setQuery}
+      searchBarPlaceholder={t('searchPlaceholder')}
+      searchBarAccessory={!readonly ? (
+        <List.Dropdown tooltip={t('fieldModeLabel')} value={mode} onChange={switchMode}>
+          <List.Dropdown.Item title={t('modeLocation')} value="location" />
+          <List.Dropdown.Item title={t('modeMetadata')} value="metadata" />
+        </List.Dropdown>
+      ) : undefined}
+      actions={
+        <ActionPanel>
+          <Action title={t('actionChooseFileEllipsis')} icon={Icon.Folder} onAction={pick} />
+        </ActionPanel>
+      }
+      filterBar={{
+        summaryText: error || (saved ? t('summarySaved', { name: saved.name, size: mediaSize(saved.size) }) : t('summaryLocalLimit')),
+        actions: summary?.canClean && !readonly
+          ? [
+              { id: 'clean', title: t('actionCleanAndSave'), style: 'primary', onAction: clean },
+              { id: 'pick', title: t('actionChooseFile'), onAction: pick }
+            ]
+          : [{ id: 'pick', title: t('actionChooseFile'), style: 'primary', onAction: pick }]
+      }}
+    >
+      {summary && visible ? (
+        <List.Item
+          id="media"
+          key="media"
+          title={summary.name}
+          subtitle={`${summary.type} · ${mediaSize(summary.size)} · ${summary.hasLocation ? t('statusHasLocation') : t('statusNoLocation')}`}
+          icon={Icon.Document}
+          detail={detailNode}
+          actions={
+            <ActionPanel>
+              {summary.canClean && !readonly ? (
+                <Action title={t('actionCleanAndSave')} icon={Icon.Download} onAction={clean} />
+              ) : null}
+              <Action title={t('actionChooseFileEllipsis')} icon={Icon.Folder} onAction={pick} />
+              {!readonly && summary.canClean ? (
+                <Action
+                  title={mode === 'location' ? t('actionSwitchToMetadata') : t('actionSwitchToLocation')}
+                  icon={Icon.Repeat}
+                  onAction={() => switchMode(mode === 'location' ? 'metadata' : 'location')}
+                />
+              ) : null}
+              <Action
+                title={t('actionClearFile')}
+                icon={Icon.Trash}
+                style={Action.Style.Destructive}
+                onAction={clearSelected}
+              />
+            </ActionPanel>
+          }
+        />
+      ) : (
+        <List.EmptyView
+          title={summary ? t('emptyNoMatch') : t('emptyPickFirst')}
+          description={supportScope(featureCode)}
+          icon={Icon.Document}
+        />
+      )}
+    </List>
+  )
 }
 export const commands = {
   'media-metadata-workbench': () => <MediaMetadataCommand />,

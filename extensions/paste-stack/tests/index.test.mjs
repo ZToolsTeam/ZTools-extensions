@@ -152,25 +152,34 @@ test('[故障注入] 剪贴板里是复制的文件时清除格式拒绝改写�
   assert.match(await CleanClipboardCommand(), /已移除富文本格式/)
 })
 
-test('空队列显示引导条目，回车主动作是切换监听，清除格式只在动作面板里', async () => {
+test('空队列隐藏详情分栏并显示引导条目，顶部工具栏保留清除格式按钮且回车主动作是切换监听', async () => {
   write(storageValue([])); const view = await open()
+  assert.equal(view.tree().props.isShowingDetail, false)
   assert.deepEqual(view.items().map(item => item.props.id), ['empty-state'])
   assert.match(view.item('empty-state').props.title, /复制文字后会自动加入队列/)
+  assert.match(view.item('empty-state').props.subtitle, /FIFO\/LIFO/)
   const titles = view.actions(null).map(action => action.props.title)
   assert.deepEqual(titles, ['暂停监听', '清除剪贴板格式'])
-  assert.deepEqual(view.tree().props.filterBar.actions.map(action => action.id), [], '空状态隐藏清空按钮且工具栏不重复监听开关')
+  assert.deepEqual(view.tree().props.filterBar.actions.map(action => action.id), ['clean'], '空状态顶部工具栏保留洗纯文本按钮且 <= 2 个')
+  host.clipboard.text = 'plain  text'
+  await action(view, 'clean'); await tick()
+  assert.match(host.lastToast().title, /已移除富文本格式/)
   await view.run(null, '暂停监听'); await tick()
   assert.equal(read().isListening, false)
   assert.match(view.item('empty-state').props.title, /监听已暂停/)
+  assert.match(view.item('empty-state').props.subtitle, /FIFO\/LIFO/)
   emit('new text'); await tick()
   assert.deepEqual(read().items, [])
 })
 
-test('有条目时不显示空状态；搜索无结果显示无匹配', async () => {
+test('有条目时不显示空状态且开启详情分栏；搜索无结果显示无匹配且关闭详情分栏', async () => {
   write(storageValue(['first'])); const view = await open()
+  assert.equal(view.tree().props.isShowingDetail, true)
   assert.deepEqual(view.items().map(item => item.props.title), ['first'])
   view.tree().props.onSearchTextChange('不存在'); await tick()
+  assert.equal(view.tree().props.isShowingDetail, false)
   assert.equal(view.item('empty-state').props.title, '没有匹配的条目')
+  assert.ok(view.tree().props.filterBar.actions.length <= 2)
 })
 
 test('有条目时监听开关回到工具栏，并真实切换持久化状态', async () => {

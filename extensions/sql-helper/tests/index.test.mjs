@@ -741,3 +741,75 @@ test('主界面支持直接粘贴文本与拖入 .sql 文件自动识别模式�
     bridge.hostTransport = prevTransport
   }
 })
+
+test('搜索框空态粘贴 SQL 自动识别解析且不破坏半截输入；动作面板「选择文件…」支持打开并读取本地文件', async () => {
+  const v = await open('sql-formatter')
+  // 1. 逐字半截输入 SELECT 与未闭合语句不会误触发错误或清空输入
+  await v.search('s')
+  await v.search('select')
+  assert.equal(v.items()[0].props.id, 'input')
+  assert.equal(v.tree().props.searchText, 'select')
+
+  await v.search("select 'broken")
+  assert.equal(v.items()[0].props.id, 'input')
+  assert.equal(v.tree().props.searchText, "select 'broken")
+  assert.equal(host.toasts.length, 0)
+
+  await v.search('')
+  // 2. 在空态搜索框粘贴完整 SQL / DDL 自动切换模式并生成产物
+  await v.search('CREATE TABLE t_orders (id BIGINT NOT NULL PRIMARY KEY, title VARCHAR(64));')
+  assert.equal(v.tree().props.searchBarAccessory.props.value, 'ddl')
+  assert.ok(v.item('typescript'))
+  assert.equal(v.tree().props.searchText, '')
+
+  // 3. 切回空的 mybatis 模式，测试在搜索框粘贴多行 MyBatis 日志自动解析
+  await v.dropdown('mybatis')
+  assert.equal(v.items()[0].props.id, 'input')
+  await v.search('==> Preparing: SELECT id FROM t_orders WHERE id = ?\n==> Parameters: 9(Long)')
+  assert.ok(v.item('merged'))
+  assert.match(v.text(), /WHERE id = 9/)
+
+  // 4. 校验 filterBar 顶栏仅保留 clipboard 与 edit 两项，并通过「选择文件…」打开文件
+  assert.deepEqual(
+    v.tree().props.filterBar.actions.map(a => a.id),
+    ['clipboard', 'edit']
+  )
+  await v.dropdown('formatter')
+  // 先清空已载入结果到空态验证 buildEmptyStateItem 上的「选择文件…」
+  const fresh = await open('sql-formatter')
+  const bridge = getDeclarativeBridge()
+  const prevTransport = bridge.hostTransport
+  try {
+    // 取消选文件不弹错
+    bridge.hostTransport = {
+      async call(method) {
+        if (method === 'window_show_open_dialog') return { canceled: true }
+        throw new Error(`unexpected ${method}`)
+      },
+    }
+    await fresh.run(fresh.item('input'), '选择文件…')
+    assert.equal(fresh.items()[0].props.id, 'input')
+    assert.equal(host.toasts.length, 0)
+
+    // 选中 .sql 文件并读取内容自动解析
+    bridge.hostTransport = {
+      async call(method, params) {
+        if (method === 'window_show_open_dialog') return { canceled: false, filePath: '/tmp/picked.sql' }
+        if (method === 'filesystem_read_file' && params.path === '/tmp/picked.sql') {
+          return { content: 'SELECT id, name FROM accounts WHERE active = 1' }
+        }
+        throw new Error(`unexpected ${method}`)
+      },
+    }
+    await fresh.run(fresh.item('input'), '选择文件…')
+    assert.ok(fresh.item('beautified'))
+    assert.match(fresh.text(), /FROM accounts/)
+    assert.equal(host.lastToast().style, 'SUCCESS')
+    assert.match(host.lastToast().title, /picked\.sql/)
+
+    // List.actions 中也暴露「选择文件…」
+    assert.ok(fresh.actions(null).some(a => a.props.title === '选择文件…'))
+  } finally {
+    bridge.hostTransport = prevTransport
+  }
+})

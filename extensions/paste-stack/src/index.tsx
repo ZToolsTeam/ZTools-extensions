@@ -430,7 +430,7 @@ export function PasteStack({ featureCode = 'paste-stack-queue' }: { featureCode?
     await mutate(value => showingSent ? { ...value, sent: [] } : { ...value, items: [] })
   }
   const isSearching = Boolean(search.trim())
-  return <List isLoading={loading} searchText={search} onSearchTextChange={setSearch} searchBarPlaceholder={t('searchPlaceholder')} isShowingDetail={true}
+  return <List isLoading={loading} searchText={search} onSearchTextChange={setSearch} searchBarPlaceholder={t('searchPlaceholder')} isShowingDetail={!loading && !loadError && items.length > 0}
     searchBarAccessory={<List.Dropdown value={mode} onChange={handleModeChange} tooltip={t('modeTooltip')}>
       <List.Dropdown.Item title={t('modeFifo')} value="fifo" /><List.Dropdown.Item title={t('modeLifo')} value="lifo" /><List.Dropdown.Item title={t('modeSent')} value="sent" />
     </List.Dropdown>}
@@ -442,8 +442,10 @@ export function PasteStack({ featureCode = 'paste-stack-queue' }: { featureCode?
       sent: state.sent?.length || 0
     }),
       actions: loadError || listenError ? [{ id: 'retry', title: t('btnRetry'), onAction: retry }] : [
-        // 空状态时底栏主动作已是切换监听，工具栏不再重复；有条目时底栏是单条动作，监听开关只在工具栏
-        ...(!loading && !items.length ? [] : [{ id: 'listen', title: state.isListening ? t('btnPauseListen') : t('btnStartListen'), onAction: toggleListening }]),
+        // 空状态时底栏主动作已是切换监听，顶部工具栏放洗纯文本；有条目时监听开关回到工具栏
+        ...(!loading && !items.length
+          ? [{ id: 'clean', title: t('actionCleanClipboard'), onAction: clean }]
+          : [{ id: 'listen', title: state.isListening ? t('btnPauseListen') : t('btnStartListen'), onAction: toggleListening }]),
         ...(currentListCount > 0 ? [{ id: 'clear', title: showingSent ? t('btnClearSent') : t('btnClearQueue'), style: 'destructive' as const, onAction: () => { void handleClear() } }] : [])
       ] }}
     actions={loadError || listenError ? undefined : <ActionPanel>
@@ -452,7 +454,7 @@ export function PasteStack({ featureCode = 'paste-stack-queue' }: { featureCode?
     </ActionPanel>}>
     {!loading && !loadError && !items.length ? <List.Item id="empty-state" icon={Icon.Clipboard}
       title={isSearching ? t('emptyNoMatch') : showingSent ? t('emptySent') : state.isListening ? t('emptyListening') : t('emptyPaused')}
-      subtitle={isSearching ? t('emptyNoMatchSub') : showingSent ? t('emptySentSub') : ''} /> : null}
+      subtitle={isSearching ? t('emptyNoMatchSub') : showingSent ? t('emptySentSub') : t('emptyUsageSub')} /> : null}
     {items.map((item: StackItem, index: number) => <List.Item key={item.id} id={item.id} title={item.textPreview} subtitle={t('charCount', { count: item.charCount })} icon={Icon.Text} accessories={[{ tag: showingSent ? t('tagSentRestorable') : t('tagPendingOrder', { index: index + 1 }) }]}
       detail={<List.Item.Detail markdown={fencedBlock(item.text)} metadata={<List.Item.Detail.Metadata>
         <List.Item.Detail.Metadata.Label title={t('metaStatus')} text={showingSent ? t('tagSentRestorable') : t('tagPendingOrder', { index: index + 1 })} />

@@ -689,6 +689,96 @@ export async function getClipboardHistory(hostOverride?: unknown): Promise<Clipb
   return (await readStoredRecords(true)) ?? [];
 }
 
+/** 插件运行时 ztools.events 上的确认式订阅（旧宿主可能没有） */
+interface ClipboardEventsApi {
+  subscribeConfirmed?: (eventType: string, handler: (event: unknown) => void) => Promise<() => Promise<void>>;
+}
+
+export interface ClipboardHistoryWatchOptions {
+  /** 连续多次剪贴板变化合并成一次刷新的等待时间 */
+  debounceMs?: number;
+  /** 宿主不支持事件订阅时的定时刷新间隔（宿主约每 750ms 采集一次剪贴板） */
+  fallbackPollMs?: number;
+  /** 测试注入的事件接口；默认读取 globalThis.ztools.events */
+  events?: ClipboardEventsApi;
+}
+
+/**
+ * 监听剪贴板历史变化，返回取消监听函数。
+ * 宿主先把新复制的内容写入历史库，再广播 clipboard_change，所以收到事件后重新查询即可拿到新记录；
+ * 宿主没有事件订阅能力或订阅被拒绝时，退回定时触发刷新，保证界面停留在前台时也能看到新记录。
+ */
+export function watchClipboardHistoryChanges(
+  onChange: () => void,
+  options: ClipboardHistoryWatchOptions = {}
+): () => void {
+  const debounceMs = Math.max(0, options.debounceMs ?? 120);
+  const fallbackPollMs = Math.max(200, options.fallbackPollMs ?? 1500);
+  let disposed = false;
+  let debounceTimer: ReturnType<typeof setTimeout> | undefined;
+  let pollTimer: ReturnType<typeof setInterval> | undefined;
+  let release: (() => Promise<void>) | undefined;
+
+  const releaseSubscription = (dispose: () => Promise<void>) => {
+    void Promise.resolve()
+      .then(dispose)
+      .catch((error: unknown) => {
+        console.warn("[clipboard-manager] 取消剪贴板变化订阅失败", error);
+      });
+  };
+
+  const trigger = () => {
+    if (disposed) return;
+    if (debounceTimer) clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(() => {
+      debounceTimer = undefined;
+      if (!disposed) onChange();
+    }, debounceMs);
+  };
+
+  const startPolling = () => {
+    if (disposed || pollTimer) return;
+    pollTimer = setInterval(() => {
+      if (!disposed) onChange();
+    }, fallbackPollMs);
+    // 定时刷新只为界面服务，不能拖住宿主进程退出（Node 下的 Timeout 支持 unref，浏览器返回数字时忽略）
+    (pollTimer as unknown as { unref?: () => void }).unref?.();
+  };
+
+  const events =
+    options.events ??
+    (globalThis as unknown as { ztools?: { events?: ClipboardEventsApi } }).ztools?.events;
+  if (typeof events?.subscribeConfirmed === "function") {
+    events
+      .subscribeConfirmed("clipboard_change", () => trigger())
+      .then((dispose) => {
+        if (typeof dispose !== "function") {
+          startPolling();
+          return;
+        }
+        if (disposed) releaseSubscription(dispose);
+        else release = dispose;
+      })
+      .catch((error: unknown) => {
+        console.warn("[clipboard-manager] 订阅剪贴板变化失败，改为定时刷新", error);
+        startPolling();
+      });
+  } else {
+    startPolling();
+  }
+
+  return () => {
+    if (disposed) return;
+    disposed = true;
+    if (debounceTimer) clearTimeout(debounceTimer);
+    if (pollTimer) clearInterval(pollTimer);
+    debounceTimer = undefined;
+    pollTimer = undefined;
+    if (release) releaseSubscription(release);
+    release = undefined;
+  };
+}
+
 /**
  * 生成一条插件自存记录
  */

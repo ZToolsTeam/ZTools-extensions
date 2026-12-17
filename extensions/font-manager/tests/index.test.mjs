@@ -153,3 +153,70 @@ test('显式「打开本地字体」入口存在，并支持拖入本地字体�
   await tick()
   assert.match(host.lastToast().title, /仅支持/)
 })
+
+test('空匹配与加载失败关闭右栏并渲染 EmptyView；条目操作次位提升设置预览文字；重试可恢复', async () => {
+  const v = await open()
+  assert.equal(v.tree().props.isShowingDetail, true)
+
+  // 系统字体条目操作顺序：复制名称为首项 Enter，设置预览文字为第二项
+  const actions = v.actions(v.item('Winter')).map(a => a.props.title)
+  assert.equal(actions[0], '复制字体名称')
+  assert.equal(actions[1], '设置预览文字')
+
+  // 无匹配搜索词：isShowingDetail 关闭并渲染 List.EmptyView
+  await v.search('NO_MATCH_FONT_XYZ')
+  await tick()
+  assert.equal(v.tree().props.isShowingDetail, false)
+  assert.equal(v.items().length, 0)
+  assert.ok(v.emptyView())
+  v.unmount()
+
+  // 初始加载失败：isShowingDetail 关闭、v.items().length === 0、List.EmptyView 显示错误、List.actions 支持重试恢复
+  host.ipc.font_manager = async () => { throw new Error('字体服务超时') }
+  const errView = await open()
+  assert.equal(errView.tree().props.isShowingDetail, false)
+  assert.equal(errView.items().length, 0)
+  assert.ok(errView.emptyView())
+  assert.match(errView.emptyView().props.description, /字体服务超时/)
+  assert.ok(errView.actions(null).some(a => a.props.title === '重新扫描'))
+  assert.ok(errView.actions(null).some(a => a.props.title === '设置预览文字'))
+
+  host.ipc.font_manager = async p => p.action === 'list' ? { success: true, fonts } : p.action === 'preview' ? { success: true, preview: preview(p.id) } : { success: true, revealRequested: true }
+  await errView.run(null, '重新扫描')
+  await tick()
+  assert.equal(errView.items().length, 2)
+  assert.equal(errView.tree().props.isShowingDetail, true)
+})
+
+test('「打开本地字体」兼容宿主单选 filePath、多选对象数组与旧字符串数组；取消静默，无路径如实报错', async () => {
+  const { extractOpenDialogPaths } = await import('../dist/font-client.js')
+  assert.deepEqual(extractOpenDialogPaths({ canceled: false, filePath: ' /f/a.ttf ', fileUrl: 'ztools://file/x' }), ['/f/a.ttf'])
+  assert.deepEqual(extractOpenDialogPaths({ canceled: false, filePaths: [{ path: '/f/a.ttf', fileUrl: 'u' }, { path: '/f/b.otf' }, { path: '' }, null, 3] }), ['/f/a.ttf', '/f/b.otf'])
+  assert.deepEqual(extractOpenDialogPaths({ filePaths: ['/f/a.ttf', '/f/a.ttf', ' '] }), ['/f/a.ttf'])
+  assert.deepEqual(extractOpenDialogPaths({ path: '/f/legacy.ttf' }), ['/f/legacy.ttf'])
+  assert.deepEqual(extractOpenDialogPaths({}), [])
+
+  const v = await open()
+  const openBtn = () => v.tree().props.filterBar.actions.find(a => a.id === 'open-local-font')
+  // 单选：宿主返回单数 filePath
+  host.ipc.window_show_open_dialog = async () => ({ canceled: false, filePath: '/fonts/单个 字体.ttf', fileUrl: 'ztools://file/1' })
+  openBtn().onAction(); await delay(); await tick()
+  assert.match(host.lastToast().title, /已载入 1 个本地字体文件/)
+  // 多选：宿主返回对象数组
+  host.ipc.window_show_open_dialog = async () => ({ canceled: false, filePaths: [{ path: '/fonts/a.otf', fileUrl: 'u1' }, { path: '/fonts/b.woff2' }] })
+  openBtn().onAction(); await delay(); await tick()
+  assert.match(host.lastToast().title, /已载入 2 个本地字体文件/)
+  // 取消：不弹任何提示
+  const before = host.toasts.length
+  host.ipc.window_show_open_dialog = async () => ({ canceled: true })
+  openBtn().onAction(); await delay(); await tick()
+  assert.equal(host.toasts.length, before)
+  // 未取消却没有路径：如实失败提示
+  host.ipc.window_show_open_dialog = async () => ({ canceled: false, filePaths: [] })
+  openBtn().onAction(); await delay(); await tick()
+  assert.match(host.lastToast().title, /没有返回有效的字体文件路径/)
+  // 宿主调用失败：原样提示失败
+  host.ipc.window_show_open_dialog = async () => { throw new Error('对话框被系统拒绝') }
+  openBtn().onAction(); await delay(); await tick()
+  assert.match(host.lastToast().title, /对话框被系统拒绝/)
+})

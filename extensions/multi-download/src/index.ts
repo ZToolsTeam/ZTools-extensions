@@ -10,12 +10,14 @@ import {
   Action,
   ActionPanel,
   Color,
+  Form,
   Icon,
   List,
   Toast,
   showToast,
   useEffect,
   useLocale,
+  useNavigation,
   useRef,
   useState
 } from '@ztools/declarative-ui'
@@ -97,8 +99,99 @@ function getStateIcon(state: DownloadTransferState): Icon {
   }
 }
 
+type DownloadWorkbenchField = NonNullable<
+  NonNullable<NonNullable<Parameters<typeof List>[0]>['workbenchPanel']>['fields']
+>[number] & {
+  placeholder?: string
+}
+
+interface NewDownloadFormProps {
+  initialUrl: string
+  initialSha256: string
+  onSubmitDownload: (url: string, expectedSha256: string) => Promise<boolean>
+}
+
+export function NewDownloadForm({ initialUrl, initialSha256, onSubmitDownload }: NewDownloadFormProps) {
+  useLocale()
+  const { pop } = useNavigation()
+  const [url, setUrl] = useState<string>(initialUrl)
+  const [sha256, setSha256] = useState<string>(initialSha256)
+  const [urlError, setUrlError] = useState<string | undefined>(undefined)
+  const [shaError, setShaError] = useState<string | undefined>(undefined)
+
+  const handleSubmit = async (values: Record<string, unknown>) => {
+    const targetUrl = String(values.url ?? url).trim()
+    const targetSha = String(values.sha256 ?? sha256).trim()
+    const inspected = inspectDownloadUrl(targetUrl)
+
+    if (inspected.kind === 'magnet' || inspected.kind === 'ftp') {
+      const reason = inspected.unsupportedReason || t('errInvalidUrl')
+      setUrlError(reason)
+      await showToast({ style: Toast.Style.Failure, title: reason })
+      return
+    }
+    if (inspected.kind !== 'http') {
+      setUrlError(t('errInvalidUrl'))
+      await showToast({ style: Toast.Style.Failure, title: t('errInvalidUrl') })
+      return
+    }
+    if (targetSha && !/^[0-9a-f]{64}$/i.test(targetSha)) {
+      setShaError(t('errInvalidSha256'))
+      await showToast({ style: Toast.Style.Failure, title: t('errInvalidSha256') })
+      return
+    }
+
+    const started = await onSubmitDownload(inspected.rawUrl, targetSha)
+    if (started) {
+      pop()
+    }
+  }
+
+  return Form(
+    {
+      navigationTitle: t('newDownloadFormTitle'),
+      actions: ActionPanel(
+        { title: t('newDownloadFormTitle') },
+        [
+          Action.SubmitForm({
+            title: t('btnStartDownload'),
+            icon: Icon.Download,
+            onSubmit: handleSubmit
+          })
+        ]
+      )
+    },
+    [
+      Form.TextField({
+        id: 'url',
+        title: t('formFieldUrlTitle'),
+        placeholder: t('formFieldUrlPlaceholder'),
+        value: url,
+        error: urlError,
+        autoFocus: true,
+        onChange: (val) => {
+          setUrl(val)
+          if (urlError) setUrlError(undefined)
+        }
+      }),
+      Form.TextField({
+        id: 'sha256',
+        title: t('wbFieldSha256'),
+        placeholder: t('wbFieldSha256Placeholder'),
+        value: sha256,
+        error: shaError,
+        onChange: (val) => {
+          setSha256(val)
+          if (shaError) setShaError(undefined)
+        }
+      })
+    ]
+  )
+}
+
 export function MultiDownloadCommand() {
   useLocale()
+  const { push } = useNavigation()
   const inClient = isRealElectronHost()
 
   const [capability, setCapability] = useState<TransferCapabilityState>({
@@ -243,19 +336,21 @@ export function MultiDownloadCommand() {
     return false
   }
 
-  const handlePrepareEngine = async () => {
-    if (!requireClient()) return
+  const handlePrepareEngine = async (): Promise<{ ready: boolean }> => {
+    if (!requireClient()) return { ready: false }
     setIsBusy(true)
     try {
       const res = await ensureDownloadTransferEngine()
-      if (!mountedRef.current) return
+      if (!mountedRef.current) return { ready: false }
       await showToast({ style: res.ok ? Toast.Style.Success : Toast.Style.Failure, title: res.message })
       const nextCap = await probeDownloadTransferCapability()
-      if (!mountedRef.current) return
+      if (!mountedRef.current) return { ready: false }
       setCapability(nextCap)
       if (nextCap.status === 'ready') {
         await refreshTransferStatus(true)
+        return { ready: true }
       }
+      return { ready: false }
     } finally {
       if (mountedRef.current) setIsBusy(false)
     }
@@ -278,32 +373,33 @@ export function MultiDownloadCommand() {
     return res.data.directoryPath
   }
 
-  const startDownloadForUrl = async (targetUrl: string) => {
-    if (!requireClient()) return
+  const startDownloadForUrl = async (targetUrl: string, sha256Override?: string): Promise<boolean> => {
+    if (!requireClient()) return false
     const inspected = inspectDownloadUrl(targetUrl)
     if (inspected.kind === 'magnet' || inspected.kind === 'ftp') {
       await showToast({ style: Toast.Style.Failure, title: inspected.unsupportedReason || t('errInvalidUrl') })
-      return
+      return false
     }
     if (inspected.kind !== 'http') {
       await showToast({ style: Toast.Style.Failure, title: t('errInvalidUrl') })
-      return
+      return false
     }
     if (capability.status === 'unsupported') {
       await showToast({ style: Toast.Style.Failure, title: resolveErrorMessage(capability, t('errCapabilityUnsupported')) })
-      return
+      return false
     }
     if (capability.status === 'needs_provisioning') {
-      await handlePrepareEngine()
-      return
+      const { ready } = await handlePrepareEngine()
+      if (!ready || !mountedRef.current) return false
     }
 
     let targetDir = outputDirRef.current
     if (!targetDir) {
       targetDir = await handleChooseOutputDir()
-      if (!targetDir) return
+      if (!targetDir) return false
     }
 
+    const effectiveSha256 = (sha256Override !== undefined ? sha256Override : expectedSha256).trim()
     setIsBusy(true)
     try {
       const maxRate = RATE_LIMIT_MAP[rateLimitKey] ?? 0
@@ -314,15 +410,17 @@ export function MultiDownloadCommand() {
         maxConnections: Number(connections),
         ...(maxRate > 0 ? { maxRateBytesPerSec: maxRate } : {}),
         overwrite,
-        ...(expectedSha256.trim() ? { expectedSha256: expectedSha256.trim() } : {})
+        ...(effectiveSha256 ? { expectedSha256: effectiveSha256 } : {})
       })
-      if (!mountedRef.current) return
+      if (!mountedRef.current) return false
       await showToast({ style: res.ok ? Toast.Style.Success : Toast.Style.Failure, title: res.message })
       if (res.ok && res.data) {
         outputDirByTaskRef.current.set(res.data.taskId, targetDir)
         setTasks((prev) => [res.data!, ...prev.filter((item) => item.taskId !== res.data!.taskId)])
         await refreshTransferStatus(true)
+        return true
       }
+      return false
     } finally {
       if (mountedRef.current) setIsBusy(false)
     }
@@ -416,10 +514,29 @@ export function MultiDownloadCommand() {
           }
         }
 
+  const openNewDownloadForm = () => {
+    push(() =>
+      NewDownloadForm({
+        initialUrl: isUrlInput ? inspected.rawUrl : '',
+        initialSha256: expectedSha256,
+        onSubmitDownload: async (targetUrl, targetSha256) => {
+          setExpectedSha256(targetSha256)
+          return startDownloadForUrl(targetUrl, targetSha256)
+        }
+      })
+    )
+  }
+
   const globalActions = () =>
     ActionPanel.Section({
       title: t('sectionActions'),
       children: [
+        Action({
+          title: t('actionNewDownload'),
+          icon: Icon.Plus,
+          shortcut: { modifiers: ['ctrl'], key: 'n' },
+          onAction: openNewDownloadForm
+        }),
         Action({
           title: t('actionChooseDir'),
           icon: Icon.Folder,
@@ -465,10 +582,10 @@ export function MultiDownloadCommand() {
 
   const activeListItems = filteredTasks.map((task) => {
     const pct =
-      typeof task.totalBytes === 'number' && task.totalBytes > 0
-        ? Math.min(1, Math.max(0, task.downloadedBytes / task.totalBytes))
-        : task.state === 'completed'
-          ? 1
+      task.state === 'completed'
+        ? 100
+        : typeof task.totalBytes === 'number' && task.totalBytes > 0
+          ? Math.min(100, Math.max(0, Math.round((task.downloadedBytes / task.totalBytes) * 100)))
           : 0
     const subtitle =
       task.state === 'failed' && task.errorMessage
@@ -557,7 +674,7 @@ export function MultiDownloadCommand() {
         Action({
           title: t('actionRedownload'),
           icon: Icon.Download,
-          onAction: () => startDownloadForUrl(task.url)
+          onAction: async () => { await startDownloadForUrl(task.url) }
         })
       )
     }
@@ -632,7 +749,7 @@ export function MultiDownloadCommand() {
           Action({
             title: t('actionRedownload'),
             icon: Icon.Download,
-            onAction: () => startDownloadForUrl(item.url)
+            onAction: async () => { await startDownloadForUrl(item.url) }
           }),
           Action({
             title: t('actionCopyUrl'),
@@ -653,7 +770,55 @@ export function MultiDownloadCommand() {
     })
   })
 
-  const combinedQueueItems = [...activeListItems, ...historyListItems]
+  const urlCandidateItem = isUrlInput
+    ? inspected.kind === 'http'
+      ? List.Item({
+          id: 'transfer-url-candidate',
+          title: t('urlActionTitle', { name: inspected.suggestedFileName || inspected.rawUrl }),
+          subtitle: inspected.rawUrl,
+          icon: Icon.Download,
+          accessories: [{ tag: { value: t('previewBadgeReady') } }],
+          actions: ActionPanel({
+            title: inspected.suggestedFileName || inspected.rawUrl,
+            children: [
+              Action({
+                title: t('actionStartDownload'),
+                icon: Icon.Download,
+                onAction: async () => { await startDownloadForUrl(searchText) }
+              }),
+              Action({
+                title: t('actionCopyUrl'),
+                icon: Icon.Clipboard,
+                onAction: async () => {
+                  const res = await copyDownloadUrl(inspected.rawUrl)
+                  await showToast({ style: res.ok ? Toast.Style.Success : Toast.Style.Failure, title: res.message })
+                }
+              }),
+              globalActions()
+            ]
+          })
+        })
+      : List.Item({
+          id: 'transfer-url-candidate',
+          title: t('urlActionUnsupportedTitle', { protocol: inspected.protocolLabel }),
+          subtitle: inspected.unsupportedReason || inspected.rawUrl,
+          icon: Icon.ExclamationMark,
+          accessories: [{ tag: { value: t('previewBadgeUnsupported'), color: Color.Red } }],
+          actions: ActionPanel({
+            title: inspected.protocolLabel,
+            children: [
+              Action({
+                title: t('actionStartDownload'),
+                icon: Icon.Download,
+                onAction: async () => { await startDownloadForUrl(searchText) }
+              }),
+              globalActions()
+            ]
+          })
+        })
+    : null
+
+  const combinedQueueItems = [...(urlCandidateItem ? [urlCandidateItem] : []), ...activeListItems, ...historyListItems]
   const previewTitle =
     inspected.kind === 'http'
       ? inspected.suggestedFileName || t('previewTitleActive')
@@ -673,24 +838,82 @@ export function MultiDownloadCommand() {
         ? t('previewBadgeUnsupported')
         : t('previewBadgeIdle')
 
+  const workbenchFields: DownloadWorkbenchField[] = [
+    {
+      id: 'wb-connections',
+      label: t('wbFieldConnections'),
+      type: 'select',
+      value: connections,
+      onChange: (val) => setConnections(String(val) as ConnectionPresetValue),
+      options: [
+        { label: t('conn16'), value: '16' },
+        { label: t('conn8'), value: '8' },
+        { label: t('conn4'), value: '4' },
+        { label: t('conn1'), value: '1' }
+      ]
+    },
+    {
+      id: 'wb-rate-limit',
+      label: t('wbFieldRateLimit'),
+      type: 'select',
+      value: rateLimitKey,
+      onChange: (val) => setRateLimitKey(String(val)),
+      options: [
+        { label: t('rateUnlimited'), value: 'unlimited' },
+        { label: t('rate2m'), value: '2m' },
+        { label: t('rate5m'), value: '5m' },
+        { label: t('rate10m'), value: '10m' },
+        { label: t('rate20m'), value: '20m' }
+      ]
+    },
+    {
+      id: 'wb-overwrite',
+      label: t('wbFieldOverwrite'),
+      type: 'toggle',
+      value: overwrite,
+      onChange: (val) => setOverwrite(Boolean(val))
+    },
+    {
+      id: 'wb-sha256',
+      label: t('wbFieldSha256'),
+      type: 'text',
+      value: expectedSha256,
+      placeholder: t('wbFieldSha256Placeholder'),
+      onChange: (val) => setExpectedSha256(String(val))
+    },
+    {
+      id: 'wb-output-dir',
+      label: t('wbFieldOutputDir'),
+      type: 'info',
+      value: outputDir || t('wbOutputDirUnset')
+    },
+    {
+      id: 'wb-engine',
+      label: t('wbFieldEngine'),
+      type: 'info',
+      value: engineLabel
+    }
+  ]
+
   return List({
     isLoading: isBusy,
     isShowingDetail: false,
+    selectedItemId: isUrlInput ? 'transfer-url-candidate' : undefined,
     searchBarPlaceholder: t('searchPlaceholder'),
     searchText,
     onSearchTextChange: setSearchText,
     actions: ActionPanel({
       children: [
-        capability.status === 'needs_provisioning'
+        isUrlInput || capability.status !== 'needs_provisioning'
           ? Action({
-              title: t('actionPrepareEngine'),
-              icon: Icon.Download,
-              onAction: handlePrepareEngine
-            })
-          : Action({
               title: t('actionStartDownload'),
               icon: Icon.Download,
-              onAction: () => startDownloadForUrl(searchText)
+              onAction: async () => { await startDownloadForUrl(searchText) }
+            })
+          : Action({
+              title: t('actionPrepareEngine'),
+              icon: Icon.Download,
+              onAction: async () => { await handlePrepareEngine() }
             }),
         globalActions()
       ]
@@ -724,61 +947,7 @@ export function MultiDownloadCommand() {
     workbenchPanel: {
       title: t('wbTitle'),
       subtitle: t('wbSubtitle'),
-      fields: [
-        {
-          id: 'wb-connections',
-          label: t('wbFieldConnections'),
-          type: 'select',
-          value: connections,
-          onChange: (val) => setConnections(String(val) as ConnectionPresetValue),
-          options: [
-            { label: t('conn16'), value: '16' },
-            { label: t('conn8'), value: '8' },
-            { label: t('conn4'), value: '4' },
-            { label: t('conn1'), value: '1' }
-          ]
-        },
-        {
-          id: 'wb-rate-limit',
-          label: t('wbFieldRateLimit'),
-          type: 'select',
-          value: rateLimitKey,
-          onChange: (val) => setRateLimitKey(String(val)),
-          options: [
-            { label: t('rateUnlimited'), value: 'unlimited' },
-            { label: t('rate2m'), value: '2m' },
-            { label: t('rate5m'), value: '5m' },
-            { label: t('rate10m'), value: '10m' },
-            { label: t('rate20m'), value: '20m' }
-          ]
-        },
-        {
-          id: 'wb-overwrite',
-          label: t('wbFieldOverwrite'),
-          type: 'toggle',
-          value: overwrite,
-          onChange: (val) => setOverwrite(Boolean(val))
-        },
-        {
-          id: 'wb-sha256',
-          label: t('wbFieldSha256'),
-          type: 'text',
-          value: expectedSha256,
-          onChange: (val) => setExpectedSha256(String(val))
-        },
-        {
-          id: 'wb-output-dir',
-          label: t('wbFieldOutputDir'),
-          type: 'info',
-          value: outputDir || t('wbOutputDirUnset')
-        },
-        {
-          id: 'wb-engine',
-          label: t('wbFieldEngine'),
-          type: 'info',
-          value: engineLabel
-        }
-      ],
+      fields: workbenchFields,
       previewCard: {
         title: previewTitle,
         badge: previewBadge,
@@ -805,6 +974,7 @@ export function MultiDownloadCommand() {
       items: combinedQueueItems
     },
     children: [
+      ...(urlCandidateItem ? [urlCandidateItem] : []),
       List.Section({
         title: t('sectionActiveTasks', { count: filteredTasks.length }),
         children: activeListItems

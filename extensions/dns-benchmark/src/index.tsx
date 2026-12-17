@@ -267,10 +267,18 @@ function WindowsDnsBenchmarkCommand(props: DnsBenchmarkCommandProps = {}) {
       await showToast({ style: Toast.Style.Failure, title: t('toastNoAdapter') })
       return
     }
+    // 修改网卡 DNS 是系统级写入，必须先确认；确认框默认聚焦「取消」
+    const confirmed = await confirmAlert({
+      title: t('confirmApplyTitle', { nic: targetNic, name: dns.name }),
+      message: t('confirmApplyMsgWin', { nic: targetNic, current: currentDnsText, primary: dns.primary, secondary: dns.secondary }),
+      primaryAction: { title: t('confirmApplyBtn'), style: 'destructive' },
+      dismissAction: { title: t('cancelBtn') }
+    })
+    if (!confirmed || !mountedRef.current) return
     const res = await applyAdapterDns(targetNic, dns.primary, dns.secondary, props.hostOverride, currentDnsList)
     if (!mountedRef.current) return
     if (!res.ok) {
-      const title = resolveErrorMessage(res, t('errApplyDns'))
+      const title = resolveErrorMessage(res, t('errApplyDns'), { ADMIN_PRIVILEGE_REQUIRED: t('errAdminRequired') })
       await showToast({
         style: Toast.Style.Failure,
         title,
@@ -322,10 +330,17 @@ function WindowsDnsBenchmarkCommand(props: DnsBenchmarkCommandProps = {}) {
       await showToast({ style: Toast.Style.Failure, title: t('toastNoAdapter') })
       return
     }
+    const confirmed = await confirmAlert({
+      title: t('confirmResetDhcpTitle', { nic: targetNic }),
+      message: t('confirmResetDhcpMsg', { nic: targetNic, dns: currentDnsText }),
+      primaryAction: { title: t('confirmResetDhcpBtn'), style: 'destructive' },
+      dismissAction: { title: t('cancelBtn') }
+    })
+    if (!confirmed || !mountedRef.current) return
     const res = await resetAdapterToDhcp(targetNic, props.hostOverride, currentDnsList)
     if (!mountedRef.current) return
     if (!res.ok) {
-      const title = resolveErrorMessage(res, t('errResetDhcp'))
+      const title = resolveErrorMessage(res, t('errResetDhcp'), { ADMIN_PRIVILEGE_REQUIRED: t('errAdminRequired') })
       await showToast({
         style: Toast.Style.Failure,
         title

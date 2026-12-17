@@ -113,6 +113,15 @@ test('打开不联网；输入域名与自定义端口后并发查询 8 类 DNS 
   assert.equal(v.tree().props.isShowingDetail, false)
 
   await run(v)
+  assert.equal(host.lastToast().style, 'SUCCESS')
+  assert.match(host.lastToast().title, /请先输入要诊断的域名/)
+  assert.equal(calls('inspect').length, 0)
+  assert.equal(requests.length, 0)
+
+  // 非空但非法输入仍给出明确错误提示；空输入时提供示例域名快捷入口
+  assert.ok(v.actions(v.item('ssl-probe-trigger')).some(a => a.props.title === '诊断示例域名 (example.com)'))
+  await v.search('bad host')
+  await run(v)
   assert.equal(host.lastToast().style, 'FAILURE')
   assert.equal(calls('inspect').length, 0)
 

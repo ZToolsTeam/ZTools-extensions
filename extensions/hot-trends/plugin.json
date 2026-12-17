@@ -2,7 +2,8 @@
   "id": "hot-trends",
   "name": "热搜榜",
   "description": "实时聚合微博、知乎、抖音、快手、今日头条、百度、百度贴吧、B站（热搜/热门）、腾讯新闻、澎湃新闻、网易新闻、豆瓣、QQ音乐、36氪、IT之家、掘金、少数派、CSDN 与 V2EX 等 20 大主流平台热搜榜，支持自定义定时刷新与手动刷新",
-  "version": "1.0.0",
+  "version": "1.0.1",
+  "minAppVersion": "1.3.2.2",
   "author": "ZTools Team",
   "category": [
     "网络工具",
@@ -66,13 +67,15 @@
       "id": "windows-electron-any",
       "platform": "windows",
       "runtime": "electron",
-      "arch": "any"
+      "arch": "any",
+      "minAppVersion": "1.3.3.2"
     },
     {
       "id": "macos-electron-any",
       "platform": "macos",
       "runtime": "electron",
-      "arch": "any"
+      "arch": "any",
+      "minAppVersion": "1.3.2.2"
     }
   ],
   "nativeComponents": [],
