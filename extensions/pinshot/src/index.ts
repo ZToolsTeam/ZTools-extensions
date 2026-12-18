@@ -16,7 +16,8 @@ import {
   showToast,
   Toast,
   useState,
-  useLocale
+  useLocale,
+  getDeclarativeBridge
 } from '@ztools/declarative-ui'
 import type { CaptureRegionOptions, CaptureRegionResult, PinImageOptions } from '@ztools/declarative-ui'
 import { captureAndPin, captureCopy, pinClipboardImage, closeAllPins } from './pinshot.js'
@@ -137,10 +138,37 @@ async function reportError(prefixKey: 'errCapture' | 'errClipboard' | 'errClose'
 }
 
 /* -------------------------------------------------------------------------- */
+/* 收尾：动作开始前/结束后把插件页拨回搜索主页，下次呼出不再停在插件结果页            */
+/* -------------------------------------------------------------------------- */
+
+const LAUNCHER_HASH = '#/list'
+
+function returnToLauncher(): void {
+  try {
+    getDeclarativeBridge()?.navigation?.pop()
+  } catch {
+    /* 旧宿主没有导航栈时静默，不影响主流程 */
+  }
+
+  /* 宿主是 hash 路由的应用：把 hash 拨回搜索主页（#/list），这样窗口被截图流程隐藏、
+     或下次呼出时都不会停在插件结果页。只在插件页上生效，避免干扰用户自己的导航。 */
+  try {
+    const loc = (globalThis as { location?: { hash?: string } }).location
+    if (loc && typeof loc.hash === 'string' && loc.hash.startsWith('#/declarative/')) {
+      loc.hash = LAUNCHER_HASH
+    }
+  } catch {
+    /* 沙箱里拿不到 location 时静默 */
+  }
+}
+
+/* -------------------------------------------------------------------------- */
 /* 命令实现（no-view 模式直接执行，不弹窗口）                                     */
 /* -------------------------------------------------------------------------- */
 
 export async function shotPinCommand(): Promise<CaptureOutcome> {
+  // 截图会把 ZTools 窗口藏起来，先退回搜索主页，回来时就不会停在插件页
+  returnToLauncher()
   try {
     const result = await captureAndPin(env)
     switch (result.status) {
@@ -166,10 +194,14 @@ export async function shotPinCommand(): Promise<CaptureOutcome> {
     const fallback = { error: err instanceof Error ? err.message : String(err) }
     await reportError('errCapture', fallback)
     return { status: 'error', error: fallback.error, permission: false }
+  } finally {
+    returnToLauncher()
   }
 }
 
 export async function shotCopyCommand(): Promise<CaptureOutcome> {
+  // 截图会把 ZTools 窗口藏起来，先退回搜索主页，回来时就不会停在插件页
+  returnToLauncher()
   try {
     const result = await captureCopy(env)
     switch (result.status) {
@@ -196,6 +228,8 @@ export async function shotCopyCommand(): Promise<CaptureOutcome> {
     const fallback = { error: err instanceof Error ? err.message : String(err) }
     await reportError('errCapture', fallback)
     return { status: 'error', error: fallback.error, permission: false }
+  } finally {
+    returnToLauncher()
   }
 }
 
@@ -216,6 +250,8 @@ export async function pinClipboardCommand(): Promise<CaptureOutcome> {
     const fallback = { error: err instanceof Error ? err.message : String(err) }
     await reportError('errClipboard', fallback)
     return { status: 'error', error: fallback.error, permission: false }
+  } finally {
+    returnToLauncher()
   }
 }
 
@@ -232,6 +268,8 @@ export async function closePinsCommand(): Promise<CaptureOutcome> {
     const fallback = { error: err instanceof Error ? err.message : String(err) }
     await reportError('errClose', fallback)
     return { status: 'error', error: fallback.error, permission: false }
+  } finally {
+    returnToLauncher()
   }
 }
 
@@ -273,6 +311,7 @@ export function PinShotPanel(): ReturnType<typeof List> {
   useLocale()
   const [busy, setBusy] = useState<boolean>(false)
 
+  // 动作结束后从面板退回，下次呼出就是搜索主页，不会停在插件结果页
   const run = (fn: () => Promise<unknown>): void => {
     if (busy) return
     setBusy(true)
@@ -281,7 +320,10 @@ export function PinShotPanel(): ReturnType<typeof List> {
       .catch(async (err: unknown) => {
         await reportError('errCapture', { error: err instanceof Error ? err.message : String(err) })
       })
-      .finally(() => setBusy(false))
+      .finally(() => {
+        setBusy(false)
+        returnToLauncher()
+      })
   }
 
   const items = [
