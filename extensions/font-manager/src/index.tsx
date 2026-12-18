@@ -228,7 +228,7 @@ export default function FontManager({ initialFilter = 'all' }: { initialFilter?:
     ? t('summaryLoading')
     : t('summaryLoadedFamilies', { families: groups.length, total: filtered.length, size: previewSizeLabel(previewSize) }))
 
-  return <List navigationTitle={t('navTitle')} isLoading={loading} isShowingDetail={true}
+  return <List navigationTitle={t('navTitle')} isLoading={loading} isShowingDetail={!loading && !error && groups.length > 0}
     searchText={query} onSearchTextChange={setQuery} searchBarPlaceholder={t('searchPlaceholder')}
     selectedItemId={selectedId} onSelectionChange={id => setSelection(id ?? '')}
     fileInput={{ extensions: ['.ttf', '.otf', '.ttc', '.woff', '.woff2'] }}
@@ -248,10 +248,21 @@ export default function FontManager({ initialFilter = 'all' }: { initialFilter?:
       ]
     }}
     actions={<ActionPanel>
-      <Action title={t('actionOpenLocalFont')} icon={Icon.Folder} shortcut={{ modifiers: ['ctrl'], key: 'o' }} onAction={() => { void openLocalFont() }} />
-      <Action title={t('btnPreviewText')} icon={Icon.Text} shortcut={{ modifiers: ['ctrl'], key: 't' }} onAction={openPreviewSettings} />
-      <Action title={t('actionCycleSize', { size: previewSizeLabel(previewSize) })} icon={Icon.Text} shortcut={{ modifiers: ['ctrl', 'shift'], key: 's' }} onAction={() => { void cycleSize() }} />
-      <Action title={t('btnRescan')} icon={Icon.Repeat} onAction={load} />
+      {error && groups.length === 0 ? (
+        <>
+          <Action title={t('btnRescan')} icon={Icon.Repeat} onAction={load} />
+          <Action title={t('btnPreviewText')} icon={Icon.Text} shortcut={{ modifiers: ['ctrl'], key: 't' }} onAction={openPreviewSettings} />
+          <Action title={t('actionOpenLocalFont')} icon={Icon.Folder} shortcut={{ modifiers: ['ctrl'], key: 'o' }} onAction={() => { void openLocalFont() }} />
+          <Action title={t('actionCycleSize', { size: previewSizeLabel(previewSize) })} icon={Icon.Text} shortcut={{ modifiers: ['ctrl', 'shift'], key: 's' }} onAction={() => { void cycleSize() }} />
+        </>
+      ) : (
+        <>
+          <Action title={t('actionOpenLocalFont')} icon={Icon.Folder} shortcut={{ modifiers: ['ctrl'], key: 'o' }} onAction={() => { void openLocalFont() }} />
+          <Action title={t('btnPreviewText')} icon={Icon.Text} shortcut={{ modifiers: ['ctrl'], key: 't' }} onAction={openPreviewSettings} />
+          <Action title={t('actionCycleSize', { size: previewSizeLabel(previewSize) })} icon={Icon.Text} shortcut={{ modifiers: ['ctrl', 'shift'], key: 's' }} onAction={() => { void cycleSize() }} />
+          <Action title={t('btnRescan')} icon={Icon.Repeat} onAction={load} />
+        </>
+      )}
     </ActionPanel>}>
     {groups.map(group => {
       const font = group.primary
@@ -275,8 +286,8 @@ export default function FontManager({ initialFilter = 'all' }: { initialFilter?:
         actions={<ActionPanel>
           {group.isLocalFile && font.filePath && <Action.Open title={t('actionOpenSystemFont')} target={font.filePath} icon={Icon.ArrowRight} />}
           <Action.CopyToClipboard title={t('actionCopyFamily')} content={group.family} />
-          <Action.CopyToClipboard title={t('actionCopyCss')} content={cssFontFamily(group.family)} />
           <Action title={t('btnPreviewText')} icon={Icon.Text} shortcut={{ modifiers: ['ctrl'], key: 't' }} onAction={openPreviewSettings} />
+          <Action.CopyToClipboard title={t('actionCopyCss')} content={cssFontFamily(group.family)} />
           <Action title={t('actionCycleSize', { size: previewSizeLabel(previewSize) })} icon={Icon.Text} shortcut={{ modifiers: ['ctrl', 'shift'], key: 's' }} onAction={() => { void cycleSize() }} />
           {group.styles.length > 1 && (
             <ActionPanel.Submenu title={t('switchStyleSubmenu')} icon={Icon.List}>
@@ -298,8 +309,12 @@ export default function FontManager({ initialFilter = 'all' }: { initialFilter?:
           {!group.isLocalFile && group.id === selectedId && currentPreview && <Action.Push title={t('actionViewLicense')} target={<LicenseDetail preview={currentPreview} />} />}
         </ActionPanel>} />
     })}
-    {!loading && groups.length === 0 && !error && (
-      <List.EmptyView title={t('emptyNoMatchTitle')} description={t('emptyNoMatchDesc')} icon={Icon.Text} />
+    {!loading && groups.length === 0 && (
+      <List.EmptyView
+        title={error ? t('emptyErrorTitle') : t('emptyNoMatchTitle')}
+        description={error || t('emptyNoMatchDesc')}
+        icon={error ? Icon.ExclamationMark : Icon.Text}
+      />
     )}
   </List>
 }

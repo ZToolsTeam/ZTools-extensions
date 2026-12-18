@@ -144,6 +144,9 @@ export interface PdfRunResult {
   pageCount?: number
   extractedText?: string
   encrypted?: boolean
+  fileName?: string
+  title?: string
+  author?: string
   message: string
   error?: string
 }
@@ -619,7 +622,8 @@ export async function runPdfTool(
   }
 
   if (toolId === 'pdf-inspect') {
-    const res = await inspectPdfDocument(matched[0]!.path, { password: options.password, extractText: true }, hostOverride)
+    const targetFile = matched[0]!
+    const res = await inspectPdfDocument(targetFile.path, { password: options.password, extractText: true }, hostOverride)
     if (!res.ok) return { ok: false, toolId, message: resolveErrorMessage(res, t('errInspectFailed')), error: res.error }
     return {
       ok: true,
@@ -628,6 +632,9 @@ export async function runPdfTool(
       outputBytes: res.sizeBytes,
       extractedText: res.fullText,
       encrypted: res.encrypted,
+      fileName: targetFile.name,
+      ...(res.title ? { title: res.title } : {}),
+      ...(res.author ? { author: res.author } : {}),
       message: t('inspectResultMsg', {
         pages: res.pageCount,
         enc: res.encrypted ? t('encryptedYes') : t('encryptedNo'),

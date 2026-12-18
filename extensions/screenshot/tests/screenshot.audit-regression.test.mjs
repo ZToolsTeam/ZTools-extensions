@@ -71,12 +71,50 @@ test('部分扫描失败的界面展示不可勾选原因，刷新成功后恢�
     const row = view.tree().props.subList.items.find(item => item.props.id === 'scan-failure-0')
     assert.match(row.props.title, /Desktop/); assert.match(row.props.subtitle, /EACCES/)
     assert.equal(row.props.checkable, false)
+    const failureActions = view.actions(row).map(a => a.props.title)
+    assert.deepEqual(failureActions, ['授权访问截图目录', '重新扫描截图目录'])
+
+    // 失败行可直接触发目录授权（默认路径指向失败目录）
+    let authDialogParams = null
+    host.ipc.window_show_select_folder_dialog = async (params) => {
+      authDialogParams = params
+      return { canceled: false, folderPath: '/Users/example/Desktop' }
+    }
     host.ipc.screenshots_scan = () => ({ screenshots: [], failedDirs: [] })
-    await view.run(null, '重新扫描截图目录'); await tick(20)
+    await view.run(row, '授权访问截图目录'); await tick(20)
+    assert.equal(authDialogParams?.defaultPath, '/Users/example/Desktop')
+
     assert.doesNotMatch(view.tree().props.filterBar.summaryText, /未能读取|不完整/)
     assert.deepEqual(view.tree().props.subList.items, [])
     assert.match(view.tree().props.subList.emptyText, /暂无匹配/)
+    assert.match(view.tree().props.subList.emptyText, /授权|截屏/)
+    assert.ok(view.actions(null).some(a => a.props.title === '授权访问截图目录'))
   } finally { view.unmount() }
+})
+
+test('顶栏收敛为两个截屏入口，回贴最新截图与授权目录均在根动作面板可用', async () => {
+  const host = createHost()
+  host.ipc.screenshots_scan = () => ({ screenshots: [], failedDirs: [] })
+  let pastedLatestCalled = 0
+  host.ipc.screenshots_paste_latest = async () => {
+    pastedLatestCalled += 1
+    return { success: true, pasted: true }
+  }
+  const view = await mount(ScreenshotsCommand, host)
+  try {
+    await tick(20)
+    const barActions = view.tree().props.filterBar?.actions ?? []
+    assert.ok(barActions.length <= 2, `顶栏按钮应不超过 2 个，实际 ${barActions.length}`)
+    assert.deepEqual(barActions.map((a) => a.id), ['capture-region', 'capture-now'])
+    const rootActionTitles = view.actions(null).map((a) => a.props.title)
+    assert.ok(rootActionTitles.includes('回贴最新一张截图'), '根动作面板应包含回贴最新一张截图')
+    assert.ok(rootActionTitles.includes('授权访问截图目录'), '根动作面板应包含授权访问截图目录')
+    await view.run(null, '回贴最新一张截图')
+    await tick(10)
+    assert.equal(pastedLatestCalled, 1)
+  } finally {
+    view.unmount()
+  }
 })
 
 test('畸形失败目录字段不能伪装完整扫描，失败后保留原有效结果', async () => {

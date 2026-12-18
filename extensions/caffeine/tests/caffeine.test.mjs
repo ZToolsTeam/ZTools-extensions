@@ -333,3 +333,40 @@ test('LocalStorage 记忆上次选择的模式，重新进入面板与 caffeine-
     assert.deepEqual(host.ipcCalls.at(-1), ['system_power_session', { action: 'start', durationMinutes: 15, mode: 'system' }])
   } finally { view2.unmount() }
 })
+
+test('搜索 30m / 2h / 0.5h 命中对应预设档位，不匹配时渲染 EmptyView 提示语法并支持清空搜索', async () => {
+  let current = state(false)
+  host.ipc.system_power_session = p => {
+    if (p.action === 'start') current = { ...state(true), mode: p.mode, durationMinutes: p.durationMinutes }
+    if (p.action === 'stop') current = state(false)
+    return current
+  }
+  const view = await mount(CaffeineCommand)
+  try {
+    await waitUntil(() => !view.tree().props.isLoading)
+
+    await view.search('30m')
+    assert.deepEqual(view.items().map(i => i.props.id), ['caffeine-30'])
+    assert.equal(view.emptyView(), null)
+
+    await view.search('2h')
+    assert.deepEqual(view.items().map(i => i.props.id), ['caffeine-120'])
+    await view.run(view.item('caffeine-120'), '开启防休眠')
+    assert.deepEqual(host.ipcCalls.at(-1), ['system_power_session', { action: 'start', durationMinutes: 120, mode: 'display' }])
+
+    await view.search('0.5h')
+    assert.deepEqual(view.items().map(i => i.props.id), ['caffeine-30'])
+
+    await view.search('NO_SUCH_DURATION_XYZ')
+    assert.equal(view.items().length, 0)
+    assert.ok(view.emptyView(), '无匹配时应渲染 List.EmptyView')
+    assert.equal(view.emptyView().props.title, '未找到匹配的防休眠时长')
+    assert.match(view.emptyView().props.description, /45.*1\.5h.*2h30m.*18:30/)
+    assert.deepEqual(view.actions().map(a => a.props.title), ['清空搜索词'])
+
+    await view.run(undefined, '清空搜索词')
+    assert.equal(view.tree().props.searchText, '')
+    assert.equal(view.items().length, 6)
+    assert.equal(view.emptyView(), null)
+  } finally { view.unmount() }
+})

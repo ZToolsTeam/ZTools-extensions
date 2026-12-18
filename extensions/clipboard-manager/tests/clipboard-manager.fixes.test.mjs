@@ -676,3 +676,62 @@ test('[故障注入] 重置流水粘贴指针：宿主失败时提示失败，�
   await tick(10)
   assert.equal(host.lastToast().style, 'SUCCESS')
 })
+
+test('空列表/无匹配/加载失败时折叠右栏、隐藏清空按钮，并支持重试与重置筛选', async () => {
+  const db = installHistoryHost([{ id: 'h-1', content: 'ONLY-PINNED', is_pinned: 1 }])
+  const view = await mount(ClipboardHistoryCommand)
+  await tick(20)
+
+  // 有条目且未关闭分栏时 isShowingDetail 为 true；全置顶（unpinnedCount === 0）时不显示 clear 按钮
+  assert.equal(view.tree().props.isShowingDetail, true)
+  assert.equal(view.tree().props.filterBar.actions.some((a) => a.id === 'clear'), false)
+
+  // 用户手动切换关闭/打开右栏
+  await view.run(view.item('h-1'), '关闭右侧详情分栏')
+  await tick(10)
+  assert.equal(view.tree().props.isShowingDetail, false)
+  await view.run(view.item('h-1'), '展开右侧详情分栏')
+  await tick(10)
+  assert.equal(view.tree().props.isShowingDetail, true)
+
+  // 无匹配状态：折叠右栏、渲染 List.EmptyView，且 Enter 主动作可清除筛选
+  await view.search('NO_SUCH_ITEM_XYZ')
+  await tick(20)
+  assert.equal(view.tree().props.isShowingDetail, false)
+  assert.equal(view.items().length, 0)
+  assert.ok(view.emptyView(), '无匹配时应渲染 List.EmptyView')
+  assert.equal(view.actions(null)[0].props.title, '清除搜索与类型筛选')
+  await view.run(null, '清除搜索与类型筛选')
+  await tick(20)
+  assert.equal(view.items().length, 1)
+  assert.equal(view.tree().props.isShowingDetail, true)
+  view.unmount()
+
+  // 空历史状态：折叠右栏、渲染 List.EmptyView、隐藏 clear 按钮
+  db.rows = []
+  const emptyView = await mount(ClipboardHistoryCommand)
+  await tick(20)
+  assert.equal(emptyView.tree().props.isShowingDetail, false)
+  assert.equal(emptyView.items().length, 0)
+  assert.ok(emptyView.emptyView(), '空历史时应渲染 List.EmptyView')
+  assert.equal(emptyView.tree().props.filterBar.actions.some((a) => a.id === 'clear'), false)
+  emptyView.unmount()
+
+  // 加载失败状态：折叠右栏、#load-error 附带重试动作、故障恢复后可重试成功
+  db.queryFault = new Error('Database is closed')
+  const errView = await mount(ClipboardHistoryCommand)
+  await tick(20)
+  assert.equal(errView.tree().props.isShowingDetail, false)
+  const errItem = errView.item('load-error')
+  assert.ok(errView.actions(errItem).some((a) => a.props.title === '重新加载历史'))
+  assert.equal(errView.tree().props.filterBar.actions.some((a) => a.id === 'clear'), false)
+
+  db.queryFault = null
+  db.rows = [{ id: 'h-rec', content: 'RECOVERED', format_type: 'text', is_pinned: 0, created_at: 1, updated_at: 1 }]
+  await errView.run(errItem, '重新加载历史')
+  await tick(20)
+  assert.equal(errView.items()[0].props.id, 'h-rec')
+  assert.equal(errView.tree().props.isShowingDetail, true)
+  assert.equal(errView.tree().props.filterBar.actions.some((a) => a.id === 'clear'), true)
+  errView.unmount()
+})

@@ -65,6 +65,10 @@ const MESSAGES = {
     toastRevealFailed: '无法定位文件',
     toastCopiedText: '已复制提取的 PDF 文本',
     toastNoTextExtracted: '未提取到可复制文本',
+    toastAutoSwitchImagesToPdf: '已导入 {count} 张图片，已自动切换至「多图合成 PDF」',
+    toastAutoSwitchPdfInspect: '已导入 {count} 个 PDF，已自动切换至「检查与提取文本」',
+    toastSwitchedImagesToPdfNote: '已自动切换至「多图合成 PDF」',
+    toastSwitchedPdfInspectNote: '已自动切换至「检查与提取文本」',
     toastRunningRemove: '正在处理该文件，完成后再移除',
     toastBusyClear: '任务执行中，请等待或先取消任务',
     pickFilesTitle: '选择 PDF 或图片文件',
@@ -109,7 +113,19 @@ const MESSAGES = {
     actionPickFolder: '选择文件夹...',
     btnRunExport: '开始导出 ({count})',
     btnExporting: '导出中…',
+    btnExtractText: '提取文本 ({count})',
+    btnExtracting: '提取中…',
     tagExporting: '导出中',
+    tagExtracting: '提取中',
+    inspectDetailTitle: '提取文本：{name}',
+    inspectEmptyTextNotice: '未从该 PDF 中提取到可复制的文本内容（共 {pages} 页，可能是扫描件或纯图片 PDF）。',
+    detailMetaFile: '文件名',
+    detailMetaTitle: '文档标题',
+    detailMetaAuthor: '作者',
+    detailMetaPages: '页数',
+    detailMetaSize: '文件大小',
+    detailMetaChars: '提取字符数',
+    detailMetaEncrypted: '加密状态',
     actionOpenFile: '打开文件',
     actionRevealFile: '在文件夹中显示',
     actionRevealLastOutput: '打开最近输出位置',
@@ -197,6 +213,10 @@ const MESSAGES = {
     toastRevealFailed: 'Failed to reveal file',
     toastCopiedText: 'Copied extracted PDF text',
     toastNoTextExtracted: 'No text extracted to copy',
+    toastAutoSwitchImagesToPdf: 'Imported {count} [[count:image|images]] and switched to "Images to PDF"',
+    toastAutoSwitchPdfInspect: 'Imported {count} [[count:PDF|PDFs]] and switched to "Inspect & Extract Text"',
+    toastSwitchedImagesToPdfNote: 'Switched to "Images to PDF"',
+    toastSwitchedPdfInspectNote: 'Switched to "Inspect & Extract Text"',
     toastRunningRemove: 'Cannot remove file while processing',
     toastBusyClear: 'Wait or cancel the active task before clearing',
     pickFilesTitle: 'Select PDF or image files',
@@ -241,7 +261,19 @@ const MESSAGES = {
     actionPickFolder: 'Select Folder...',
     btnRunExport: 'Export ({count})',
     btnExporting: 'Exporting…',
+    btnExtractText: 'Extract Text ({count})',
+    btnExtracting: 'Extracting…',
     tagExporting: 'Exporting',
+    tagExtracting: 'Extracting',
+    inspectDetailTitle: 'Extracted Text: {name}',
+    inspectEmptyTextNotice: 'No extractable text found in this PDF ({pages} [[pages:page|pages]]; it may be a scanned or image-only PDF).',
+    detailMetaFile: 'File',
+    detailMetaTitle: 'Title',
+    detailMetaAuthor: 'Author',
+    detailMetaPages: 'Pages',
+    detailMetaSize: 'File Size',
+    detailMetaChars: 'Extracted Characters',
+    detailMetaEncrypted: 'Encryption',
     actionOpenFile: 'Open File',
     actionRevealFile: 'Reveal in Folder',
     actionRevealLastOutput: 'Reveal Last Output',
@@ -267,4 +299,14 @@ const MESSAGES = {
   }
 }
 
-export const t = createTranslator(MESSAGES, { defaultLocale: 'en-US' })
+const rawT = createTranslator(MESSAGES, { defaultLocale: 'en-US' })
+
+export const t: typeof rawT = (key, params) => {
+  const out = rawT(key, params)
+  if (!out.includes('[[')) return out
+  return out.replace(/\[\[([A-Za-z0-9_.-]+):([^|\]]+)\|([^\]]+)\]\]/g, (_m, k: string, one: string, other: string) => {
+    const v = params?.[k]
+    const n = typeof v === 'number' ? v : Number(String(v ?? '').replace(/,/g, ''))
+    return n === 1 ? one : other
+  })
+}

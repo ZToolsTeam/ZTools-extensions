@@ -255,32 +255,49 @@ export function parseOTPAuthURL(urlText: string): ParsedOTPAuth {
 }
 
 /**
- * 创建新账号
+ * 从剪贴板文本或多行文本中提取 otpauth:// 协议链接
  */
-export function createAccount(params: {
-  name: string;
-  secret: string;
-  issuer?: string;
-  period?: number;
-  digits?: number;
-  algorithm?: OTPAlgorithm;
-}): AuthAccount {
-  const trimmedName = (params.name || "").trim();
-  if (!trimmedName) {
-    throw new Error(t("errAccountNameEmpty"));
+export function extractOTPAuthURL(raw: string): string | null {
+  const trimmed = (raw || "").trim();
+  if (!trimmed) return null;
+  if (!/[\r\n]/.test(trimmed) && trimmed.toLowerCase().startsWith("otpauth://")) {
+    return trimmed;
   }
+  const match = trimmed.match(/otpauth:\/\/[^\s"'<>`]+/i);
+  return match ? match[0] : null;
+}
 
-  const cleaned = cleanSecret(params.secret);
+function validateAndCleanSecret(secret: string): string {
+  const cleaned = cleanSecret(secret);
   if (!cleaned) {
     throw new Error(t("errSecretEmpty"));
   }
-
   if (!isValidBase32(cleaned)) {
     throw new Error(t("errInvalidBase32"));
   }
   // 不足 2 个字符解不出任何字节，算出的口令与服务端无关
   if (base32Decode(cleaned).length === 0) {
     throw new Error(t("errSecretTooShort"));
+  }
+  return cleaned;
+}
+
+function validateAccountOptions(params: {
+  name: string;
+  issuer?: string;
+  period?: number;
+  digits?: number;
+  algorithm?: OTPAlgorithm;
+}): {
+  name: string;
+  issuer: string;
+  period: number;
+  digits: number;
+  algorithm: OTPAlgorithm;
+} {
+  const trimmedName = (params.name || "").trim();
+  if (!trimmedName) {
+    throw new Error(t("errAccountNameEmpty"));
   }
   if (params.digits !== undefined && ![6, 7, 8].includes(params.digits)) {
     throw new Error(t("errDigitsRange"));
@@ -291,19 +308,62 @@ export function createAccount(params: {
   if (params.algorithm !== undefined && !["SHA1", "SHA256", "SHA512"].includes(params.algorithm)) {
     throw new Error(t("errAlgoRange"));
   }
+  return {
+    name: trimmedName,
+    issuer: (params.issuer || "").trim() || "2FA",
+    period: params.period && params.period > 0 ? params.period : 30,
+    digits: params.digits && params.digits >= 4 && params.digits <= 10 ? params.digits : 6,
+    algorithm: params.algorithm || "SHA1"
+  };
+}
+
+/**
+ * 创建新账号
+ */
+export function createAccount(params: {
+  name: string;
+  secret: string;
+  issuer?: string;
+  period?: number;
+  digits?: number;
+  algorithm?: OTPAlgorithm;
+}): AuthAccount {
+  const validated = validateAccountOptions(params);
+  const cleanedSecret = validateAndCleanSecret(params.secret);
 
   if (typeof globalThis.crypto?.randomUUID !== 'function') {
     throw new Error(t("errCannotGenId"))
   }
   return {
     id: "auth_" + Date.now().toString(36) + "_" + globalThis.crypto.randomUUID(),
-    name: trimmedName,
-    issuer: (params.issuer || "").trim() || "2FA",
-    secret: cleaned,
-    period: params.period && params.period > 0 ? params.period : 30,
-    digits: params.digits && params.digits >= 4 && params.digits <= 10 ? params.digits : 6,
-    algorithm: params.algorithm || "SHA1",
+    ...validated,
+    secret: cleanedSecret,
     createdAt: Date.now()
+  };
+}
+
+/**
+ * 更新已有账号配置（secret 为空时保留原密钥）
+ */
+export function updateAccount(
+  existing: AuthAccount,
+  params: {
+    name: string;
+    issuer?: string;
+    secret?: string;
+    period?: number;
+    digits?: number;
+    algorithm?: OTPAlgorithm;
+  }
+): AuthAccount {
+  const validated = validateAccountOptions(params);
+  const nextSecret = params.secret && params.secret.trim()
+    ? validateAndCleanSecret(params.secret)
+    : existing.secret;
+  return {
+    ...existing,
+    ...validated,
+    secret: nextSecret
   };
 }
 

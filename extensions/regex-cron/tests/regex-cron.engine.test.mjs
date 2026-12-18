@@ -79,3 +79,31 @@ test('所有字典的通过和拒绝样例与实际正则一致', () => {
     for (const value of preset.invalidExamples) assert.equal(runRegexMatch(pattern, value).totalMatches, 0, preset.id)
   }
 })
+
+test('线程失败原因为空（如安全策略拦截时 ErrorEvent.message 为空）不露出 {message} 占位符', async () => {
+  const fakeWorker = (emit) => ({
+    createWorker() {
+      const worker = { onmessage: null, onerror: null, postMessage() { setTimeout(() => worker.onerror?.(emit), 0) }, terminate() {} }
+      return { worker, dispose() {} }
+    }
+  })
+  for (const event of [{ message: '' }, { message: '   ' }, {}, null]) {
+    const res = await runRegexInWorker('a', 'a', fakeWorker(event))
+    assert.equal(res.isValidRegex, false)
+    assert.doesNotMatch(res.errorMessage, /\{message\}/)
+    assert.match(res.errorMessage, /匹配线程意外停止/)
+  }
+  const withReason = await runRegexInWorker('a', 'a', fakeWorker({ message: 'Script error' }))
+  assert.equal(withReason.errorMessage, '匹配线程失败：Script error')
+  const startEmpty = await runRegexInWorker('a', 'a', { createWorker() { throw new Error('') } })
+  assert.doesNotMatch(startEmpty.errorMessage, /\{message\}/)
+  assert.match(startEmpty.errorMessage, /无法启动正则匹配线程/)
+  setRuntimeLocale('en-US')
+  try {
+    const en = await runRegexInWorker('a', 'a', fakeWorker({ message: '' }))
+    assert.doesNotMatch(en.errorMessage, /\{message\}/)
+    assert.match(en.errorMessage, /stopped unexpectedly/)
+  } finally {
+    setRuntimeLocale('zh-CN')
+  }
+})

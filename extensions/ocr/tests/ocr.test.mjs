@@ -27,7 +27,7 @@ test('mergeOcrParagraphs 智能合并中文/英文/断词连字符并保留空�
   assert.equal(countLines(''), 0)
 })
 
-test('[集成] 顶栏显式提供选择图片/读取剪贴板/截屏识别三入口，右栏展示完整文本并支持合并段落与原文断行切换', async () => {
+test('[集成] 顶栏收敛为截屏识别与选择图片两入口，读取剪贴板位于动作面板，右栏展示完整文本并支持合并段落与原文断行切换', async () => {
   host.ipc.image_ocr = async ({ action }) => {
     if (action === 'recognizeClipboard') {
       return {
@@ -41,19 +41,21 @@ test('[集成] 顶栏显式提供选择图片/读取剪贴板/截屏识别三入
   const view = await mount(OcrCommand)
   try {
     const barActions = view.tree().props.filterBar?.actions ?? []
+    assert.equal(barActions.length, 2, `顶栏应收敛为 2 个入口: ${barActions.map((a) => a.id).join(', ')}`)
+    assert.deepEqual(barActions.map((a) => a.id), ['ocr-region', 'ocr-add'])
     const barTitles = barActions.map((a) => a.title)
-    assert.ok(barTitles.includes('选择图片'), `缺少选择图片入口: ${barTitles.join(', ')}`)
-    assert.ok(barTitles.includes('读取剪贴板'), `缺少读取剪贴板入口: ${barTitles.join(', ')}`)
     assert.ok(barTitles.includes('截屏识别'), `缺少截屏识别入口: ${barTitles.join(', ')}`)
+    assert.ok(barTitles.includes('选择图片'), `缺少选择图片入口: ${barTitles.join(', ')}`)
+    assert.ok(!barTitles.includes('读取剪贴板'), '读取剪贴板不应留在顶栏')
 
-    // 空态应展示 List.EmptyView
+    // 空态应展示 List.EmptyView 并提示按 Enter 截屏与动作面板读取剪贴板
     assert.equal(view.items().length, 0)
     assert.ok(view.text().includes('开始离线文字识别'))
+    assert.ok(view.text().includes('Enter'))
+    assert.ok(view.text().includes('动作面板'))
 
-    // 点击顶栏「读取剪贴板」
-    const clipBtn = barActions.find((a) => a.id === 'ocr-clipboard')
-    assert.ok(clipBtn)
-    await clipBtn.onAction()
+    // 通过动作面板触发「读取剪贴板」
+    await view.run(null, '读取剪贴板')
     await tick(10)
 
     const items = view.items()
@@ -95,8 +97,7 @@ test('[故障注入] 读取剪贴板无图片时如实提示失败且不写入�
   host.ipc.image_ocr = async () => ({ ok: false, errorCode: 'CLIPBOARD_NO_IMAGE', error: '剪贴板里没有图片' })
   const view = await mount(OcrCommand)
   try {
-    const clipBtn = view.tree().props.filterBar.actions.find((a) => a.id === 'ocr-clipboard')
-    await clipBtn.onAction()
+    await view.run(null, '读取剪贴板')
     await tick(10)
     assert.equal(view.items().length, 0)
     assert.match(String(host.lastToast()?.title), /剪贴板里没有图片/)

@@ -87,3 +87,29 @@ test('带宽测速入口标题与主动作叫法一致',async()=>{
  assert.equal(v.item('bandwidth').props.title,'开始测量带宽')
  assert.equal(v.actions(v.item('bandwidth'))[0].props.title,'开始测量带宽')
 })
+test('首屏首行是无副作用的节点检测，Enter 只做延迟检测、不测带宽',async()=>{
+ const v=await open();const first=v.items()[0];assert.equal(first.props.id,'diagnose')
+ assert.equal(v.actions(first)[0].props.title,'检测预设节点');await v.run(first,'检测预设节点');await tick()
+ assert.equal(calls('diagnose').length,1);assert.equal(calls('bandwidth').length,0);assert.equal(host.confirms.length,0)
+ assert.equal(v.actions(v.item('diagnose'))[0].props.title,'重新检测预设节点')
+})
+test('带宽测速任何入口都先确认：取消不发请求，确认后才测量；确认内容写明时长与流量',async()=>{
+ const v=await open();host.setConfirm(false)
+ await v.run(v.item('bandwidth'),'开始测量带宽');await tick()
+ await v.run(v.item('diagnose'),'开始测量带宽');await tick()
+ assert.equal(calls('bandwidth').length,0,'取消后不得发起带宽测速');assert.equal(host.confirms.length,2)
+ const c=host.confirms.at(-1);assert.match(c.message,/15 秒/);assert.match(c.message,/GB/);assert.equal(c.primaryAction.style,'destructive');assert.equal(c.dismissAction.title,'取消')
+ assert.doesNotMatch(v.text(),/正在测量/)
+ host.setConfirm(true);await v.run(v.item('diagnose'),'开始测量带宽');await tick()
+ assert.equal(calls('bandwidth').length,1);assert.match(v.text(),/下载 125.0 Mbps/)
+ host.setConfirm(false);await v.run(v.item('bandwidth'),'重新测量带宽');await tick();assert.equal(calls('bandwidth').length,1,'重测同样需确认')
+})
+test('带宽确认英文文案同步；测量中再次触发不弹确认',async()=>{
+ host.setLocale('en-US');const v=await open();host.setConfirm(false)
+ await v.run(v.item('bandwidth'),'Start Bandwidth Test');assert.match(host.confirms.at(-1).title,/^Start bandwidth test/);assert.match(host.confirms.at(-1).message,/15 seconds/);assert.equal(host.confirms.at(-1).dismissAction.title,'Cancel')
+ assert.equal(v.items()[0].props.id,'diagnose');assert.equal(v.actions(v.items()[0])[0].props.title,'Check Preset Nodes')
+ let finish;host.ipc.network_speedtest=async p=>p.action==='bandwidth'?new Promise(r=>{finish=r}):{success:true,cancelled:true}
+ host.setConfirm(true);const job=v.run(v.item('bandwidth'),'Start Bandwidth Test');await tick();const count=host.confirms.length
+ await v.run(v.item('bandwidth'),'Start Bandwidth Test');assert.equal(host.confirms.length,count);assert.equal(calls('bandwidth').length,1)
+ finish(bandwidth());await job;host.setLocale('zh-CN')
+})

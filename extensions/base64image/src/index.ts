@@ -33,13 +33,14 @@ interface LoadedSource {
 
 export default function Base64ImageCommand() {
   useLocale();
-  const [inputText, setInputText] = useState<string>("");
+  const [pastedSource, setPastedSource] = useState<string>("");
+  const [searchText, setSearchText] = useState<string>("");
   const [loaded, setLoaded] = useState<LoadedSource | null>(null);
   const [busy, setBusy] = useState(false);
   // 渲染闭包里的 busy 可能是旧值，用 ref 做真正的互斥
   const busyRef = useRef(false);
 
-  const source = loaded ? loaded.dataUri : inputText.trim();
+  const source = loaded ? loaded.dataUri : pastedSource.trim();
   let parsed: ParsedImageResult = { valid: false };
   if (source) {
     parsed = isSvgSource(source)
@@ -86,7 +87,8 @@ export default function Base64ImageCommand() {
       return;
     }
     setLoaded({ name: image.name, dataUri: check.dataUri });
-    setInputText("");
+    setPastedSource("");
+    setSearchText("");
     await showToast(Toast.Style.Success, t("convertedToast", { name: image.name }), check.formattedSize);
   };
 
@@ -162,7 +164,8 @@ export default function Base64ImageCommand() {
         const trimmed = text.trim();
         if (!trimmed) return;
         setLoaded(null);
-        setInputText(trimmed);
+        setPastedSource(trimmed);
+        setSearchText("");
       }
     }
   );
@@ -200,7 +203,8 @@ export default function Base64ImageCommand() {
         const text = await Clipboard.readText();
         if (text && text.trim()) {
           setLoaded(null);
-          setInputText(text.trim());
+          setPastedSource(text.trim());
+          setSearchText("");
           return;
         }
         await showToast(Toast.Style.Failure, t("clipEmpty"));
@@ -211,7 +215,8 @@ export default function Base64ImageCommand() {
 
   const clearAll = () => {
     setLoaded(null);
-    setInputText("");
+    setPastedSource("");
+    setSearchText("");
   };
 
   const sourceActions = [
@@ -300,19 +305,33 @@ export default function Base64ImageCommand() {
       })
     : null;
 
+  const filterQuery = searchText.trim().toLowerCase();
+
   let sections: ReturnType<typeof List.Section>[];
   if (parsed.valid) {
+    const exportEntries: Array<{ item: ReturnType<typeof List.Item> | null; keywords: string }> = [
+      { item: exportItem("export-datauri", "Data URL", parsed.dataUri, " Data URL", Icon.Globe), keywords: "data url datauri" },
+      { item: exportItem("export-svg-utf8", t("svgUtf8DataUriTitle"), parsed.svgUtf8DataUri, t("svgUtf8DataUriLabel"), Icon.Code), keywords: "svg utf8 data url" },
+      { item: exportItem("export-raw-base64", t("rawBase64Title"), parsed.encoded, t("rawBase64Label"), Icon.Terminal), keywords: "raw base64" },
+      { item: exportItem("export-urlsafe-base64", t("urlSafeBase64Title"), parsed.urlSafeBase64, t("urlSafeBase64Label"), Icon.Link), keywords: "url-safe urlsafe base64" },
+      { item: exportItem("export-css", t("cssBgTitle"), parsed.cssBackground, t("cssBgLabel"), Icon.Brush), keywords: "css background-image" },
+      { item: exportItem("export-html", "HTML <img>", parsed.html, " HTML", Icon.Code), keywords: "html img" },
+      { item: exportItem("export-markdown", "Markdown", parsed.markdown, " Markdown", Icon.Document), keywords: "markdown md" },
+      { item: saveImageItem, keywords: `save image file ${parsed.format ?? ""}` }
+    ];
+    const filteredExportItems = exportEntries
+      .filter((entry): entry is { item: ReturnType<typeof List.Item>; keywords: string } => entry.item !== null)
+      .filter((entry) => {
+        if (!filterQuery) return true;
+        return `${entry.item.props.id} ${entry.item.props.title} ${entry.keywords}`.toLowerCase().includes(filterQuery);
+      })
+      .map((entry) => entry.item);
+
     sections = [
-      List.Section({ title: loaded ? t("sectionLoaded", { name: loaded.name }) : t("sectionResults") }, [
-        exportItem("export-datauri", "Data URL", parsed.dataUri, " Data URL", Icon.Globe),
-        exportItem("export-svg-utf8", t("svgUtf8DataUriTitle"), parsed.svgUtf8DataUri, t("svgUtf8DataUriLabel"), Icon.Code),
-        exportItem("export-raw-base64", t("rawBase64Title"), parsed.encoded, t("rawBase64Label"), Icon.Terminal),
-        exportItem("export-urlsafe-base64", t("urlSafeBase64Title"), parsed.urlSafeBase64, t("urlSafeBase64Label"), Icon.Link),
-        exportItem("export-css", t("cssBgTitle"), parsed.cssBackground, t("cssBgLabel"), Icon.Brush),
-        exportItem("export-html", "HTML <img>", parsed.html, " HTML", Icon.Code),
-        exportItem("export-markdown", "Markdown", parsed.markdown, " Markdown", Icon.Document),
-        saveImageItem
-      ].filter((item): item is ReturnType<typeof List.Item> => item !== null))
+      List.Section(
+        { title: loaded ? t("sectionLoaded", { name: loaded.name }) : t("sectionResults") },
+        filteredExportItems
+      )
     ];
   } else if (source) {
     sections = [
@@ -349,7 +368,7 @@ export default function Base64ImageCommand() {
           subtitle: t("sampleStartSub"),
           icon: Icon.Eye,
           actions: ActionPanel({ title: t("samplePanelTitle") }, [
-            Action({ title: t("loadSampleAction"), icon: Icon.Eye, onAction: () => { setLoaded({ name: t("sampleName"), dataUri: SAMPLE_PNG_DATA_URI }); setInputText(""); } })
+            Action({ title: t("loadSampleAction"), icon: Icon.Eye, onAction: () => { setLoaded({ name: t("sampleName"), dataUri: SAMPLE_PNG_DATA_URI }); setPastedSource(""); setSearchText(""); } })
           ])
         })
       ])
@@ -364,10 +383,25 @@ export default function Base64ImageCommand() {
       isShowingDetail: Boolean(previewDetail),
       filterBar,
       searchBarPlaceholder: t("searchPlaceholder"),
-      searchText: inputText,
+      searchText,
       onSearchTextChange: (text: string) => {
-        setInputText(text);
-        if (text) setLoaded(null);
+        const trimmed = text.trim();
+        const hasLoadedSource = Boolean(loaded) || (Boolean(pastedSource.trim()) && parsed.valid);
+        const isExplicitSource =
+          /^data:image\//i.test(trimmed) ||
+          /^<svg/i.test(trimmed) ||
+          isSvgSource(trimmed) ||
+          parseBase64Image(trimmed).valid;
+        if (!hasLoadedSource || isExplicitSource) {
+          setLoaded(null);
+          setPastedSource(text);
+          const isValidImage = isSvgSource(trimmed)
+            ? encodeSvgOrTextToBase64(trimmed).valid
+            : parseBase64Image(trimmed).valid;
+          setSearchText(isValidImage ? "" : text);
+          return;
+        }
+        setSearchText(text);
       },
       actions: ActionPanel({ title: t("globalActions") }, sourceActions)
     },

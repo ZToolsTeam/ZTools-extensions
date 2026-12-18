@@ -11,17 +11,91 @@
 import {
   asRecord,
   callHostTransport,
+  ensureRuntimeCapability,
+  findCapability,
   formatBytes,
   nextMessageId,
   openDialogSelectPaths,
   openRealPath,
   pickOutputDirectoryDialog,
-  showRealItemInFolder
+  queryRuntimeCapabilities,
+  showRealItemInFolder,
+  type ToolCapabilityStatus,
+  type ToolRuntimeCapabilitiesSnapshot
 } from './tool-runtime.js'
 import { t } from './i18n.js'
 import { resolveErrorMessage } from './error-i18n.js'
 
-export { formatBytes, openDialogSelectPaths, pickOutputDirectoryDialog }
+export {
+  formatBytes,
+  openDialogSelectPaths,
+  pickOutputDirectoryDialog,
+  queryRuntimeCapabilities,
+  ensureRuntimeCapability,
+  type ToolCapabilityStatus,
+  type ToolRuntimeCapabilitiesSnapshot
+}
+
+export const BACKUP_REQUIRED_PRIMITIVES = ['archive.create', 'archive.list', 'archive.extract'] as const
+
+export interface BackupCapabilitiesProbeResult {
+  status: ToolCapabilityStatus
+  missingPrimitives: string[]
+  snapshot: ToolRuntimeCapabilitiesSnapshot | null
+  error?: string
+}
+
+/** 探测配置快照备份与恢复所需的宿主归档薄原语运行能力 */
+export async function probeBackupCapabilities(
+  hostOverride?: unknown
+): Promise<BackupCapabilitiesProbeResult> {
+  const res = await queryRuntimeCapabilities(hostOverride)
+  if (!res.ok || !res.data) {
+    return {
+      status: 'ready',
+      missingPrimitives: [],
+      snapshot: null,
+      ...(res.error ? { error: resolveErrorMessage(res, '') } : {})
+    }
+  }
+  const missingPrimitives: string[] = []
+  let hasUnsupported = false
+  let hasNeedsProvisioning = false
+  for (const primitiveId of BACKUP_REQUIRED_PRIMITIVES) {
+    const cap = findCapability(res.data, primitiveId)
+    if (!cap || cap.status === 'unsupported') {
+      hasUnsupported = true
+      missingPrimitives.push(primitiveId)
+    } else if (cap.status === 'needs_provisioning') {
+      hasNeedsProvisioning = true
+      missingPrimitives.push(primitiveId)
+    }
+  }
+  const status: ToolCapabilityStatus = hasUnsupported
+    ? 'unsupported'
+    : hasNeedsProvisioning
+      ? 'needs_provisioning'
+      : 'ready'
+  return { status, missingPrimitives, snapshot: res.data }
+}
+
+/** 按需准备配置快照备份与恢复所需的宿主归档引擎 */
+export async function ensureBackupEngines(
+  hostOverride?: unknown
+): Promise<{ ok: boolean; status: ToolCapabilityStatus; provisioned: string[]; error?: string }> {
+  const provisioned: string[] = []
+  for (const primitiveId of BACKUP_REQUIRED_PRIMITIVES) {
+    const ensureResult = await ensureRuntimeCapability(primitiveId, hostOverride)
+    if (!ensureResult.ok) {
+      return { ok: false, status: 'needs_provisioning', provisioned, error: resolveErrorMessage(ensureResult, t('toastEnsureEnginesFail')) }
+    }
+    if (ensureResult.data?.status === 'unsupported') {
+      return { ok: false, status: 'unsupported', provisioned, error: t('errEngineUnsupported') }
+    }
+    if (ensureResult.data?.provisioned) provisioned.push(primitiveId)
+  }
+  return { ok: true, status: 'ready', provisioned }
+}
 
 export const SNAPSHOT_MANIFEST_FILENAME = 'ztools-snapshot-manifest.json'
 
@@ -255,7 +329,8 @@ export function buildAuthorizedSources(paths: readonly string[]): {
   const blockedPrivileged: string[] = []
   const seen = new Set<string>()
   for (const raw of paths) {
-    const clean = String(raw || '').trim()
+    // 去掉末尾分隔符（保留 / 与 C:\ 这类根），避免同一目录以 /a/b 与 /a/b/ 两种写法重复入选
+    const clean = String(raw || '').trim().replace(/(?<=[^\\/:])[\\/]+$/, '')
     if (!clean) continue
     if (isPrivilegedSystemFile(clean) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(clean)) {
       blockedPrivileged.push(clean)
@@ -285,8 +360,11 @@ export function buildSnapshotArchivePath(outputDir: string, now: Date = new Date
   return joinPath(outputDir, `ztools-config-snapshot-${stamp}.zip`)
 }
 
-async function computeFileManifestEntry(filePath: string, hostOverride?: unknown): Promise<SnapshotManifestFileEntry> {
-  const relativeName = baseNameOf(filePath)
+async function computeFileManifestEntry(
+  filePath: string,
+  relativeName: string,
+  hostOverride?: unknown
+): Promise<SnapshotManifestFileEntry> {
   const readRes = await callHostTransport<unknown>('filesystem_read_file', { path: filePath, encoding: 'base64' }, hostOverride)
   if (readRes.ok) {
     const content = typeof asRecord(readRes.data)?.content === 'string' ? String(asRecord(readRes.data)?.content) : null
@@ -304,44 +382,97 @@ async function computeFileManifestEntry(filePath: string, hostOverride?: unknown
   }
 }
 
+/** 归档内一个文件：真实路径 + 以授权源为根的相对条目名（与宿主 tool_archive_create 的命名规则一致） */
+export interface PlannedArchiveFile {
+  path: string
+  relativeName: string
+}
+
+/** 单个归档路径段是否安全：非空、非 . / ..、不含分隔符与 NUL、不是盘符 */
+function isSafeArchiveSegment(segment: string): boolean {
+  if (!segment || segment === '.' || segment === '..') return false
+  if (/[\\/\0]/.test(segment)) return false
+  return !/^[A-Za-z]:$/.test(segment)
+}
+
+/**
+ * 以授权源为根拼出归档相对路径：根为源的文件/目录名，后接各级子名。
+ * 宿主 tool_archive_create 按同一规则命名条目（目录输入保留 <源目录名>/<子路径>，文件输入为 <文件名>），
+ * 这里任一段不安全（..、绝对路径、分隔符注入、盘符）即返回 null，由调用方如实报错。
+ */
+export function buildArchiveRelativeName(segments: readonly string[]): string | null {
+  if (segments.length === 0) return null
+  if (!segments.every(isSafeArchiveSegment)) return null
+  const joined = segments.join('/')
+  return isPathTraversalEntry(joined) ? null : joined
+}
+
+function archiveNameKey(name: string): string {
+  // Windows / macOS 默认文件系统不区分大小写，macOS 可能返回 NFD 文件名：按宽松规则判重，避免恢复时互相覆盖
+  return name.normalize('NFC').toLowerCase()
+}
+
+type ExpandOutcome =
+  | { ok: true; isDirectory: boolean; files: PlannedArchiveFile[]; excluded: string[] }
+  | { ok: false; error: string }
+
 async function expandBackupPath(
   inputPath: string,
+  segments: readonly string[],
   includeSensitiveConfirmed: boolean,
-  hostOverride?: unknown,
-  relativePrefix = ''
-): Promise<{ paths: string[]; excluded: string[] }> {
+  hostOverride?: unknown
+): Promise<ExpandOutcome> {
+  const relativeName = buildArchiveRelativeName(segments)
+  if (!relativeName) return { ok: false, error: t('errUnsafeEntryName', { path: inputPath }) }
   const directory = await callHostTransport<unknown>('filesystem_directory_exists', { path: inputPath }, hostOverride)
   if (directory.ok && asRecord(directory.data)?.exists === true) {
     const listing = await callHostTransport<unknown>('filesystem_get_directory_contents', { path: inputPath }, hostOverride)
-    const files = asRecord(listing.data)?.files
-    if (!listing.ok || !Array.isArray(files)) return { paths: [inputPath], excluded: [] }
-    const paths: string[] = []
+    const entries = asRecord(listing.data)?.files
+    if (!listing.ok || !Array.isArray(entries)) {
+      // 读不到目录内容就无法生成逐文件校验清单：如实失败，不把目录当成单个文件糊过去
+      return { ok: false, error: t('errReadSourceDirFailed', { path: inputPath, error: resolveErrorMessage(listing, t('errCreateSnapshotFailed')) }) }
+    }
+    const files: PlannedArchiveFile[] = []
     const excluded: string[] = []
-    for (const item of files) {
+    for (const item of entries) {
       const record = asRecord(item)
-      const name = typeof record?.name === 'string' ? record.name : ''
-      if (!name) continue
-      const childPath = /^[A-Za-z]:[\\/]|^\\\\|^\//.test(name) ? name : joinPath(inputPath, name)
-      const relativeName = relativePrefix ? `${relativePrefix}/${name}` : name
+      const rawName = typeof record?.name === 'string' ? record.name : ''
+      if (!rawName) continue
+      const isAbsoluteName = /^[A-Za-z]:[\\/]|^\\\\|^\//.test(rawName)
+      const childPath = isAbsoluteName ? rawName : joinPath(inputPath, rawName)
+      const childName = isAbsoluteName ? baseNameOf(rawName) : rawName
+      const childSegments = [...segments, childName]
       if (Boolean(record?.isDirectory)) {
-        const nested = await expandBackupPath(childPath, includeSensitiveConfirmed, hostOverride, relativeName)
-        paths.push(...nested.paths)
+        const nested = await expandBackupPath(childPath, childSegments, includeSensitiveConfirmed, hostOverride)
+        if (!nested.ok) return nested
+        files.push(...nested.files)
         excluded.push(...nested.excluded)
-      } else if (isSensitiveArchiveEntry(relativeName) && !includeSensitiveConfirmed) {
+        continue
+      }
+      const childRelative = buildArchiveRelativeName(childSegments)
+      if (!childRelative) return { ok: false, error: t('errUnsafeEntryName', { path: childPath }) }
+      if (isSensitiveArchiveEntry(childRelative) && !includeSensitiveConfirmed) {
         excluded.push(childPath)
       } else {
-        paths.push(childPath)
+        files.push({ path: childPath, relativeName: childRelative })
       }
     }
-    return { paths, excluded }
+    return { ok: true, isDirectory: true, files, excluded }
   }
-  if (!directory.ok) return { paths: [inputPath], excluded: [] }
+  if (!directory.ok) return { ok: true, isDirectory: false, files: [{ path: inputPath, relativeName }], excluded: [] }
   const exists = await callHostTransport<unknown>('filesystem_file_exists', { path: inputPath }, hostOverride)
-  if (!exists.ok) return { paths: [inputPath], excluded: [] }
-  if (asRecord(exists.data)?.exists !== true) return { paths: [], excluded: [] }
-  return isSensitiveArchiveEntry(relativePrefix || inputPath) && !includeSensitiveConfirmed
-    ? { paths: [], excluded: [inputPath] }
-    : { paths: [inputPath], excluded: [] }
+  if (!exists.ok) return { ok: true, isDirectory: false, files: [{ path: inputPath, relativeName }], excluded: [] }
+  if (asRecord(exists.data)?.exists !== true) return { ok: true, isDirectory: false, files: [], excluded: [] }
+  return isSensitiveArchiveEntry(relativeName) && !includeSensitiveConfirmed
+    ? { ok: true, isDirectory: false, files: [], excluded: [inputPath] }
+    : { ok: true, isDirectory: false, files: [{ path: inputPath, relativeName }], excluded: [] }
+}
+
+/** 规范化后判断 child 是否位于 parent 目录之内（不区分大小写） */
+function isPathInsideDir(child: string, parent: string): boolean {
+  const c = normalizeSlash(child).replace(/\/+$/, '').normalize('NFC').toLowerCase()
+  const p = normalizeSlash(parent).replace(/\/+$/, '').normalize('NFC').toLowerCase()
+  return Boolean(p) && c !== p && c.startsWith(`${p}/`)
 }
 
 /**
@@ -386,7 +517,7 @@ export async function createExplicitBackupSnapshot(
   }
 
   const excludedSensitivePaths: string[] = []
-  const includedPaths: string[] = []
+  const expandedSources: Array<{ root: string; isDirectory: boolean; files: PlannedArchiveFile[] }> = []
   for (const raw of sourcePaths) {
     const clean = String(raw || '').trim()
     if (!clean) continue
@@ -394,10 +525,41 @@ export async function createExplicitBackupSnapshot(
       excludedSensitivePaths.push(clean)
       continue
     }
-    const expanded = await expandBackupPath(clean, options.includeSensitiveConfirmed === true, hostOverride)
-    includedPaths.push(...expanded.paths)
-    excludedSensitivePaths.push(...expanded.excluded)
+    const rootName = baseNameOf(clean)
+    const expanded = await expandBackupPath(clean, [rootName], options.includeSensitiveConfirmed === true, hostOverride)
+    if (!expanded.ok) return fail(expanded.error, excludedSensitivePaths)
+    expandedSources.push({ root: clean, isDirectory: expanded.isDirectory, files: expanded.files })
+    for (const excluded of expanded.excluded) {
+      if (!excludedSensitivePaths.includes(excluded)) excludedSensitivePaths.push(excluded)
+    }
   }
+
+  // 已被另一个所选目录包含的来源不重复打包（目录内已按原层级保存）
+  const directoryRoots = expandedSources.filter((s) => s.isDirectory).map((s) => s.root)
+  const archiveSources = expandedSources.filter(
+    (s) => s.files.length > 0 && !directoryRoots.some((dir) => isPathInsideDir(s.root, dir))
+  )
+
+  // 宿主按 <源名>/<相对路径> 命名条目；两个来源同名（或大小写/规范化后同名）会在归档里互相覆盖，提前明确拒绝
+  const usedNames = new Map<string, PlannedArchiveFile>()
+  for (const source of archiveSources) {
+    for (const file of source.files) {
+      const key = archiveNameKey(file.relativeName)
+      if (key === SNAPSHOT_MANIFEST_FILENAME) {
+        return fail(t('errReservedEntryName', { name: file.relativeName, path: file.path }), excludedSensitivePaths)
+      }
+      const previous = usedNames.get(key)
+      if (previous) {
+        return fail(
+          t('errDuplicateEntryName', { name: file.relativeName, first: previous.path, second: file.path }),
+          excludedSensitivePaths
+        )
+      }
+      usedNames.set(key, file)
+    }
+  }
+  const plannedFiles = archiveSources.flatMap((s) => s.files)
+  const includedPaths = plannedFiles.map((f) => f.path)
 
   if (includedPaths.length === 0) {
     return fail(
@@ -410,8 +572,8 @@ export async function createExplicitBackupSnapshot(
 
   const now = options.now ?? new Date()
   const manifestFiles: SnapshotManifestFileEntry[] = []
-  for (const p of includedPaths) {
-    manifestFiles.push(await computeFileManifestEntry(p, hostOverride))
+  for (const f of plannedFiles) {
+    manifestFiles.push(await computeFileManifestEntry(f.path, f.relativeName, hostOverride))
   }
   const manifest: SnapshotManifestPayload = {
     schemaVersion: 1,
@@ -426,7 +588,8 @@ export async function createExplicitBackupSnapshot(
     'tool_archive_create',
     {
       taskId,
-      inputs: includedPaths.map((p) => ({ path: p })),
+      // 传授权源根路径（而非展开后的单个文件），宿主才会保留 <源名>/<子目录>/<文件> 的层级
+      inputs: archiveSources.map((s) => ({ path: s.root })),
       output: { path: archivePath },
       format: 'zip',
       compressionLevel: 5,
@@ -440,6 +603,15 @@ export async function createExplicitBackupSnapshot(
     hostOverride
   )
   if (!res.ok) {
+    const rawError = typeof res.error === 'string' ? res.error : ''
+    const duplicate = rawError.match(/Duplicate archive entry name:\s*"([^"]*)"/i)
+    if (duplicate) {
+      return fail(t('errDuplicateEntryNameHost', { name: duplicate[1] ?? '' }), excludedSensitivePaths)
+    }
+    const symlink = rawError.match(/Symbolic link input is forbidden[^"]*"([^"]*)"/i)
+    if (symlink) {
+      return fail(t('errSymlinkNotSupported', { name: symlink[1] ?? '' }), excludedSensitivePaths)
+    }
     return fail(resolveErrorMessage(res, t('errCreateSnapshotFailed')), excludedSensitivePaths)
   }
 
@@ -528,7 +700,8 @@ export async function previewRestoreSnapshot(
       continue
     }
     if (Boolean(e.isDirectory)) continue
-    if (baseNameOf(entryPath).toLowerCase() === SNAPSHOT_MANIFEST_FILENAME) {
+    // 只认归档根目录下的清单；子目录里同名的用户文件按普通文件恢复
+    if (normalizeSlash(entryPath).replace(/^\.\//, '').toLowerCase() === SNAPSHOT_MANIFEST_FILENAME) {
       manifestEntry = { entryPath, targetPath: joinPath(cleanTarget, entryPath), sizeBytes: Number(e.sizeBytes ?? 0), isConflict: false }
       continue
     }

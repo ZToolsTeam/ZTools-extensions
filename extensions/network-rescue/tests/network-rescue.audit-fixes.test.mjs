@@ -52,6 +52,47 @@ test('i18n 热切换回归：列表标题与状态随语言实时切换，不固
   }
 })
 
+test('unknown 状态保留并展示宿主 detail；check-hosts 展示只读查看动作且 sectionTitle 为网络诊断与修复', async () => {
+  const h = createHost()
+  h.ipc.dllplugin_call = async ({ func }) => {
+    if (func === 'diagnose') {
+      return {
+        ok: true,
+        items: [
+          { id: 'check-hosts', status: 'unknown', detail: '需要管理员权限读取 hosts' },
+          { id: 'flush-dns', status: 'healthy', detail: 'DNS cache ok' }
+        ]
+      }
+    }
+    return { ok: true }
+  }
+
+  try {
+    setRuntimeLocale('zh-CN')
+    const ui = await mount(NetworkRescueCommand, h)
+    await new Promise((r) => setTimeout(r, 20))
+
+    assert.match(ui.text(), /网络诊断与修复 \(\d+\)/)
+    const hostsItem = ui.item('check-hosts')
+    const statusAccessory = hostsItem.props.accessories.find((a) => typeof a.text === 'string')
+    assert.ok(statusAccessory && statusAccessory.text.includes('需要管理员权限读取 hosts'))
+    assert.ok(statusAccessory.text.includes('尚未检测'))
+    assert.equal(ui.actions(hostsItem)[0].props.title, '查看 Hosts 状态')
+
+    setRuntimeLocale('en-US')
+    await new Promise((r) => setTimeout(r, 20))
+    const hostsItemEn = ui.item('check-hosts')
+    const statusAccessoryEn = hostsItemEn.props.accessories.find((a) => typeof a.text === 'string')
+    assert.ok(statusAccessoryEn && statusAccessoryEn.text.includes('需要管理员权限读取 hosts'))
+    assert.ok(statusAccessoryEn.text.includes('Not Checked'))
+    assert.equal(ui.actions(hostsItemEn)[0].props.title, 'Inspect Hosts File')
+    assert.match(ui.text(), /Network Diagnostics & Repairs \(\d+\)/)
+    ui.unmount()
+  } finally {
+    setRuntimeLocale('zh-CN')
+  }
+})
+
 test('安全红线：高危修复项执行前必须二次确认，用户取消绝不执行（含中英文）', async () => {
   const h = createHost()
   const repairCalls = []
@@ -124,6 +165,47 @@ test('安全红线：高危修复项执行前必须二次确认，用户取消�
     assert.match(enConfirm.message, /restart/i)
     assert.ok(!/[\u4e00-\u9fa5]|\{[a-z]+\}/i.test(`${enConfirm.title} ${enConfirm.message}`))
 
+    ui.unmount()
+  } finally {
+    setRuntimeLocale('zh-CN')
+  }
+})
+
+test('unknown 状态保留并展示宿主 detail；check-hosts 展示只读查看动作且 sectionTitle 为网络诊断与修复', async () => {
+  const h = createHost()
+  h.ipc.dllplugin_call = async ({ func }) => {
+    if (func === 'diagnose') {
+      return {
+        ok: true,
+        items: [
+          { id: 'check-hosts', status: 'unknown', detail: '需要管理员权限读取 hosts' },
+          { id: 'flush-dns', status: 'healthy', detail: 'DNS cache ok' }
+        ]
+      }
+    }
+    return { ok: true }
+  }
+
+  try {
+    setRuntimeLocale('zh-CN')
+    const ui = await mount(NetworkRescueCommand, h)
+    await new Promise((r) => setTimeout(r, 20))
+
+    assert.match(ui.text(), /网络诊断与修复 \(\d+\)/)
+    const hostsItem = ui.item('check-hosts')
+    const statusAccessory = hostsItem.props.accessories.find((a) => typeof a.text === 'string')
+    assert.ok(statusAccessory && statusAccessory.text.includes('需要管理员权限读取 hosts'))
+    assert.ok(statusAccessory.text.includes('尚未检测'))
+    assert.equal(ui.actions(hostsItem)[0].props.title, '查看 Hosts 状态')
+
+    setRuntimeLocale('en-US')
+    await new Promise((r) => setTimeout(r, 20))
+    const hostsItemEn = ui.item('check-hosts')
+    const statusAccessoryEn = hostsItemEn.props.accessories.find((a) => typeof a.text === 'string')
+    assert.ok(statusAccessoryEn && statusAccessoryEn.text.includes('需要管理员权限读取 hosts'))
+    assert.ok(statusAccessoryEn.text.includes('Not Checked'))
+    assert.equal(ui.actions(hostsItemEn)[0].props.title, 'Inspect Hosts File')
+    assert.match(ui.text(), /Network Diagnostics & Repairs \(\d+\)/)
     ui.unmount()
   } finally {
     setRuntimeLocale('zh-CN')

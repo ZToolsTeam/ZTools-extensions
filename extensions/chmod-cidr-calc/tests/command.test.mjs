@@ -142,10 +142,17 @@ test('CIDR 子网拆分预览、IP 归属判断、umask 换算与模式记忆闭
     await view.run(umaskItem, '复制 umask 命令')
     assert.equal(host.clipboard.text, 'umask 0022')
 
-    // 4. 切换下拉框记忆上次输入
-    await view.dropdown('cidr')
+    const selectFilterGroup = async (groupId, value) => {
+      const group = (view.tree().props.filterBar?.groups ?? []).find((g) => g.id === groupId)
+      assert.ok(group, `应存在顶栏下拉框 ${groupId}`)
+      group.onChange(value)
+      await tick()
+    }
+
+    // 4. 切换模式下拉框记忆上次输入
+    await selectFilterGroup('calc-mode', 'cidr')
     assert.equal(view.tree().props.searchText, '192.168.1.100 in 192.168.1.0/26')
-    await view.dropdown('chmod')
+    await selectFilterGroup('calc-mode', 'chmod')
     assert.equal(view.tree().props.searchText, 'umask 022')
 
     // 5. en-US 无中文残留
@@ -153,6 +160,36 @@ test('CIDR 子网拆分预览、IP 归属判断、umask 换算与模式记忆闭
     await tick()
     assert.ok(!/[\u4e00-\u9fa5]/.test(view.text()), `en-US 不应含中文: ${view.text()}`)
     setRuntimeLocale('zh-CN')
+    await tick()
+
+    // 6. 顶栏子网拆分改为带 2/4/8 选项的下拉框，且下方条目 ActionPanel 完整对齐 2/4/8 段
+    await selectFilterGroup('calc-mode', 'cidr')
+    await view.search('10.244.0.0/16')
+    const groups = view.tree().props.filterBar?.groups ?? []
+    const splitGroup = groups.find((g) => g.id === 'subnet-split')
+    assert.ok(splitGroup, '应提供子网拆分下拉框')
+    assert.deepEqual(
+      splitGroup.options.map((o) => o.value),
+      ['2', '4', '8']
+    )
+    assert.equal(splitGroup.value, '4')
+    await selectFilterGroup('subnet-split', '8')
+    assert.match(view.item('cidr-subnet-split').props.title, /8 × \/19/)
+    await selectFilterGroup('subnet-split', '2')
+    assert.match(view.item('cidr-subnet-split').props.title, /2 × \/17/)
+    const splitPanelTitles = view.actions(view.item('cidr-subnet-split')).map((a) => a.props.title)
+    assert.ok(splitPanelTitles.includes('拆分为 2 个子网'))
+    assert.ok(splitPanelTitles.includes('拆分为 4 个子网'))
+    assert.ok(splitPanelTitles.includes('拆分为 8 个子网'))
+
+    // 7. 清空输入时提供「恢复示例」动作，非空无效输入保持无动作
+    await view.search('')
+    await view.run(view.item('cidr-error'), '恢复示例 (192.168.1.0/24)')
+    assert.equal(view.item('cidr-main').props.title, '192.168.1.0/24')
+    await selectFilterGroup('calc-mode', 'chmod')
+    await view.search('')
+    await view.run(view.item('chmod-error'), '恢复示例 (755)')
+    assert.match(view.item('chmod-main').props.title, /^755/)
   } finally {
     view.unmount()
   }

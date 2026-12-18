@@ -424,3 +424,38 @@ test('回归 [SYS-05]：微信大目录抽样截断不弹 Failure Toast，左栏
   const afterIds = view.items().map(i => i.props.id).filter(id => id.startsWith('wx-nav-owner-'))
   assert.deepEqual(afterIds, ['wx-nav-owner-107'])
 })
+
+test('rootsFound 区分未安装微信与根目录存在但无缓存文件', async () => {
+  const { setRuntimeLocale } = await import('@ztools/declarative-ui')
+
+  // 1. 全部候选目录 ENOENT：rootsFound 为 false、snap.error 为 undefined
+  const missingHost = createHost()
+  missingHost.ipc.system_get_path = async ({ name }) => ({ path: { home: HOME, documents: DOCS, appData: `${HOME}\\AppData\\Roaming` }[name] || '' })
+  missingHost.ipc.system_search_files = async () => {
+    throw Object.assign(new Error('Directory does not exist'), { code: 'ENOENT' })
+  }
+  const missingSnap = await logic.fetchWechatCleanSnapshot()
+  assert.equal(missingSnap.error, undefined)
+  assert.equal(missingSnap.rootsFound, false)
+  assert.equal(missingSnap.detectedAccounts.length, 0)
+
+  const missingView = await mount(WechatCleanerCommand)
+  await waitFor(missingView, t => t.props.isLoading === false)
+  assert.equal(missingView.tree().props.subList.emptyText, '未检测到本机微信安装或本地数据目录')
+  setRuntimeLocale('en-US')
+  await tick(2)
+  assert.equal(missingView.tree().props.subList.emptyText, 'WeChat is not installed or no local data folder was found')
+  setRuntimeLocale('zh-CN')
+  missingView.unmount()
+
+  // 2. 根目录存在但为空：rootsFound 为 true，提示当前账号与分类下没有找到微信缓存文件
+  const emptyHost = createHost()
+  installWechatHost(emptyHost, [])
+  const emptySnap = await logic.fetchWechatCleanSnapshot()
+  assert.equal(emptySnap.error, undefined)
+  assert.equal(emptySnap.rootsFound, true)
+  const emptyView = await mount(WechatCleanerCommand)
+  await waitFor(emptyView, t => t.props.isLoading === false)
+  assert.equal(emptyView.tree().props.subList.emptyText, '当前账号与分类下没有找到微信缓存文件')
+  emptyView.unmount()
+})

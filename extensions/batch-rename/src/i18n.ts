@@ -5,6 +5,8 @@ const rawT = createTranslator(
     "zh-CN": {
       forbiddenReason:
         "严禁对系统核心目录（Windows 盘符下的 Windows、Program Files、ProgramData，macOS /System、/Library、/usr、~/Library）执行批量重命名或包含路径穿越字符",
+      ruleReplaceLabel: "查找替换 (旧词 -> 新词)",
+      ruleReplaceDesc: "将文件名中的指定文本替换为新内容（支持留空删除）",
       ruleNumberLabel: "阿拉伯序号 (_01, _02)",
       ruleNumberDesc: "按补零数字序列自动追加后缀",
       ruleNumberCnLabel: "中文序号 (_一, _二)",
@@ -118,6 +120,7 @@ const rawT = createTranslator(
       summaryPending: "待改名 {count} 项",
       summaryHintPrefix: "在搜索框输入前缀",
       summaryHintSuffix: "在搜索框输入后缀",
+      summaryHintReplace: "在搜索框输入「旧词->新词」或配置规则参数",
       summaryConflict: "{count} 项同名冲突（不会执行）",
       summaryUndoable: "可撤销 {count} 项",
       summaryTruncated: "仅显示前 {max} 个",
@@ -163,11 +166,26 @@ const rawT = createTranslator(
       emptyNoFiles: "尚未添加文件 · 可点击「选择文件」「选择文件夹」，或直接拖入/粘贴",
       emptyNoMatch: "没有匹配当前搜索词的文件",
       sectionRulesTitle: "重命名规则",
-      sectionRulesSubtitle: "选中规则后右侧实时预览新文件名"
+      sectionRulesSubtitle: "选中规则后右侧实时预览新文件名",
+      actionConfigureRuleParams: "配置规则参数…",
+      formParamsNavTitle: "配置重命名规则参数",
+      formParamsPanelTitle: "规则参数",
+      formApplyParams: "应用参数",
+      formFindLabel: "查找文本",
+      formFindPlaceholder: "输入要被替换的原文本",
+      formReplaceLabel: "替换为",
+      formReplacePlaceholder: "留空表示删除匹配文本",
+      formPrefixLabel: "前缀文本",
+      formPrefixPlaceholder: "输入要添加到文件名开头的前缀",
+      formSuffixLabel: "后缀文本",
+      formSuffixPlaceholder: "输入要追加到扩展名前的后缀",
+      formParamsHint: "参数仅在当前会话生效，应用后立即在右侧实时预览。"
     },
     "en-US": {
       forbiddenReason:
         "Batch rename is forbidden on protected system directories (Windows/Program Files/ProgramData on Windows, /System/Library/usr/~/Library on macOS) or path traversal",
+      ruleReplaceLabel: "Find & Replace (old -> new)",
+      ruleReplaceDesc: "Replace matching text in filenames (leave replacement empty to delete)",
       ruleNumberLabel: "Numeric (_01, _02)",
       ruleNumberDesc: "Append zero-padded numeric sequence suffix",
       ruleNumberCnLabel: "Chinese Numerals (Hanzi 1, 2)",
@@ -281,6 +299,7 @@ const rawT = createTranslator(
       summaryPending: "{count} pending",
       summaryHintPrefix: "Type prefix in search bar",
       summaryHintSuffix: "Type suffix in search bar",
+      summaryHintReplace: "Type \"old->new\" or configure rule params",
       summaryConflict: "{count} [[count:conflict|conflicts]] (skipped)",
       summaryUndoable: "{count} undoable",
       summaryTruncated: "Showing first {max}",
@@ -326,7 +345,20 @@ const rawT = createTranslator(
       emptyNoFiles: "No files added · Click Select Files, Select Folder, or drop/paste here",
       emptyNoMatch: "No matching files",
       sectionRulesTitle: "Rename Rules",
-      sectionRulesSubtitle: "Select a rule to preview new filenames on the right"
+      sectionRulesSubtitle: "Select a rule to preview new filenames on the right",
+      actionConfigureRuleParams: "Configure Rule Params…",
+      formParamsNavTitle: "Configure Rename Rule Parameters",
+      formParamsPanelTitle: "Rule Parameters",
+      formApplyParams: "Apply Parameters",
+      formFindLabel: "Find Text",
+      formFindPlaceholder: "Enter text to find in filenames",
+      formReplaceLabel: "Replace With",
+      formReplacePlaceholder: "Leave empty to delete matched text",
+      formPrefixLabel: "Prefix Text",
+      formPrefixPlaceholder: "Enter prefix to prepend to filenames",
+      formSuffixLabel: "Suffix Text",
+      formSuffixPlaceholder: "Enter suffix to append before extension",
+      formParamsHint: "Parameters apply immediately to the live preview on the right."
     }
   }
 )

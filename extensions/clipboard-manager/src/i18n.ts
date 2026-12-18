@@ -168,7 +168,8 @@ const rawT = createTranslator(
       emptyHistorySub: "复制文本、图片或文件后自动记录，按 Enter 立即同步当前剪贴板",
       emptyNoMatchTitle: "没有匹配的剪贴板记录",
       emptyNoMatchSub: "当前搜索词或筛选类型下无结果，按 Enter 清除筛选",
-      actionResetFilter: "清除搜索与类型筛选"
+      actionResetFilter: "清除搜索与类型筛选",
+      actionRetryLoad: "重新加载历史"
     },
     "en-US": {
       notInClient: "Requires the ZTools client",
@@ -336,7 +337,8 @@ const rawT = createTranslator(
       emptyHistorySub: "Copied text, images, or files appear here; press Enter to sync now",
       emptyNoMatchTitle: "No Matching Clipboard Items",
       emptyNoMatchSub: "No results for current query or filter; press Enter to reset",
-      actionResetFilter: "Reset Search & Filter"
+      actionResetFilter: "Reset Search & Filter",
+      actionRetryLoad: "Retry Loading"
     }
   }
 )

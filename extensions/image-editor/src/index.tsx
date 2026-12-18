@@ -74,6 +74,7 @@ export default function ImageEditorCommand() {
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [searchText, setSearchText] = useState('')
   const [busy, setBusy] = useState(false)
+  const [showAdvanced, setShowAdvanced] = useState(false)
 
   const mountedRef = useRef(true)
   const queueRef = useRef<readonly ImageQueueItem[]>(queue)
@@ -382,112 +383,123 @@ export default function ImageEditorCommand() {
         ]
       : []),
     {
-      id: 'rotate',
-      label: t('fieldRotate'),
-      type: 'select',
-      value: String(settings.rotate),
-      options: [
-        { label: t('rotate0'), value: '0' },
-        { label: t('rotate90'), value: '90' },
-        { label: t('rotate180'), value: '180' },
-        { label: t('rotate270'), value: '270' }
-      ],
-      onChange: (val) => updateSetting('rotate', Number(val) as ImageRotateAngle)
+      id: 'advancedOptions',
+      label: t('fieldAdvancedOptions'),
+      type: 'toggle',
+      value: showAdvanced,
+      onChange: (val) => setShowAdvanced(Boolean(val))
     },
-    {
-      id: 'flip',
-      label: t('fieldFlip'),
-      type: 'select',
-      value: settings.flip,
-      options: [
-        { label: t('flipNone'), value: 'none' },
-        { label: t('flipHorizontal'), value: 'horizontal' },
-        { label: t('flipVertical'), value: 'vertical' },
-        { label: t('flipBoth'), value: 'both' }
-      ],
-      onChange: (val) => updateSetting('flip', val as ImageFlipMode)
-    },
-    {
-      id: 'watermarkText',
-      label: t('fieldWatermarkText'),
-      type: 'text',
-      value: settings.watermarkText,
-      onChange: (val) => updateSetting('watermarkText', String(val ?? ''))
-    },
-    ...(settings.watermarkText.trim()
+    ...(showAdvanced
       ? [
           {
-            id: 'watermarkPosition',
-            label: t('fieldWatermarkPos'),
+            id: 'rotate',
+            label: t('fieldRotate'),
             type: 'select' as const,
-            value: settings.watermarkPosition,
+            value: String(settings.rotate),
             options: [
-              { label: t('posBottomRight'), value: 'bottom-right' },
-              { label: t('posBottomLeft'), value: 'bottom-left' },
-              { label: t('posTopRight'), value: 'top-right' },
-              { label: t('posTopLeft'), value: 'top-left' },
-              { label: t('posCenter'), value: 'center' }
+              { label: t('rotate0'), value: '0' },
+              { label: t('rotate90'), value: '90' },
+              { label: t('rotate180'), value: '180' },
+              { label: t('rotate270'), value: '270' }
             ],
-            onChange: (val: string) => updateSetting('watermarkPosition', val as WatermarkPosition)
+            onChange: (val: string) => updateSetting('rotate', Number(val) as ImageRotateAngle)
           },
           {
-            id: 'watermarkOpacity',
-            label: t('fieldWatermarkOpacity'),
+            id: 'flip',
+            label: t('fieldFlip'),
             type: 'select' as const,
-            value: settings.watermarkOpacity,
+            value: settings.flip,
             options: [
-              { label: '20%', value: '0.2' },
-              { label: '40%', value: '0.4' },
-              { label: '60%', value: '0.6' },
-              { label: '80%', value: '0.8' }
+              { label: t('flipNone'), value: 'none' },
+              { label: t('flipHorizontal'), value: 'horizontal' },
+              { label: t('flipVertical'), value: 'vertical' },
+              { label: t('flipBoth'), value: 'both' }
             ],
-            onChange: (val: string) => updateSetting('watermarkOpacity', val)
-          }
-        ]
-      : []),
-    {
-      id: 'cornerRadius',
-      label: t('fieldCornerRadius'),
-      type: 'select',
-      value: settings.cornerRadius,
-      options: [
-        { label: '0px', value: '0' },
-        { label: '12px', value: '12' },
-        { label: '24px', value: '24' },
-        { label: '36px', value: '36' }
-      ],
-      onChange: (val) => updateSetting('cornerRadius', val)
-    },
-    {
-      id: 'frameTheme',
-      label: t('fieldFrameTheme'),
-      type: 'select',
-      value: settings.frameTheme,
-      options: [
-        { label: t('themeNone'), value: 'none' },
-        { label: t('themeSurface'), value: 'surface' },
-        { label: t('themeOcean'), value: 'ocean' },
-        { label: t('themeSlate'), value: 'slate' },
-        { label: t('themeForest'), value: 'forest' },
-        { label: t('themeSunset'), value: 'sunset' }
-      ],
-      onChange: (val) => updateSetting('frameTheme', val as FrameThemeToken)
-    },
-    ...(settings.frameTheme !== 'none'
-      ? [
+            onChange: (val: string) => updateSetting('flip', val as ImageFlipMode)
+          },
           {
-            id: 'framePadding',
-            label: t('fieldFramePadding'),
+            id: 'watermarkText',
+            label: t('fieldWatermarkText'),
+            type: 'text' as const,
+            value: settings.watermarkText,
+            onChange: (val: string) => updateSetting('watermarkText', String(val ?? ''))
+          },
+          ...(settings.watermarkText.trim()
+            ? [
+                {
+                  id: 'watermarkPosition',
+                  label: t('fieldWatermarkPos'),
+                  type: 'select' as const,
+                  value: settings.watermarkPosition,
+                  options: [
+                    { label: t('posBottomRight'), value: 'bottom-right' },
+                    { label: t('posBottomLeft'), value: 'bottom-left' },
+                    { label: t('posTopRight'), value: 'top-right' },
+                    { label: t('posTopLeft'), value: 'top-left' },
+                    { label: t('posCenter'), value: 'center' }
+                  ],
+                  onChange: (val: string) => updateSetting('watermarkPosition', val as WatermarkPosition)
+                },
+                {
+                  id: 'watermarkOpacity',
+                  label: t('fieldWatermarkOpacity'),
+                  type: 'select' as const,
+                  value: settings.watermarkOpacity,
+                  options: [
+                    { label: '20%', value: '0.2' },
+                    { label: '40%', value: '0.4' },
+                    { label: '60%', value: '0.6' },
+                    { label: '80%', value: '0.8' }
+                  ],
+                  onChange: (val: string) => updateSetting('watermarkOpacity', val)
+                }
+              ]
+            : []),
+          {
+            id: 'cornerRadius',
+            label: t('fieldCornerRadius'),
             type: 'select' as const,
-            value: settings.framePadding,
+            value: settings.cornerRadius,
             options: [
               { label: '0px', value: '0' },
+              { label: '12px', value: '12' },
               { label: '24px', value: '24' },
-              { label: '48px', value: '48' },
-              { label: '72px', value: '72' }
+              { label: '36px', value: '36' }
             ],
-            onChange: (val: string) => updateSetting('framePadding', val)
-          }
+            onChange: (val: string) => updateSetting('cornerRadius', val)
+          },
+          {
+            id: 'frameTheme',
+            label: t('fieldFrameTheme'),
+            type: 'select' as const,
+            value: settings.frameTheme,
+            options: [
+              { label: t('themeNone'), value: 'none' },
+              { label: t('themeSurface'), value: 'surface' },
+              { label: t('themeOcean'), value: 'ocean' },
+              { label: t('themeSlate'), value: 'slate' },
+              { label: t('themeForest'), value: 'forest' },
+              { label: t('themeSunset'), value: 'sunset' }
+            ],
+            onChange: (val: string) => updateSetting('frameTheme', val as FrameThemeToken)
+          },
+          ...(settings.frameTheme !== 'none'
+            ? [
+                {
+                  id: 'framePadding',
+                  label: t('fieldFramePadding'),
+                  type: 'select' as const,
+                  value: settings.framePadding,
+                  options: [
+                    { label: '0px', value: '0' },
+                    { label: '24px', value: '24' },
+                    { label: '48px', value: '48' },
+                    { label: '72px', value: '72' }
+                  ],
+                  onChange: (val: string) => updateSetting('framePadding', val)
+                }
+              ]
+            : [])
         ]
       : [])
   ]

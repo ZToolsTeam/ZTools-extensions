@@ -346,8 +346,9 @@ export function ScreenshotsCommand() {
     await toastResult(res);
   };
 
-  const handleAuthorizeFolder = async (item?: ScreenshotItem) => {
-    const res = await defaultScreenshotsManager.authorizeFolder(item ? parentDir(item.path) : undefined);
+  const handleAuthorizeFolder = async (target?: ScreenshotItem | string) => {
+    const defaultPath = typeof target === "string" ? target : target ? parentDir(target.path) : undefined;
+    const res = await defaultScreenshotsManager.authorizeFolder(defaultPath);
     if (res.success) reloadScreenshots(true);
     if (res.error === "CANCELED") {
       await showToast(Toast.Style.Failure, res.message);
@@ -641,16 +642,6 @@ export function ScreenshotsCommand() {
             onAction: () => {
               void handleCaptureScreenNow();
             }
-          },
-          {
-            id: "paste-latest",
-            label: t("btnPasteLatest"),
-            title: t("actionPasteLatest"),
-            icon: Icon.Clock,
-            style: "secondary",
-            onAction: () => {
-              void handlePasteLatest();
-            }
           }
         ]
       }}
@@ -718,7 +709,21 @@ export function ScreenshotsCommand() {
             title: t("scanFailureTitle", { path: failure.path }),
             subtitle: failure.message,
             icon: Icon.ExclamationMark,
-            checkable: false
+            checkable: false,
+            actions: (
+              <ActionPanel title={t("scanFailureTitle", { path: failure.path })}>
+                <Action
+                  title={authorizeTitle}
+                  icon={Icon.Lock}
+                  onAction={() => handleAuthorizeFolder(failure.path)}
+                />
+                <Action
+                  title={t("actionRescanDir")}
+                  icon={Icon.Repeat}
+                  onAction={() => reloadScreenshots(true)}
+                />
+              </ActionPanel>
+            )
           })),
           ...rightQueueItems
         ]
@@ -734,6 +739,11 @@ export function ScreenshotsCommand() {
             title={t("actionCaptureNow")}
             icon={Icon.Camera}
             onAction={handleCaptureScreenNow}
+          />
+          <Action
+            title={t("actionPasteLatest")}
+            icon={Icon.Clock}
+            onAction={handlePasteLatest}
           />
           <Action
             title={t("actionRescanDir")}

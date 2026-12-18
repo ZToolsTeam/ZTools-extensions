@@ -7,6 +7,7 @@
  */
 import {
   List,
+  Detail,
   ActionPanel,
   Action,
   Icon,
@@ -14,6 +15,7 @@ import {
   useState,
   useEffect,
   useRef,
+  useNavigation,
   showToast,
   Toast,
   confirmAlert,
@@ -73,18 +75,107 @@ import { resolveErrorMessage } from './error-i18n.js'
 
 export * from './logic.js'
 
-export function BatchImageCommand() {
+function escapeMarkdownCell(value: string): string {
+  return value.replace(/\|/g, '\\|').replace(/\r?\n/g, ' ')
+}
+
+function formatExifDetailMarkdown(metadata: ImageInspectMetadata): string {
+  const exifEntries = Object.entries(metadata.exif)
+  const alphaText = metadata.hasAlpha === null ? t('unknownValue') : metadata.hasAlpha ? t('yesLabel') : t('noLabel')
+  const colorText = metadata.colorSpace || t('unknownValue')
+  const lines: string[] = [
+    `# ${metadata.displayName}`,
+    '',
+    `## ${t('detailBasicSection')}`,
+    '',
+    `| ${t('detailTableTag')} | ${t('detailTableValue')} |`,
+    '| --- | --- |',
+    `| ${t('metricResolution')} | ${metadata.width} × ${metadata.height} |`,
+    `| ${t('metricFormatColor')} | ${escapeMarkdownCell(`${metadata.format} / ${colorText}`)} |`,
+    `| ${t('detailAlphaLabel')} | ${escapeMarkdownCell(alphaText)} |`,
+    `| ${t('metricSize')} | ${escapeMarkdownCell(formatBytes(metadata.sizeBytes))} |`,
+    `| ${t('detailPathLabel')} | \`${escapeMarkdownCell(metadata.filePath)}\` |`,
+    '',
+    `## ${t('detailExifSection', { count: exifEntries.length })}`,
+    ''
+  ]
+  if (exifEntries.length === 0) {
+    lines.push(t('detailNoExifTags'))
+  } else {
+    lines.push(`| ${t('detailTableTag')} | ${t('detailTableValue')} |`)
+    lines.push('| --- | --- |')
+    for (const [key, val] of exifEntries) {
+      lines.push(`| ${escapeMarkdownCell(key)} | ${escapeMarkdownCell(String(val))} |`)
+    }
+  }
+  return lines.join('\n')
+}
+
+function ImageMetadataDetail({
+  metadata,
+  onStripExif
+}: {
+  metadata: ImageInspectMetadata
+  onStripExif: () => Promise<void> | void
+}) {
   useLocale()
+  const { pop } = useNavigation()
+  const exifEntries = Object.entries(metadata.exif)
+  const markdown = formatExifDetailMarkdown(metadata)
+
+  return Detail({
+    navigationTitle: t('detailNavTitle', { name: metadata.displayName }),
+    markdown,
+    metadata: Detail.Metadata({}, [
+      Detail.Metadata.Label({ title: t('metricResolution'), text: `${metadata.width} × ${metadata.height}` }),
+      Detail.Metadata.Label({
+        title: t('metricFormatColor'),
+        text: `${metadata.format}${metadata.colorSpace ? ` / ${metadata.colorSpace}` : ''}`
+      }),
+      Detail.Metadata.Label({
+        title: t('detailAlphaLabel'),
+        text: metadata.hasAlpha === null ? t('unknownValue') : metadata.hasAlpha ? t('yesLabel') : t('noLabel')
+      }),
+      Detail.Metadata.Label({ title: t('metricSize'), text: formatBytes(metadata.sizeBytes) }),
+      Detail.Metadata.Label({ title: t('metricExifTags'), text: String(exifEntries.length) })
+    ]),
+    actions: ActionPanel(
+      { title: metadata.displayName },
+      [
+        Action({
+          title: t('actionStripExif'),
+          icon: Icon.Shield,
+          onAction: () => onStripExif()
+        }),
+        Action.CopyToClipboard({
+          title: t('detailCopyAll'),
+          icon: Icon.CopyClipboard,
+          content: markdown
+        }),
+        Action({
+          title: t('detailBack'),
+          icon: Icon.ArrowLeft,
+          onAction: () => pop()
+        })
+      ]
+    )
+  })
+}
+
+export function BatchImageCommand({ initialPresetId }: { initialPresetId?: string } = {}) {
+  useLocale()
+  const { push } = useNavigation()
   const presets = getImageWorkshopPresets()
+  const initialPreset = presets.find((p) => p.id === initialPresetId) ?? presets[0]!
   const transport = createImageImportTransport()
 
   const [searchText, setSearchText] = useState('')
   const [capabilities, setCapabilities] = useState<ToolRuntimeCapabilitiesSnapshot | null>(null)
-  const [activePresetId, setActivePresetId] = useState(presets[0]!.id)
-  const [outputFormat, setOutputFormat] = useState<TargetFormatOption>(presets[0]!.defaultFormat)
-  const [qualityTier, setQualityTier] = useState<QualityTier>(presets[0]!.defaultQuality)
-  const [resizePreset, setResizePreset] = useState<ResizePreset>(presets[0]!.defaultResize)
-  const [stripExif, setStripExif] = useState<boolean>(true)
+  const [activePresetId, setActivePresetId] = useState(initialPreset.id)
+  const [outputFormat, setOutputFormat] = useState<TargetFormatOption>(initialPreset.defaultFormat)
+  const [qualityTier, setQualityTier] = useState<QualityTier>(initialPreset.defaultQuality)
+  const [resizePreset, setResizePreset] = useState<ResizePreset>(initialPreset.defaultResize)
+  const [stripExif, setStripExif] = useState<boolean>(initialPreset.stripExif)
   const [rotate, setRotate] = useState<ImageRotateOption>(0)
   const [flip, setFlip] = useState<ImageFlipOption>('none')
 
@@ -116,12 +207,12 @@ export function BatchImageCommand() {
     }
   }, [])
 
-  async function inspectSingleFile(file: RealImageFileItem, announce = false) {
+  async function inspectSingleFile(file: RealImageFileItem, announce = false): Promise<ImageInspectMetadata | null> {
     const res = await inspectImageMetadata(file.path)
-    if (!mountedRef.current) return
+    if (!mountedRef.current) return null
     if (!res.ok || !res.metadata) {
       if (announce) showToast({ style: Toast.Style.Failure, title: t('toastInspectFail'), message: res.error })
-      return
+      return null
     }
     setInspectedMeta(res.metadata)
     setFiles((prev) => prev.map((f) => (f.id === file.id ? { ...f, metadata: res.metadata, sizeBytes: res.metadata!.sizeBytes } : f)))
@@ -132,6 +223,18 @@ export function BatchImageCommand() {
         message: `${res.metadata.width}x${res.metadata.height} · ${res.metadata.format}`
       })
     }
+    return res.metadata
+  }
+
+  async function handleInspectDetail(file: RealImageFileItem) {
+    const meta = await inspectSingleFile(file, true)
+    if (!meta || !mountedRef.current) return
+    push(() =>
+      ImageMetadataDetail({
+        metadata: meta,
+        onStripExif: () => handleStripExif(file)
+      })
+    )
   }
 
   function applyImportResult(result: FileImportResult) {
@@ -201,6 +304,14 @@ export function BatchImageCommand() {
     void runImport(() => expandInputPaths(transport, input.paths, IMAGE_IMPORT_RULES, { knownDirectories: input.directories }))
   }
 
+  function handleClearList() {
+    if (isRunning) return
+    filesRef.current = []
+    setFiles([])
+    setCheckedIds([])
+    setInspectedMeta(null)
+  }
+
   function handleSelectPreset(presetId: string) {
     setActivePresetId(presetId)
     const found = presets.find((p) => p.id === presetId)
@@ -213,6 +324,7 @@ export function BatchImageCommand() {
   }
 
   const activePreset = presets.find((p) => p.id === activePresetId) ?? presets[0]!
+  const isPdfPreset = activePreset.outputMode === 'pdf'
   const selectedFiles = files.filter((f) => checkedIds.includes(f.id))
   const isSingleMode = files.length === 1 || selectedFiles.length === 1
   const singleTarget = selectedFiles.length === 1 ? selectedFiles[0]! : files.length === 1 ? files[0]! : null
@@ -430,6 +542,13 @@ export function BatchImageCommand() {
     }
   }
 
+  function runPrimaryForPreset(targets: RealImageFileItem[]) {
+    if (isPdfPreset) {
+      return handleMergePdf(targets)
+    }
+    return handleBatchProcess(targets)
+  }
+
   async function handleEnsureEngine() {
     setIsBusy(true)
     try {
@@ -502,19 +621,25 @@ export function BatchImageCommand() {
         title: file.name,
         children: [
           Action({
-            title: t('actionRunBatch', { count: selectedFiles.length > 0 ? selectedFiles.length : 1 }),
-            icon: Icon.Play,
-            onAction: () => handleBatchProcess(selectedFiles.length > 0 ? selectedFiles : [file])
+            title: isPdfPreset
+              ? t('actionMergePdf', { count: selectedFiles.length > 0 ? selectedFiles.length : 1 })
+              : t('actionRunBatch', { count: selectedFiles.length > 0 ? selectedFiles.length : 1 }),
+            icon: isPdfPreset ? Icon.Document : Icon.Play,
+            onAction: () => runPrimaryForPreset(selectedFiles.length > 0 ? selectedFiles : [file])
           }),
-          Action({ title: t('actionInspectImage'), icon: Icon.Info, onAction: () => inspectSingleFile(file, true) }),
+          Action({ title: t('actionInspectImage'), icon: Icon.Info, onAction: () => handleInspectDetail(file) }),
           Action({ title: t('actionStripExif'), icon: Icon.Shield, onAction: () => handleStripExif(file) }),
           Action({ title: t('actionCopyBase64'), icon: Icon.CopyClipboard, onAction: () => handleCopyBase64(file) }),
           Action({ title: t('actionMakeIco'), icon: Icon.Image, onAction: () => handleGenerateIco(file) }),
-          Action({
-            title: t('actionMergePdf', { count: selectedFiles.length > 0 ? selectedFiles.length : 1 }),
-            icon: Icon.Document,
-            onAction: () => handleMergePdf(selectedFiles.length > 0 ? selectedFiles : [file])
-          }),
+          ...(isPdfPreset
+            ? []
+            : [
+                Action({
+                  title: t('actionMergePdf', { count: selectedFiles.length > 0 ? selectedFiles.length : 1 }),
+                  icon: Icon.Document,
+                  onAction: () => handleMergePdf(selectedFiles.length > 0 ? selectedFiles : [file])
+                })
+              ]),
           ...(outcome?.status === 'done'
             ? [
                 Action({
@@ -540,6 +665,7 @@ export function BatchImageCommand() {
           Action({
             title: t('actionRemoveItem'),
             icon: Icon.Trash,
+            shortcut: { modifiers: ['ctrl'], key: 'backspace' },
             onAction: () => {
               const next = filesRef.current.filter((f) => f.id !== file.id)
               filesRef.current = next
@@ -547,6 +673,21 @@ export function BatchImageCommand() {
               setCheckedIds((prev) => prev.filter((id) => id !== file.id))
             }
           }),
+          Action({
+            title: t('actionClearList'),
+            icon: Icon.Trash,
+            shortcut: { modifiers: ['ctrl', 'shift'], key: 'backspace' },
+            onAction: handleClearList
+          }),
+          ...(isRunning
+            ? [
+                Action({
+                  title: t('actionCancelTask'),
+                  icon: Icon.XMarkCircle,
+                  onAction: handleCancel
+                })
+              ]
+            : []),
           Action({
             title: t('actionTrashItem'),
             icon: Icon.Trash,
@@ -610,7 +751,7 @@ export function BatchImageCommand() {
             selected: selectedFiles.length,
             total: files.length
           }),
-      actions: needsProvision
+      actions: needsProvision // ui-filterbar-exempt: 批量图片队列非空时需直出选择图片/清空列表/开始处理
         ? [
             {
               id: 'img-primary',
@@ -629,42 +770,92 @@ export function BatchImageCommand() {
               onAction: handlePickFiles
             }
           ]
-        : selectedFiles.length > 0
+        : isRunning
           ? [
               {
-                id: 'pick-files',
-                label: t('actionPickFiles'),
-                title: t('actionPickFiles'),
-                style: 'secondary',
-                onAction: handlePickFiles
+                id: 'cancel-task',
+                label: t('actionCancelTask'),
+                title: t('actionCancelTask'),
+                style: 'destructive',
+                onAction: () => {
+                  void handleCancel()
+                }
               },
               {
                 id: 'run-batch',
-                label: isRunning ? t('btnProcessing') : t('btnRunBatch', { count: selectedFiles.length }),
-                title: isRunning ? t('btnProcessing') : t('btnRunBatch', { count: selectedFiles.length }),
+                label: t('btnProcessing'),
+                title: t('btnProcessing'),
                 style: 'primary',
-                disabled: isRunning || isBusy,
-                onAction: () => {
-                  void handleBatchProcess(selectedFiles)
+                disabled: true,
+                onAction: () => {}
+              }
+            ]
+          : selectedFiles.length > 0
+            ? [
+                {
+                  id: 'pick-files',
+                  label: t('actionPickFiles'),
+                  title: t('actionPickFiles'),
+                  style: 'secondary',
+                  onAction: handlePickFiles
+                },
+                {
+                  id: 'clear-list',
+                  label: t('actionClearList'),
+                  title: t('actionClearList'),
+                  style: 'secondary',
+                  disabled: isBusy,
+                  onAction: handleClearList
+                },
+                {
+                  id: 'run-batch',
+                  label: isPdfPreset
+                    ? t('btnMergePdf', { count: selectedFiles.length })
+                    : t('btnRunBatch', { count: selectedFiles.length }),
+                  title: isPdfPreset
+                    ? t('btnMergePdf', { count: selectedFiles.length })
+                    : t('btnRunBatch', { count: selectedFiles.length }),
+                  style: 'primary',
+                  disabled: isBusy,
+                  onAction: () => {
+                    void runPrimaryForPreset(selectedFiles)
+                  }
                 }
-              }
-            ]
-          : [
-              {
-                id: 'pick-files',
-                label: t('actionPickFiles'),
-                title: t('actionPickFiles'),
-                style: 'secondary',
-                onAction: handlePickFiles
-              },
-              {
-                id: 'pick-folder',
-                label: t('actionPickFolder'),
-                title: t('actionPickFolder'),
-                style: 'secondary',
-                onAction: handlePickFolder
-              }
-            ]
+              ]
+            : files.length > 0
+              ? [
+                  {
+                    id: 'pick-files',
+                    label: t('actionPickFiles'),
+                    title: t('actionPickFiles'),
+                    style: 'secondary',
+                    onAction: handlePickFiles
+                  },
+                  {
+                    id: 'clear-list',
+                    label: t('actionClearList'),
+                    title: t('actionClearList'),
+                    style: 'secondary',
+                    disabled: isBusy,
+                    onAction: handleClearList
+                  }
+                ]
+              : [
+                  {
+                    id: 'pick-files',
+                    label: t('actionPickFiles'),
+                    title: t('actionPickFiles'),
+                    style: 'secondary',
+                    onAction: handlePickFiles
+                  },
+                  {
+                    id: 'pick-folder',
+                    label: t('actionPickFolder'),
+                    title: t('actionPickFolder'),
+                    style: 'secondary',
+                    onAction: handlePickFolder
+                  }
+                ]
     }),
     workbenchPanel: {
       title: t('wbTitle'),
@@ -757,32 +948,66 @@ export function BatchImageCommand() {
     },
     actions: ActionPanel({
       title: t('panelTitle'),
-      children: [
-        Action({ title: t('actionRunBatch', { count: selectedFiles.length }), icon: Icon.Play, onAction: () => handleBatchProcess(selectedFiles) }),
-        Action({ title: t('actionMergePdf', { count: selectedFiles.length }), icon: Icon.Document, onAction: () => handleMergePdf(selectedFiles) }),
-        Action({ title: t('actionEnsureEngine'), icon: Icon.Download, onAction: handleEnsureEngine }),
-        Action({ title: t('actionCancelTask'), icon: Icon.XMarkCircle, onAction: handleCancel }),
-        Action({ title: t('actionPickFiles'), icon: Icon.Plus, onAction: handlePickFiles }),
-        Action({ title: t('actionPickFolder'), icon: Icon.Folder, onAction: handlePickFolder }),
-        Action({
-          title: t('actionSelectOutputDir'),
-          icon: Icon.Folder,
-          onAction: () => {
-            void handleSelectOutputDir()
-          }
-        }),
-        Action({ title: t('actionToggleAll'), icon: Icon.CheckCircle, onAction: toggleAllVisible }),
-        Action({
-          title: t('actionClearList'),
-          icon: Icon.Trash,
-          onAction: () => {
-            filesRef.current = []
-            setFiles([])
-            setCheckedIds([])
-            setInspectedMeta(null)
-          }
-        })
-      ]
+      children:
+        selectedFiles.length > 0
+          ? [
+              Action({
+                title: isPdfPreset
+                  ? t('actionMergePdf', { count: selectedFiles.length })
+                  : t('actionRunBatch', { count: selectedFiles.length }),
+                icon: isPdfPreset ? Icon.Document : Icon.Play,
+                onAction: () => runPrimaryForPreset(selectedFiles)
+              }),
+              ...(isPdfPreset
+                ? []
+                : [
+                    Action({
+                      title: t('actionMergePdf', { count: selectedFiles.length }),
+                      icon: Icon.Document,
+                      onAction: () => handleMergePdf(selectedFiles)
+                    })
+                  ]),
+              Action({ title: t('actionPickFiles'), icon: Icon.Plus, onAction: handlePickFiles }),
+              Action({ title: t('actionPickFolder'), icon: Icon.Folder, onAction: handlePickFolder }),
+              Action({ title: t('actionEnsureEngine'), icon: Icon.Download, onAction: handleEnsureEngine }),
+              Action({ title: t('actionCancelTask'), icon: Icon.XMarkCircle, onAction: handleCancel }),
+              Action({
+                title: t('actionSelectOutputDir'),
+                icon: Icon.Folder,
+                onAction: () => {
+                  void handleSelectOutputDir()
+                }
+              }),
+              Action({ title: t('actionToggleAll'), icon: Icon.CheckCircle, onAction: toggleAllVisible }),
+              Action({
+                title: t('actionClearList'),
+                icon: Icon.Trash,
+                shortcut: { modifiers: ['ctrl', 'shift'], key: 'backspace' },
+                onAction: handleClearList
+              })
+            ]
+          : [
+              Action({ title: t('actionPickFiles'), icon: Icon.Plus, onAction: handlePickFiles }),
+              Action({ title: t('actionPickFolder'), icon: Icon.Folder, onAction: handlePickFolder }),
+              Action({ title: t('actionEnsureEngine'), icon: Icon.Download, onAction: handleEnsureEngine }),
+              Action({
+                title: t('actionSelectOutputDir'),
+                icon: Icon.Folder,
+                onAction: () => {
+                  void handleSelectOutputDir()
+                }
+              }),
+              ...(files.length > 0
+                ? [
+                    Action({
+                      title: t('actionClearList'),
+                      icon: Icon.Trash,
+                      shortcut: { modifiers: ['ctrl', 'shift'], key: 'backspace' },
+                      onAction: handleClearList
+                    })
+                  ]
+                : [])
+            ]
     }),
     children: [
       List.Section({
@@ -791,6 +1016,13 @@ export function BatchImageCommand() {
       })
     ]
   })
+}
+
+export const commands = {
+  'preset-lossless': () => BatchImageCommand({ initialPresetId: 'preset-smart-lossless' }),
+  'preset-gov-limit': () => BatchImageCommand({ initialPresetId: 'preset-extreme-300k' }),
+  'preset-to-jpg': () => BatchImageCommand({ initialPresetId: 'preset-to-jpg' }),
+  'preset-merge-pdf': () => BatchImageCommand({ initialPresetId: 'preset-merge-pdf' })
 }
 
 export default BatchImageCommand

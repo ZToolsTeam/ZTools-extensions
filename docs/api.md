@@ -73,6 +73,8 @@ export default function Command() {
 | `isLoading` | 显示加载状态 |
 | `navigationTitle` | 页面标题 |
 | `isShowingDetail` | 是否显示右侧预览栏，内容取自选中项的 `detail` |
+| `sectionLayout` | 分组排列模式：默认 `"list"`（纵向分组列表）；`"cards"` 将每个 `List.Section` 渲染为自适应多列独立卡片（仅布局一全宽模式生效，适合多数据源榜单并行浏览） |
+| `sectionCardVisibleItems` | 卡片模式下每张卡片默认可见条数（默认 `10`，范围 `4~20`），超出部分可在卡片内独立滚动查看 |
 | `selectedItemId` / `onSelectionChange` | 控制或监听当前选中项（按 `List.Item` 的 `id`） |
 | `onSectionReorder` | 当用户拖拽带有 `id` 且 `reorderable` 的 `List.Section` 调整顺序时调用：`(fromId, toId, position: "before" \| "after") => void` |
 | `filterBar` | 搜索框下方的单行状态条：`{ summaryText, actions }`，`actions` 每项 `{ id, title, icon?, onAction }`，最多放 2 个全局动作 |

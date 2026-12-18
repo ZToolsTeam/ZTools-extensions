@@ -1,7 +1,7 @@
 {
   "id": "ssh-proxy-helper",
   "name": "SSH 与开发代理",
-  "version": "1.0.10",
+  "version": "1.0.11",
   "description": "管理 SSH 主机连接、端口转发及 Git、NPM 和新终端的本地开发代理配置（不修改操作系统全局代理）",
   "author": "ZTools Team",
   "category": [

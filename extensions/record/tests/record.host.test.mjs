@@ -41,7 +41,8 @@ function makeCapabilitiesSnapshot({
   captureStatus = 'ready',
   probeStatus = 'ready',
   transcodeStatus = 'ready',
-  transcodeExtensions = ['geometry', 'speed', 'audio-filters']
+  transcodeExtensions = ['geometry', 'speed', 'audio-filters'],
+  captureExtensions = []
 } = {}) {
   return {
     contractVersion: 1,
@@ -62,7 +63,7 @@ function makeCapabilitiesSnapshot({
         ],
         requiredPermissions: ['screen', 'media.process'],
         status: captureStatus,
-        optionalExtensions: []
+        optionalExtensions: captureExtensions
       },
       {
         primitiveId: 'media.probe',
@@ -247,9 +248,9 @@ function installRecordHost({
   return { calls, sessions }
 }
 
-test('record: 清单升级至 2.2.0 / minAppVersion 1.3.2.0，彻底移除旧框选与手填坐标逻辑', () => {
+test('record: 清单升级至 2.3.x / minAppVersion 1.3.2.0，彻底移除旧框选与手填坐标逻辑', () => {
   const manifest = JSON.parse(fs.readFileSync(path.join(pluginDir, 'plugin.json'), 'utf8'))
-  assert.equal(manifest.version, '2.2.0')
+  assert.match(manifest.version, /^2\.3\.\d+$/)
   assert.equal(manifest.minAppVersion, '1.3.2.0')
   assert.deepEqual(manifest.requiredCapabilities, ['media.capture', 'media.probe', 'media.transcode'])
   assert.deepEqual(manifest.nativeComponents, [])
@@ -327,9 +328,11 @@ test('record: controls.interactive 与隐藏窗口/倒计时持久化联动，re
   assert.equal(badWinRes.ok, false)
   assert.equal(badWinRes.error, 'MISSING_CAPTURE_SOURCE')
 
-  // 5. UI 切换隐藏窗口与倒计时并立即持久化，再点击开始录制透传 controls
+  // 5. UI 切换高级参数后调整隐藏窗口与倒计时并立即持久化，再点击开始录制透传 controls
   await record.persistRecordDir(SAVE_DIR)
   const view = await open()
+  view.tree().props.workbenchPanel.fields.find((f) => f.id === 'wb-advanced').onChange(true)
+  await tick(5)
   const fields = view.tree().props.workbenchPanel.fields
   assert.equal(fields.find((f) => f.id === 'wb-rec-hide-window').value, false)
   assert.equal(fields.find((f) => f.id === 'wb-rec-countdown').value, '5')
@@ -474,7 +477,7 @@ test('record: subscribeRuntimeProgress 实时同步状态、音频回写、完�
   assert.equal(parsedEvt.includeSystemAudio, false)
   assert.equal(parsedEvt.includeMicrophone, true)
 
-  // 2. 推送待命态且在遮罩上切换了音频开关 → 工作台开关回写，FilterBar 切换为「取消录制 + 重新扫描」
+  // 2. 推送待命态且在遮罩上切换了音频开关 → 工作台开关回写，展开高级参数可核对麦克风开关
   host.emitEvent('tool_runtime_progress', {
     taskId: 'cap-live-1',
     primitiveId: 'media.capture',
@@ -485,6 +488,8 @@ test('record: subscribeRuntimeProgress 实时同步状态、音频回写、完�
     outputPath: finishedFile
   })
   await tick(10)
+  view.tree().props.workbenchPanel.fields.find((f) => f.id === 'wb-advanced').onChange(true)
+  await tick(5)
   const armedFields = view.tree().props.workbenchPanel.fields
   assert.equal(armedFields.find((f) => f.id === 'wb-rec-sys-audio').value, 'off')
   assert.equal(armedFields.find((f) => f.id === 'wb-rec-mic').value, 'on')
@@ -561,27 +566,52 @@ test('record: subscribeRuntimeProgress 实时同步状态、音频回写、完�
   assert.match(host.lastToast().message, /正在进行/)
 })
 
-test('record: FilterBar 任意状态下按钮数量 <= 2 且工作台字段精简快照符合预期', async () => {
+test('record: FilterBar 任意状态下按钮数量 <= 2 且工作台默认精简字段(<=6)与展开高级参数符合预期', async () => {
   installRecordHost()
+  const unauthView = await open()
+  assert.match(unauthView.tree().props.workbenchPanel.previewCard.subtitle, /授权可写目录|开始录制/)
+  assert.match(unauthView.tree().props.subList.subtitle, /尚未授权写入目录/)
+
   await record.persistRecordDir(SAVE_DIR)
   const view = await open()
+  assert.doesNotMatch(view.tree().props.subList.subtitle, /尚未授权写入目录/)
+  assert.match(view.tree().props.subList.subtitle, /保存目录：/)
 
-  // 1. 工作台字段快照校验（含隐藏窗口与倒计时，无坐标/缩放字段）
-  const fieldIds = view.tree().props.workbenchPanel.fields.map((f) => f.id)
-  assert.deepEqual(fieldIds, [
+  // 1. 默认工作台字段精简快照校验（<= 6 个核心字段 + wb-advanced 开关）
+  const defaultFields = view.tree().props.workbenchPanel.fields
+  const defaultFieldIds = defaultFields.map((f) => f.id)
+  assert.ok(defaultFieldIds.length <= 6, `默认工作台字段应 <= 6，实际 ${defaultFieldIds.length}`)
+  assert.deepEqual(defaultFieldIds, [
     'wb-rec-mode',
     'wb-rec-source',
     'wb-rec-fps',
     'wb-rec-format',
     'wb-rec-sys-audio',
+    'wb-advanced'
+  ])
+  const advancedToggle = defaultFields.find((f) => f.id === 'wb-advanced')
+  assert.equal(advancedToggle.label, '高级与裁切参数')
+  assert.equal(advancedToggle.value, false)
+
+  // 开启 wb-advanced 后展开麦克风、隐藏窗口、倒计时与裁切参数（无坐标/缩放字段）
+  advancedToggle.onChange(true)
+  await tick(5)
+  const expandedFieldIds = view.tree().props.workbenchPanel.fields.map((f) => f.id)
+  assert.deepEqual(expandedFieldIds, [
+    'wb-rec-mode',
+    'wb-rec-source',
+    'wb-rec-fps',
+    'wb-rec-format',
+    'wb-rec-sys-audio',
+    'wb-advanced',
     'wb-rec-mic',
     'wb-rec-hide-window',
     'wb-rec-countdown',
     'wb-rec-trim-start',
     'wb-rec-trim-duration'
   ])
-  assert.equal(fieldIds.includes('wb-rec-region'), false)
-  assert.equal(fieldIds.includes('wb-rec-scale'), false)
+  assert.equal(expandedFieldIds.includes('wb-rec-region'), false)
+  assert.equal(expandedFieldIds.includes('wb-rec-scale'), false)
   assert.equal(view.actions(null).some((a) => /框选/.test(a.props.title)), false)
 
   // 2. 空闲态 FilterBar：<= 2 个按钮（开始录制 + 重新扫描）
@@ -763,4 +793,360 @@ test('record: listRecordingFiles 续签 videos 授权；TOOL_PATH_DENIED / PERMI
   assert.equal(await record.loadSavedRecordDir(), SAVE_DIR)
   await record.persistRecordDir('')
   assert.equal(await record.loadSavedRecordDir(), '')
+})
+
+// ---------------------------------------------------------------------------
+// 录制画面鼠标特效（media.capture cursor-effects 可选扩展）
+// ---------------------------------------------------------------------------
+
+const CURSOR_FX_CAPS = () => makeCapabilitiesSnapshot({ captureExtensions: ['cursor-effects'] })
+const cursorFxToasts = () => host.toasts.filter((t) => typeof t.title === 'string' && t.title.startsWith('本次录制鼠标特效未生效'))
+
+function directStartConfig(extra = {}) {
+  return {
+    mode: 'fullscreen',
+    sourceId: 'screen:1:0',
+    fps: '30',
+    format: 'mp4',
+    includeSystemAudio: false,
+    includeMicrophone: false,
+    saveDir: SAVE_DIR,
+    ...extra
+  }
+}
+
+test('record: 鼠标特效档位归一化、持久化回退与能力探测异常输入', async () => {
+  installRecordHost()
+
+  // 1. 归一化：合法值保留（含首尾空格），null / undefined / 数字 / 空串 / 大小写错误 / 对象一律回退 all
+  assert.deepEqual(record.RECORD_CURSOR_FX_VALUES, ['off', 'clicks', 'all'])
+  assert.equal(record.CURSOR_FX_STORAGE_KEY, 'record_cursor_fx_v1')
+  assert.equal(record.normalizeCursorFx('off'), 'off')
+  assert.equal(record.normalizeCursorFx(' clicks '), 'clicks')
+  assert.equal(record.normalizeCursorFx('all'), 'all')
+  for (const bad of [null, undefined, 0, 1, '', '   ', 'OFF', 'none', {}, [], true]) {
+    assert.equal(record.normalizeCursorFx(bad), 'all', `非法值 ${JSON.stringify(bad)} 应回退 all`)
+  }
+
+  // 2. 持久化：默认 all；写入后可读回；非法持久化值回退 all
+  assert.equal(await record.loadCursorFxSetting(), 'all')
+  await record.persistCursorFxSetting('off')
+  assert.equal(await record.loadCursorFxSetting(), 'off')
+  await record.persistCursorFxSetting('clicks')
+  assert.equal(await record.loadCursorFxSetting(), 'clicks')
+  const fxKey = [...host.storage.keys()].find((k) => k.includes(record.CURSOR_FX_STORAGE_KEY))
+  assert.ok(fxKey, '档位应写入插件存储')
+  for (const corrupted of ['garbage', 0, '', null, { fx: 'off' }]) {
+    host.storage.set(fxKey, JSON.stringify(corrupted))
+    assert.equal(await record.loadCursorFxSetting(), 'all', `持久化值 ${JSON.stringify(corrupted)} 应回退 all`)
+  }
+
+  // 存储读写故障：读取回退 all，写入失败不抛错
+  host.faults.storageRead = new Error('storage read broken')
+  try {
+    assert.equal(await record.loadCursorFxSetting(), 'all')
+  } finally {
+    host.faults.storageRead = null
+  }
+  host.faults.storageWrite = new Error('storage write broken')
+  try {
+    await assert.doesNotReject(record.persistCursorFxSetting('off'))
+  } finally {
+    host.faults.storageWrite = null
+  }
+
+  // 3. 档位映射：off 返回 null（不传字段），clicks / all 映射正确，非法值按 all
+  assert.equal(record.buildCursorEffectsParam('off'), null)
+  assert.deepEqual(record.buildCursorEffectsParam('clicks'), { highlight: false, clicks: true })
+  assert.deepEqual(record.buildCursorEffectsParam('all'), { highlight: true, clicks: true })
+  assert.deepEqual(record.buildCursorEffectsParam(42), { highlight: true, clicks: true })
+
+  // 4. 能力探测：仅 media.capture 的 optionalExtensions 含 cursor-effects 才为真
+  assert.equal(record.isCursorEffectsSupported(CURSOR_FX_CAPS()), true)
+  assert.equal(record.isCursorEffectsSupported(makeCapabilitiesSnapshot()), false)
+  assert.equal(record.isCursorEffectsSupported(null), false)
+  assert.equal(record.isCursorEffectsSupported(undefined), false)
+  assert.equal(record.isCursorEffectsSupported({ contractVersion: 1, platform: 'windows', domains: [], capabilities: [] }), false)
+  // 扩展挂在其它原语上不算支持
+  const misplaced = makeCapabilitiesSnapshot({ transcodeExtensions: ['cursor-effects'] })
+  assert.equal(record.isCursorEffectsSupported(misplaced), false)
+
+  // 5. 错误码 -> 本地化原因：四个稳定码 + 未知码 / 非字符串回退通用原因；切换语言实时求值
+  assert.equal(record.getCursorFxErrorReason('CURSOR_FX_HELPER_MISSING'), '原生助手组件缺失')
+  assert.equal(record.getCursorFxErrorReason('CURSOR_FX_TRACKER_FAILED'), '鼠标监听启动失败')
+  assert.equal(record.getCursorFxErrorReason('CURSOR_FX_TRACKER_EXITED'), '录制中鼠标监听意外退出')
+  assert.equal(record.getCursorFxErrorReason('CURSOR_FX_COMPOSITOR_UNSUPPORTED'), '当前渲染内核不支持逐帧合成')
+  for (const unknown of ['CURSOR_FX_SOMETHING_NEW', '', null, undefined, 7]) {
+    assert.equal(record.getCursorFxErrorReason(unknown), '未知原因')
+  }
+  assert.equal(record.getCursorFxInactiveMessage('CURSOR_FX_TRACKER_FAILED'), '本次录制鼠标特效未生效：鼠标监听启动失败')
+  setRuntimeLocale('en-US')
+  try {
+    assert.equal(
+      record.getCursorFxInactiveMessage('CURSOR_FX_HELPER_MISSING'),
+      'Mouse effects are not applied to this recording: the native helper component is missing'
+    )
+    assert.deepEqual(record.getRecordCursorFxOptions().map((o) => o.label), ['Off', 'Click effects only', 'Highlight + click effects'])
+  } finally {
+    setRuntimeLocale('zh-CN')
+  }
+})
+
+test('record: startScreenRecording 仅在宿主支持且档位非 off 时附带 cursorEffects', async () => {
+  const { calls } = installRecordHost({ startState: 'recording', capabilities: CURSOR_FX_CAPS() })
+  const lastStartParams = () => calls.filter((c) => c.method === 'tool_media_capture_start').pop().params
+
+  const runOnce = async (extra) => {
+    const res = await record.startScreenRecording(directStartConfig(extra))
+    assert.equal(res.ok, true, res.message)
+    const params = lastStartParams()
+    await record.cancelActiveRecordTask(res.taskId)
+    return params
+  }
+
+  // 1. 支持扩展：三档分别传参
+  const offParams = await runOnce({ cursorFx: 'off', cursorEffectsSupported: true })
+  assert.equal('cursorEffects' in offParams, false, 'off 档绝不传 cursorEffects')
+  const clicksParams = await runOnce({ cursorFx: 'clicks', cursorEffectsSupported: true })
+  assert.deepEqual(clicksParams.cursorEffects, { highlight: false, clicks: true })
+  const allParams = await runOnce({ cursorFx: 'all', cursorEffectsSupported: true })
+  assert.deepEqual(allParams.cursorEffects, { highlight: true, clicks: true })
+
+  // 2. 不支持（false / 缺省 / 非布尔真值）时任何档位都不传
+  for (const supported of [false, undefined, 'true', 1]) {
+    for (const fx of ['off', 'clicks', 'all', undefined]) {
+      const params = await runOnce({
+        ...(fx !== undefined ? { cursorFx: fx } : {}),
+        ...(supported !== undefined ? { cursorEffectsSupported: supported } : {})
+      })
+      assert.equal('cursorEffects' in params, false, `supported=${String(supported)} fx=${String(fx)} 不应传 cursorEffects`)
+    }
+  }
+
+  // 3. 支持但档位非法（运行时脏数据）按默认 all 处理
+  const dirtyParams = await runOnce({ cursorFx: 'bogus', cursorEffectsSupported: true })
+  assert.deepEqual(dirtyParams.cursorEffects, { highlight: true, clicks: true })
+})
+
+test('record: 工作台按能力探测渲染鼠标特效字段，值持久化并透传到开录参数', async () => {
+  // 1. 宿主支持：字段插在倒计时之后，默认 all，切换后持久化并透传
+  const { calls } = installRecordHost({ capabilities: CURSOR_FX_CAPS() })
+  await record.persistRecordDir(SAVE_DIR)
+  const view = await open()
+  view.tree().props.workbenchPanel.fields.find((f) => f.id === 'wb-advanced').onChange(true)
+  await tick(5)
+  const ids = view.tree().props.workbenchPanel.fields.map((f) => f.id)
+  assert.equal(ids.indexOf('wb-rec-cursor-fx'), ids.indexOf('wb-rec-countdown') + 1)
+  const fxField = view.tree().props.workbenchPanel.fields.find((f) => f.id === 'wb-rec-cursor-fx')
+  assert.equal(fxField.type, 'select')
+  assert.equal(fxField.label, '鼠标特效')
+  assert.equal(fxField.value, 'all')
+  assert.deepEqual(fxField.options, [
+    { label: '关闭', value: 'off' },
+    { label: '仅点击特效', value: 'clicks' },
+    { label: '光圈 + 点击特效', value: 'all' }
+  ])
+
+  fxField.onChange('clicks')
+  await tick(10)
+  assert.equal(await record.loadCursorFxSetting(), 'clicks')
+  assert.equal(view.tree().props.workbenchPanel.fields.find((f) => f.id === 'wb-rec-cursor-fx').value, 'clicks')
+
+  // 非法下拉值回退默认 all（不写入脏值）
+  view.tree().props.workbenchPanel.fields.find((f) => f.id === 'wb-rec-cursor-fx').onChange('evil')
+  await tick(10)
+  assert.equal(await record.loadCursorFxSetting(), 'all')
+  view.tree().props.workbenchPanel.fields.find((f) => f.id === 'wb-rec-cursor-fx').onChange('clicks')
+  await tick(10)
+
+  getFilterBarActions(view).find((a) => a.id === 'toggle-record-session').onAction()
+  await tick(15)
+  const uiStart = calls.filter((c) => c.method === 'tool_media_capture_start').pop()
+  assert.deepEqual(uiStart.params.cursorEffects, { highlight: false, clicks: true })
+  view.unmount()
+  views.length = 0
+
+  // 2. 重新打开时读取持久化档位 off：开录不传 cursorEffects
+  const { calls: callsOff } = installRecordHost({ capabilities: CURSOR_FX_CAPS() })
+  await record.persistRecordDir(SAVE_DIR)
+  await record.persistCursorFxSetting('off')
+  const viewOff = await open()
+  viewOff.tree().props.workbenchPanel.fields.find((f) => f.id === 'wb-advanced').onChange(true)
+  await tick(5)
+  assert.equal(viewOff.tree().props.workbenchPanel.fields.find((f) => f.id === 'wb-rec-cursor-fx').value, 'off')
+  getFilterBarActions(viewOff).find((a) => a.id === 'toggle-record-session').onAction()
+  await tick(15)
+  const offStart = callsOff.filter((c) => c.method === 'tool_media_capture_start').pop()
+  assert.equal('cursorEffects' in offStart.params, false)
+  viewOff.unmount()
+  views.length = 0
+
+  // 3. 老宿主（无扩展）：不渲染字段，即使持久化为 all 也绝不传 cursorEffects
+  const { calls: callsOld } = installRecordHost()
+  await record.persistRecordDir(SAVE_DIR)
+  await record.persistCursorFxSetting('all')
+  const viewOld = await open()
+  viewOld.tree().props.workbenchPanel.fields.find((f) => f.id === 'wb-advanced').onChange(true)
+  await tick(5)
+  assert.equal(viewOld.tree().props.workbenchPanel.fields.some((f) => f.id === 'wb-rec-cursor-fx'), false)
+  getFilterBarActions(viewOld).find((a) => a.id === 'toggle-record-session').onAction()
+  await tick(15)
+  const oldStart = callsOld.filter((c) => c.method === 'tool_media_capture_start').pop()
+  assert.ok(oldStart, '老宿主仍应正常开录')
+  assert.equal('cursorEffects' in oldStart.params, false)
+
+  // 4. 能力查询失败（宿主抛错）同样视为不支持
+  const { calls: callsErr } = installRecordHost()
+  host.ipc.tool_runtime_capabilities = () => {
+    throw hostError('capabilities unavailable')
+  }
+  await record.persistRecordDir(SAVE_DIR)
+  const viewErr = await open()
+  assert.equal(viewErr.tree().props.workbenchPanel.fields.some((f) => f.id === 'wb-rec-cursor-fx'), false)
+  assert.equal(callsErr.some((c) => c.method === 'tool_media_capture_start'), false)
+})
+
+test('record: 进度事件 cursorEffectsActive=false 解析与按 taskId 去重提示，且不打断录制', async () => {
+  // 1. 解析：新字段类型安全读取，非法类型丢弃
+  const parsed = record.parseRecordProgressEvent({
+    taskId: 'cap-fx-1',
+    primitiveId: 'media.capture',
+    phase: 'running',
+    captureState: 'recording',
+    cursorEffectsActive: false,
+    cursorEffectsError: 'CURSOR_FX_TRACKER_FAILED'
+  })
+  assert.equal(parsed.cursorEffectsActive, false)
+  assert.equal(parsed.cursorEffectsError, 'CURSOR_FX_TRACKER_FAILED')
+  const activeOk = record.parseRecordProgressEvent({ taskId: 'cap-fx-1', phase: 'running', cursorEffectsActive: true })
+  assert.equal(activeOk.cursorEffectsActive, true)
+  assert.equal('cursorEffectsError' in activeOk, false)
+  for (const [active, err] of [['false', ''], [0, '   '], [null, 123], [undefined, null]]) {
+    const evt = record.parseRecordProgressEvent({ taskId: 'cap-fx-x', phase: 'running', cursorEffectsActive: active, cursorEffectsError: err })
+    assert.equal('cursorEffectsActive' in evt, false)
+    assert.equal('cursorEffectsError' in evt, false)
+  }
+  // 包在 payload 里的事件同样可解析
+  const wrapped = record.parseRecordProgressEvent({
+    payload: { taskId: 'cap-fx-w', phase: 'running', cursorEffectsActive: false, cursorEffectsError: 'CURSOR_FX_HELPER_MISSING' }
+  })
+  assert.equal(wrapped.cursorEffectsActive, false)
+  assert.equal(wrapped.cursorEffectsError, 'CURSOR_FX_HELPER_MISSING')
+
+  // 2. UI：同一 taskId 只提示一次，录制状态照常推进
+  installRecordHost({ capabilities: CURSOR_FX_CAPS() })
+  await record.persistRecordDir(SAVE_DIR)
+  const view = await open()
+  const emitRecording = (extra) =>
+    host.emitEvent('tool_runtime_progress', {
+      taskId: 'cap-fx-1',
+      primitiveId: 'media.capture',
+      phase: 'running',
+      captureState: 'recording',
+      durationMs: 1000,
+      ...extra
+    })
+
+  emitRecording({ cursorEffectsActive: true })
+  await tick(10)
+  assert.equal(cursorFxToasts().length, 0, '特效生效时不提示')
+
+  emitRecording({ cursorEffectsActive: false })
+  await tick(10)
+  assert.equal(cursorFxToasts().length, 0, '缺少错误码时不提示')
+
+  emitRecording({ cursorEffectsActive: false, cursorEffectsError: 'CURSOR_FX_TRACKER_FAILED' })
+  await tick(10)
+  assert.equal(cursorFxToasts().length, 1)
+  assert.equal(cursorFxToasts()[0].title, '本次录制鼠标特效未生效：鼠标监听启动失败')
+  assert.equal(cursorFxToasts()[0].style, 'FAILURE')
+  assert.equal(view.tree().props.workbenchPanel.previewCard.badge, '录制中', '提示不得打断录制')
+
+  // 同一任务的重复事件（含录制中追踪器退出的补发）不再提示
+  emitRecording({ cursorEffectsActive: false, cursorEffectsError: 'CURSOR_FX_TRACKER_EXITED', durationMs: 5000 })
+  emitRecording({ cursorEffectsActive: false, cursorEffectsError: 'CURSOR_FX_TRACKER_FAILED', durationMs: 6000 })
+  await tick(10)
+  assert.equal(cursorFxToasts().length, 1)
+  assert.equal(view.tree().props.workbenchPanel.previewCard.badge, '录制中')
+  assert.ok(view.tree().props.workbenchPanel.previewCard.metrics.some((m) => m.value === '6s'))
+
+  // 3. 新任务 + 未知错误码：再提示一次，使用通用原因
+  host.emitEvent('tool_runtime_progress', {
+    taskId: 'cap-fx-2',
+    primitiveId: 'media.capture',
+    phase: 'running',
+    captureState: 'recording',
+    cursorEffectsActive: false,
+    cursorEffectsError: 'CURSOR_FX_FUTURE_CODE'
+  })
+  await tick(10)
+  assert.equal(cursorFxToasts().length, 2)
+  assert.equal(cursorFxToasts()[1].title, '本次录制鼠标特效未生效：未知原因')
+
+  // 4. 非录屏原语的事件即使带字段也忽略
+  host.emitEvent('tool_runtime_progress', {
+    taskId: 'cap-fx-3',
+    primitiveId: 'media.transcode',
+    phase: 'running',
+    cursorEffectsActive: false,
+    cursorEffectsError: 'CURSOR_FX_HELPER_MISSING'
+  })
+  await tick(10)
+  assert.equal(cursorFxToasts().length, 2)
+})
+
+test('record: 状态解析读取 cursorEffectsActive / cursorEffectsError，重新打开时按会话提示一次', async () => {
+  // 1. parseSessions 读取新字段，非法类型丢弃
+  const parsed = record.parseSessions([
+    { taskId: 'st-1', state: 'recording', cursorEffectsActive: false, cursorEffectsError: 'CURSOR_FX_COMPOSITOR_UNSUPPORTED' },
+    { taskId: 'st-2', state: 'recording', cursorEffectsActive: true },
+    { taskId: 'st-3', state: 'recording', cursorEffectsActive: 'no', cursorEffectsError: 0 },
+    { taskId: 'st-4', state: 'paused' }
+  ])
+  assert.equal(parsed[0].cursorEffectsActive, false)
+  assert.equal(parsed[0].cursorEffectsError, 'CURSOR_FX_COMPOSITOR_UNSUPPORTED')
+  assert.equal(parsed[1].cursorEffectsActive, true)
+  assert.equal('cursorEffectsError' in parsed[1], false)
+  assert.equal('cursorEffectsActive' in parsed[2], false)
+  assert.equal('cursorEffectsError' in parsed[2], false)
+  assert.equal('cursorEffectsActive' in parsed[3], false)
+
+  // 2. getRecordingStatus 透传新字段
+  installRecordHost({
+    capabilities: CURSOR_FX_CAPS(),
+    sessions: [
+      {
+        taskId: 'st-live',
+        state: 'recording',
+        mode: 'fullscreen',
+        durationMs: 3000,
+        outputPath: `${SAVE_DIR}\\st-live.mp4`,
+        cursorEffectsActive: false,
+        cursorEffectsError: 'CURSOR_FX_HELPER_MISSING'
+      }
+    ]
+  })
+  const status = await record.getRecordingStatus()
+  assert.equal(status.ok, true)
+  assert.equal(status.sessions[0].cursorEffectsActive, false)
+  assert.equal(status.sessions[0].cursorEffectsError, 'CURSOR_FX_HELPER_MISSING')
+
+  // 3. 录制中重新打开插件：按状态提示一次，重新扫描与后续同任务进度事件不重复提示
+  await record.persistRecordDir(SAVE_DIR)
+  const view = await open()
+  assert.equal(cursorFxToasts().length, 1)
+  assert.equal(cursorFxToasts()[0].title, '本次录制鼠标特效未生效：原生助手组件缺失')
+  getFilterBarActions(view).find((a) => a.id === 'rescan-record')?.onAction()
+  await tick(15)
+  host.emitEvent('tool_runtime_progress', {
+    taskId: 'st-live',
+    primitiveId: 'media.capture',
+    phase: 'running',
+    captureState: 'recording',
+    cursorEffectsActive: false,
+    cursorEffectsError: 'CURSOR_FX_HELPER_MISSING'
+  })
+  await tick(10)
+  assert.equal(cursorFxToasts().length, 1)
+  assert.equal(view.tree().props.workbenchPanel.previewCard.badge, '录制中')
 })
