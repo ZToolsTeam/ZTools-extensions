@@ -267,3 +267,35 @@ test('今日统计基于宿主真实完成回执持久化、防重复累加且�
   assert.equal(stored.completedSessions, 1)
   assert.equal(stored.totalFocusMinutes, 25)
 })
+
+test('搜索框占位提示包含数字自定义专注引导；无倒数日与搜索无匹配时展示可新建引导条目且不渲染 (0) 标题', async () => {
+  const v = await open()
+  assert.match(v.tree().props.searchBarPlaceholder, /30/)
+  assert.doesNotMatch(v.text(), /重要倒数日 \(0\)|empty-countdowns/)
+
+  const guide = v.item('countdown-empty-guide')
+  assert.equal(guide.props.title, '还没有倒数日')
+  assert.equal(guide.props.subtitle, '使用上方“新建倒数日”添加自己的日程')
+  assert.ok(v.actions(guide).some(a => a.props.title === '新建倒数日'))
+
+  // 输入纯数字 30 时仅展示自定义专注项，隐藏倒数日空引导
+  await v.search('30')
+  assert.ok(v.item('pomodoro-custom-focus'))
+  assert.equal(v.items().some(i => i.props.id === 'countdown-empty-guide'), false)
+
+  // 从空引导动作直接创建倒数日，创建后消失并展示真实倒数日
+  await v.search('')
+  await v.run(v.item('countdown-empty-guide'), '新建倒数日')
+  const form = await mountPushed(host); views.push(form)
+  await form.fill('title', '发版日')
+  await form.fill('targetDate', '2028-05-01')
+  await save(form)
+  assert.equal(v.items().some(i => i.props.id === 'countdown-empty-guide'), false)
+  assert.match(v.text(), /发版日/)
+
+  // 搜索不匹配时展示「没有匹配的倒数日」引导条目
+  await v.search('完全不存在的日程')
+  const noMatchGuide = v.item('countdown-empty-guide')
+  assert.equal(noMatchGuide.props.title, '没有匹配的倒数日')
+  assert.doesNotMatch(v.text(), /重要倒数日 \(0\)|empty-countdowns/)
+})

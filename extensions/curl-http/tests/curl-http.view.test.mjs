@@ -31,6 +31,10 @@ test('真实宿主初始请求为空，不预填或发送示例请求，顶栏�
     assert.ok(fbActions.some(a => a.id === 'load-clipboard'))
 
     await view.search('http://localhost/audit')
+    assert.deepEqual(
+      (view.tree().props.filterBar?.actions ?? []).map(a => a.id),
+      ['send-request', 'edit-request-form'],
+    )
     assert.equal(view.item(n => n.props.id === 'curl-response-body').props.id, 'curl-response-body')
     assert.equal(view.item(n => n.props.id === 'curl-response-headers').props.id, 'curl-response-headers')
     assert.equal(view.item(n => n.props.id === 'curl-generated-code').props.id, 'curl-generated-code')
@@ -123,7 +127,7 @@ test('DELETE / PUT 请求发送前必须确认，取消时不发请求；GET 不
   view.unmount()
 })
 
-test('输入无法解析时显示解析错误，副标题不带内部错误码', async () => {
+test('输入无法解析时显示解析错误，副标题不带内部错误码，详情提示 http:// 协议格式', async () => {
   const view = await mount(CurlHttpCommand)
   await tick()
   await view.search('curl')
@@ -131,6 +135,14 @@ test('输入无法解析时显示解析错误，副标题不带内部错误码',
   const item = view.items()[0]
   assert.equal(item.props.id, 'curl-parse-error')
   assert.doesNotMatch(String(item.props.subtitle), /^[A-Z_]+:/)
+  assert.match(item.props.detail.props.markdown, /http:\/\//)
+
+  await view.search('localhost:badport')
+  await tick()
+  const badUrlItem = view.items()[0]
+  assert.equal(badUrlItem.props.id, 'curl-parse-error')
+  assert.match(String(badUrlItem.props.subtitle), /http:\/\//)
+  assert.match(badUrlItem.props.detail.props.markdown, /https:\/\//)
   view.unmount()
 })
 

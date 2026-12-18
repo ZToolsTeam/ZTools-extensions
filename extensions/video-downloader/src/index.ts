@@ -82,6 +82,18 @@ const RATE_LIMIT_CHOICES = [
   { value: '20m', labelKey: 'rate20m' }
 ] as const
 
+const OUTPUT_MODE_CHOICES: ReadonlyArray<{
+  value: OutputModePreset
+  labelKey: 'modeVideoMp4' | 'modeVideoMkv' | 'modeVideoWebm' | 'modeAudioMp3' | 'modeAudioFlac' | 'modeAudioM4a'
+}> = [
+  { value: 'video:mp4', labelKey: 'modeVideoMp4' },
+  { value: 'video:mkv', labelKey: 'modeVideoMkv' },
+  { value: 'video:webm', labelKey: 'modeVideoWebm' },
+  { value: 'audio:mp3', labelKey: 'modeAudioMp3' },
+  { value: 'audio:flac', labelKey: 'modeAudioFlac' },
+  { value: 'audio:m4a', labelKey: 'modeAudioM4a' }
+]
+
 export function VideoDownloaderCommand() {
   useLocale()
   const inClient = isRealElectronHost()
@@ -107,6 +119,7 @@ export function VideoDownloaderCommand() {
 
   const mountedRef = useRef<boolean>(true)
   const probeSeqRef = useRef<number>(0)
+  const lastAutoProbedUrlRef = useRef<string>('')
   const activeTaskIdRef = useRef<string | null>(null)
   const saveDirRef = useRef<string>('')
   saveDirRef.current = saveDir
@@ -163,6 +176,19 @@ export function VideoDownloaderCommand() {
   }, [])
 
   const extractedUrl = extractStreamUrl(searchText)
+
+  useEffect(() => {
+    const trimmed = searchText.trim()
+    const url = /https?:\/\//i.test(trimmed) ? extractStreamUrl(trimmed) : ''
+    if (!url) {
+      lastAutoProbedUrlRef.current = ''
+      return
+    }
+    if (!mountedRef.current || !inClient || capability.status !== 'ready') return
+    if (lastAutoProbedUrlRef.current === url) return
+    lastAutoProbedUrlRef.current = url
+    void handleProbeUrl(url)
+  }, [searchText, capability.status, inClient])
   const activeParsed = parsed && parsed.url === extractedUrl ? parsed : null
   const activeProbeError = probeError && probeError.url === extractedUrl ? probeError : null
   const isProbing = Boolean(probingUrl) && probingUrl === extractedUrl
@@ -227,6 +253,7 @@ export function VideoDownloaderCommand() {
     }
 
     const seq = ++probeSeqRef.current
+    lastAutoProbedUrlRef.current = url
     setProbingUrl(url)
     setProbeError(null)
     try {
@@ -423,7 +450,7 @@ export function VideoDownloaderCommand() {
           subtitle: activeTask.url,
           icon: Icon.Download,
           accessories: [
-            { progress: activeTask.percent / 100 },
+            { progress: Math.min(100, Math.max(0, activeTask.percent)) },
             { tag: { value: t('statusRunning', { percent: activeTask.percent }) } }
           ],
           actions: ActionPanel({
@@ -660,19 +687,6 @@ export function VideoDownloaderCommand() {
         globalSection()
       ]
     }),
-    searchBarAccessory: List.Dropdown({
-      tooltip: t('dropdownTooltip'),
-      value: outputMode,
-      onChange: (val) => setOutputMode(val as OutputModePreset),
-      children: [
-        List.Dropdown.Item({ title: t('modeVideoMp4'), value: 'video:mp4' }),
-        List.Dropdown.Item({ title: t('modeVideoMkv'), value: 'video:mkv' }),
-        List.Dropdown.Item({ title: t('modeVideoWebm'), value: 'video:webm' }),
-        List.Dropdown.Item({ title: t('modeAudioMp3'), value: 'audio:mp3' }),
-        List.Dropdown.Item({ title: t('modeAudioFlac'), value: 'audio:flac' }),
-        List.Dropdown.Item({ title: t('modeAudioM4a'), value: 'audio:m4a' })
-      ]
-    }),
     filterBar: {
       summaryText,
       actions: filterBarActions
@@ -689,31 +703,17 @@ export function VideoDownloaderCommand() {
           onChange: (val) => setSelectedTrackId(String(val)),
           options: trackOptions
         },
-        isAudioOnly
-          ? {
-              id: 'wb-audio-format',
-              label: t('wbFieldAudioFormat'),
-              type: 'select',
-              value: audioFormat,
-              onChange: (val) => setOutputMode(`audio:${String(val)}` as OutputModePreset),
-              options: [
-                { label: 'MP3', value: 'mp3' },
-                { label: 'FLAC', value: 'flac' },
-                { label: 'M4A', value: 'm4a' }
-              ]
-            }
-          : {
-              id: 'wb-container',
-              label: t('wbFieldContainer'),
-              type: 'select',
-              value: mergeContainer,
-              onChange: (val) => setOutputMode(`video:${String(val)}` as OutputModePreset),
-              options: [
-                { label: 'MP4', value: 'mp4' },
-                { label: 'MKV', value: 'mkv' },
-                { label: 'WebM', value: 'webm' }
-              ]
-            },
+        {
+          id: isAudioOnly ? 'wb-audio-format' : 'wb-container',
+          label: isAudioOnly ? t('wbFieldAudioFormat') : t('wbFieldContainer'),
+          type: 'select',
+          value: outputMode,
+          onChange: (val) => setOutputMode(String(val) as OutputModePreset),
+          options: OUTPUT_MODE_CHOICES.map((choice) => ({
+            label: t(choice.labelKey),
+            value: choice.value
+          }))
+        },
         {
           id: 'wb-rate-limit',
           label: t('wbFieldRateLimit'),
@@ -737,12 +737,6 @@ export function VideoDownloaderCommand() {
           label: t('wbFieldOutputDir'),
           type: 'info',
           value: saveDir || t('wbOutputDirUnset')
-        },
-        {
-          id: 'wb-engine',
-          label: t('wbFieldEngine'),
-          type: 'info',
-          value: engineLabel
         }
       ],
       previewCard: {

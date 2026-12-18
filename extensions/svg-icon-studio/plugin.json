@@ -1,7 +1,7 @@
 {
   "id": "svg-icon-studio",
   "name": "SVG 优化与转换",
-  "version": "1.0.13",
+  "version": "1.0.14",
   "minAppVersion": "1.1.8.0",
   "description": "静态 SVG 校验、清理、压缩优化与代码预览（可调数值精度），支持导出 React TSX / Vue 3 SFC / Data URI 及 1x/2x/3x PNG 图片",
   "author": "ZTools Team",

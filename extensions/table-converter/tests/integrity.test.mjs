@@ -1,5 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { Toast, renderDeclarativeRoot, setDeclarativeBridge, setRuntimeLocale } from '@ztools/declarative-ui'
 import {
   buildAllConversionTargets,
@@ -327,11 +328,14 @@ test('UI 集成：空剪贴板零假数据、显式选文件与另存为落盘�
     await flush()
     const emptyTree = root.getLatest()
     assert.equal(emptyTree.type, 'List')
-    assert.equal(emptyTree.props.isShowingDetail, true)
+    assert.equal(emptyTree.props.isShowingDetail, false)
     assert.deepEqual(
       emptyTree.props.filterBar.actions.map(a => a.id),
-      ['pick-file', 'read-clipboard', 'edit-input']
+      ['pick-file', 'read-clipboard']
     )
+
+    const manifest = JSON.parse(readFileSync(new URL('../plugin.json', import.meta.url), 'utf8'))
+    assert.deepEqual(manifest.permissions, ['clipboard', 'fs', 'dialog'])
     const emptyViews = (emptyTree.children || []).filter(c => c && c.type === 'List.EmptyView')
     assert.equal(emptyViews.length, 1)
     assert.equal((emptyTree.children || []).filter(c => c && c.type === 'List.Item').length, 0)
@@ -342,6 +346,7 @@ test('UI 集成：空剪贴板零假数据、显式选文件与另存为落盘�
     await flush()
 
     const loadedTree = root.getLatest()
+    assert.equal(loadedTree.props.isShowingDetail, true)
     assert.match(loadedTree.props.filterBar.summaryText, /orders\.csv/)
     const items = (loadedTree.children || []).filter(c => c && c.type === 'List.Item')
     assert.deepEqual(items.map(i => i.props.id), ['markdown', 'tsv', 'json', 'sql', 'csv', 'html'])

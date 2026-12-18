@@ -159,3 +159,38 @@ test('清单收敛校验：kill-process 已标记 revoked，process-monitor 吸�
     assert.ok(pmManifest.keywords.includes(kw), `process-monitor 应包含关键词 ${kw}`)
   }
 })
+
+test('UI 状态收敛：无匹配或加载失败时关闭右栏并支持 #load-error 重试与 List.actions 重置筛选', async () => {
+  const view = await mount(ProcessMonitorCommand, host)
+  await tick(25)
+  assert.equal(view.tree().props.isShowingDetail, true)
+
+  // 无匹配搜索词：isShowingDetail 关闭，List.actions 首项可重置筛选
+  await view.search('NON_EXISTENT_PROCESS_XYZ')
+  await tick(20)
+  assert.equal(view.tree().props.isShowingDetail, false)
+  assert.equal(view.items().length, 0)
+  assert.ok(view.emptyView())
+  assert.equal(view.actions(null)[0].props.title, '清除筛选与搜索词')
+  await view.run(null, '清除筛选与搜索词')
+  await tick(20)
+  assert.equal(view.items().length, 4)
+  assert.equal(view.tree().props.isShowingDetail, true)
+  view.unmount()
+
+  // 初始加载失败：isShowingDetail 关闭，#load-error 附带刷新重试动作，恢复后可重试成功
+  host.ipc.process_list = async () => { throw new Error('进程服务不可用') }
+  const errView = await mount(ProcessMonitorCommand, host)
+  await tick(25)
+  assert.equal(errView.tree().props.isShowingDetail, false)
+  const errItem = errView.item('load-error')
+  assert.ok(errView.actions(errItem).some((a) => a.props.title === '刷新列表'))
+  assert.ok(errView.actions(null).some((a) => a.props.title === '刷新列表'))
+
+  host.ipc.process_list = async () => PROCS
+  await errView.run(errItem, '刷新列表')
+  await tick(25)
+  assert.equal(errView.items().length, 4)
+  assert.equal(errView.tree().props.isShowingDetail, true)
+  errView.unmount()
+})

@@ -434,3 +434,33 @@ test('直接粘贴结果回前台：作为次动作 (Ctrl+Enter) 调用 Clipboar
     view.unmount()
   }
 })
+
+test('空输入态下转换项的主动作打开编辑页、次动作读取剪贴板，不再直接报空内容错误', async () => {
+  const localHost = createHost()
+  const view = await mount(TextFormatterCommand, localHost)
+  try {
+    const actions = view.actions(view.item('upper-case'))
+    assert.deepEqual(
+      actions.map((a) => a.props.title),
+      ['编辑待排版文本', '从剪贴板粘贴文本']
+    )
+
+    // 主动作打开多行编辑页并应用文本，不产生 Failure Toast
+    await view.run(view.item('upper-case'), '编辑待排版文本')
+    assert.equal(localHost.toasts.length, 0)
+    const form = await mountPushed(localHost)
+    await form.fill('text', 'hello')
+    await form.run(null, '应用文本')
+    await tick()
+    form.unmount()
+
+    assert.equal(previewBody(detailOf(view, 'upper-case')), 'HELLO')
+    // 有输入后恢复三项转换动作
+    assert.deepEqual(
+      view.actions(view.item('upper-case')).map((a) => a.props.title),
+      ['复制: 全部大写', '粘贴到前台: 全部大写', '将此结果设为当前输入文本']
+    )
+  } finally {
+    view.unmount()
+  }
+})

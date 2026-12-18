@@ -14,23 +14,29 @@ import {
   Toast,
   confirmAlert,
   showToast,
+  useEffect,
   useLocale,
+  useRef,
   useState
 } from '@ztools/declarative-ui'
 import {
   buildAuthorizedSources,
   createExplicitBackupSnapshot,
+  ensureBackupEngines,
   formatBytes,
   openBackupLocation,
   openDialogSelectPaths,
   openDirectoryPath,
   pickOutputDirectoryDialog,
   previewRestoreSnapshot,
+  probeBackupCapabilities,
   restoreBackupSnapshot,
   type AuthorizedBackupSource,
-  type RestorePreviewResult
+  type RestorePreviewResult,
+  type ToolCapabilityStatus
 } from './logic.js'
 import { t } from './i18n.js'
+import { resolveErrorMessage } from './error-i18n.js'
 
 export * from './logic.js'
 
@@ -48,12 +54,49 @@ export function SystemBackupCommand() {
   const [restoreTargetDir, setRestoreTargetDir] = useState('')
   const [restorePreview, setRestorePreview] = useState<RestorePreviewResult | null>(null)
   const [isBusy, setIsBusy] = useState(false)
+  const [engineStatus, setEngineStatus] = useState<ToolCapabilityStatus>('ready')
+  const mountedRef = useRef(true)
+
+  async function refreshCapabilities() {
+    const cap = await probeBackupCapabilities()
+    if (!mountedRef.current) return
+    setEngineStatus(cap.status)
+  }
+
+  useEffect(() => {
+    mountedRef.current = true
+    void refreshCapabilities()
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  async function handleEnsureEngines(): Promise<boolean> {
+    setIsBusy(true)
+    try {
+      const res = await ensureBackupEngines()
+      if (!mountedRef.current) return false
+      await showToast({
+        style: res.ok ? Toast.Style.Success : Toast.Style.Failure,
+        title: res.ok ? t('toastEnsureEnginesOk') : t('toastEnsureEnginesFail'),
+        message: res.ok ? undefined : res.error
+      })
+      await refreshCapabilities()
+      return res.ok
+    } finally {
+      if (mountedRef.current) setIsBusy(false)
+    }
+  }
 
   async function handleSelectBackupSources(directories: boolean) {
     const picked = await openDialogSelectPaths({
       title: directories ? t('actionAddDirs') : t('actionAddFiles'),
       properties: directories ? ['openDirectory', 'multiSelections'] : ['openFile', 'multiSelections']
     })
+    if (picked.error) {
+      await showToast({ style: Toast.Style.Failure, title: t('errPickSourcesFailed'), message: resolveErrorMessage(picked, '') || undefined })
+      return
+    }
     if (picked.canceled || picked.paths.length === 0) return
     const { accepted, blockedPrivileged } = buildAuthorizedSources(picked.paths)
     if (blockedPrivileged.length > 0) {
@@ -92,6 +135,10 @@ export function SystemBackupCommand() {
   }
 
   async function handleCreateSnapshot() {
+    if (engineStatus === 'needs_provisioning') {
+      const ready = await handleEnsureEngines()
+      if (!ready) return
+    }
     setIsBusy(true)
     try {
       const res = await createExplicitBackupSnapshot(
@@ -111,6 +158,10 @@ export function SystemBackupCommand() {
 
   async function refreshRestorePreview(archivePath: string, targetDir: string) {
     if (!archivePath || !targetDir) return
+    if (engineStatus === 'needs_provisioning') {
+      const ready = await handleEnsureEngines()
+      if (!ready) return
+    }
     setIsBusy(true)
     try {
       const res = await previewRestoreSnapshot(archivePath, targetDir)
@@ -155,6 +206,10 @@ export function SystemBackupCommand() {
   }
 
   async function handleExecuteRestore() {
+    if (engineStatus === 'needs_provisioning') {
+      const ready = await handleEnsureEngines()
+      if (!ready) return
+    }
     const conflictsCount = restorePreview?.conflicts.length ?? 0
     if (conflictsCount > 0) {
       const ok = await confirmAlert({
@@ -237,7 +292,116 @@ export function SystemBackupCommand() {
     })
   )
 
-  const activeItems = mode === 'backup' ? backupItems : restoreItems
+  const backupGuideItems =
+    sources.length === 0
+      ? [
+          List.Item({
+            id: 'guide-add-dirs',
+            title: t('actionAddDirs'),
+            subtitle: t('guideAddDirsSubtitle'),
+            icon: { source: Icon.Folder },
+            accessories: [{ tag: t('tagNotConfigured') }],
+            actions: ActionPanel({
+              title: t('actionAddDirs'),
+              children: [
+                Action({ title: t('actionAddDirs'), icon: Icon.Folder, onAction: () => handleSelectBackupSources(true) })
+              ]
+            })
+          }),
+          List.Item({
+            id: 'guide-add-files',
+            title: t('actionAddFiles'),
+            subtitle: t('guideAddFilesSubtitle'),
+            icon: { source: Icon.Document },
+            accessories: [{ tag: t('tagNotConfigured') }],
+            actions: ActionPanel({
+              title: t('actionAddFiles'),
+              children: [
+                Action({ title: t('actionAddFiles'), icon: Icon.Plus, onAction: () => handleSelectBackupSources(false) })
+              ]
+            })
+          }),
+          List.Item({
+            id: 'guide-choose-output',
+            title: t('actionChooseOutputDir'),
+            subtitle: outputDir ? t('guideConfiguredPath', { path: outputDir }) : t('guideChooseOutputSubtitle'),
+            icon: { source: Icon.Folder },
+            accessories: [{ tag: outputDir ? t('tagConfigured') : t('tagNotConfigured') }],
+            actions: ActionPanel({
+              title: t('actionChooseOutputDir'),
+              children: [
+                Action({ title: t('actionChooseOutputDir'), icon: Icon.Folder, onAction: handleChooseOutputDir })
+              ]
+            })
+          })
+        ]
+      : []
+
+  const restorePreviewEntries = restorePreview?.entries ?? []
+  const restoreGuideItems =
+    restorePreviewEntries.length === 0
+      ? [
+          ...(snapshotArchivePath && restoreTargetDir && restorePreview
+            ? [
+                List.Item({
+                  id: 'guide-restore-status',
+                  title: restorePreview.ok ? t('guideRestoreEmptyArchiveTitle') : t('guideRestoreCheckFailed'),
+                  subtitle: restorePreview.ok
+                    ? t('guideRestoreEmptyArchiveSubtitle')
+                    : resolveErrorMessage(restorePreview, t('toastPreviewFail')),
+                  icon: { source: restorePreview.ok ? Icon.Info : Icon.ExclamationMark },
+                  accessories: [{ tag: restorePreview.ok ? t('tagEmptyArchive') : t('tagCheckBlocked') }],
+                  actions: ActionPanel({
+                    title: t('actionPreviewRestore'),
+                    children: [
+                      Action({ title: t('actionPickSnapshot'), icon: Icon.Document, onAction: handlePickSnapshotArchive }),
+                      Action({
+                        title: t('actionPreviewRestore'),
+                        icon: Icon.ArrowClockwise,
+                        onAction: () => refreshRestorePreview(snapshotArchivePath, restoreTargetDir)
+                      })
+                    ]
+                  })
+                })
+              ]
+            : []),
+          List.Item({
+            id: 'guide-pick-snapshot',
+            title: t('actionPickSnapshot'),
+            subtitle: snapshotArchivePath
+              ? t('guideConfiguredPath', { path: snapshotArchivePath })
+              : t('guidePickSnapshotSubtitle'),
+            icon: { source: Icon.Document },
+            accessories: [{ tag: snapshotArchivePath ? t('tagConfigured') : t('tagNotConfigured') }],
+            actions: ActionPanel({
+              title: t('actionPickSnapshot'),
+              children: [
+                Action({ title: t('actionPickSnapshot'), icon: Icon.Document, onAction: handlePickSnapshotArchive })
+              ]
+            })
+          }),
+          List.Item({
+            id: 'guide-choose-restore-dir',
+            title: t('actionChooseRestoreDir'),
+            subtitle: restoreTargetDir
+              ? t('guideConfiguredPath', { path: restoreTargetDir })
+              : t('guideChooseRestoreDirSubtitle'),
+            icon: { source: Icon.Folder },
+            accessories: [{ tag: restoreTargetDir ? t('tagConfigured') : t('tagNotConfigured') }],
+            actions: ActionPanel({
+              title: t('actionChooseRestoreDir'),
+              children: [
+                Action({ title: t('actionChooseRestoreDir'), icon: Icon.Folder, onAction: handleChooseRestoreDir })
+              ]
+            })
+          })
+        ]
+      : []
+
+  const activeItems =
+    mode === 'backup'
+      ? (sources.length === 0 ? backupGuideItems : backupItems)
+      : (restorePreviewEntries.length === 0 ? restoreGuideItems : restoreItems)
   const conflictsCount = restorePreview?.conflicts.length ?? 0
 
   return List({
@@ -252,19 +416,81 @@ export function SystemBackupCommand() {
           ? t('summaryBackup', { count: sources.length, dir: outputDir || t('notSelected') })
           : t('summaryRestore', { total: restorePreview?.entries.length ?? 0, conflicts: conflictsCount }),
       actions:
-        mode === 'backup'
+        engineStatus === 'needs_provisioning'
           ? [
               {
-                id: 'create-backup',
-                label: t('actionCreateSnapshot', { count: sources.length }),
-                title: t('actionCreateSnapshot', { count: sources.length }),
+                id: 'ensure-archive-engines',
+                label: t('actionEnsureEngines'),
+                title: t('actionEnsureEngines'),
                 style: 'primary',
                 onAction: () => {
-                  void handleCreateSnapshot()
+                  void handleEnsureEngines()
                 }
               },
-              outputDir && sources.length > 0
-                ? {
+              {
+                id: 'add-dirs',
+                label: t('actionAddDirs'),
+                title: t('actionAddDirs'),
+                style: 'secondary',
+                onAction: () => {
+                  void handleSelectBackupSources(true)
+                }
+              }
+            ]
+          : mode === 'backup'
+          ? sources.length === 0
+            ? [
+                {
+                  id: 'add-dirs',
+                  label: t('actionAddDirs'),
+                  title: t('actionAddDirs'),
+                  style: 'primary',
+                  onAction: () => {
+                    void handleSelectBackupSources(true)
+                  }
+                },
+                {
+                  id: 'add-files',
+                  label: t('actionAddFiles'),
+                  title: t('actionAddFiles'),
+                  style: 'secondary',
+                  onAction: () => {
+                    void handleSelectBackupSources(false)
+                  }
+                }
+              ]
+            : !outputDir
+              ? [
+                  {
+                    id: 'choose-output-dir',
+                    label: t('actionChooseOutputDir'),
+                    title: t('actionChooseOutputDir'),
+                    style: 'primary',
+                    onAction: () => {
+                      void handleChooseOutputDir()
+                    }
+                  },
+                  {
+                    id: 'add-dirs',
+                    label: t('actionAddDirs'),
+                    title: t('actionAddDirs'),
+                    style: 'secondary',
+                    onAction: () => {
+                      void handleSelectBackupSources(true)
+                    }
+                  }
+                ]
+              : [
+                  {
+                    id: 'create-backup',
+                    label: t('actionCreateSnapshot', { count: sources.length }),
+                    title: t('actionCreateSnapshot', { count: sources.length }),
+                    style: 'primary',
+                    onAction: () => {
+                      void handleCreateSnapshot()
+                    }
+                  },
+                  {
                     id: 'open-output',
                     label: t('actionOpenDir'),
                     title: t('actionOpenDir'),
@@ -273,37 +499,40 @@ export function SystemBackupCommand() {
                       void openDirectoryPath(outputDir)
                     }
                   }
-                : {
-                    id: 'add-files',
-                    label: t('actionAddFiles'),
-                    title: t('actionAddFiles'),
-                    style: 'secondary',
-                    onAction: () => {
-                      void handleSelectBackupSources(false)
-                    }
+                ]
+          : !snapshotArchivePath
+            ? [
+                {
+                  id: 'pick-snapshot',
+                  label: t('actionPickSnapshot'),
+                  title: t('actionPickSnapshot'),
+                  style: 'primary',
+                  onAction: () => {
+                    void handlePickSnapshotArchive()
                   }
-            ]
-          : [
-              {
-                id: 'execute-restore',
-                label: t('actionExecuteRestore'),
-                title: t('actionExecuteRestore'),
-                style: 'primary',
-                onAction: () => {
-                  void handleExecuteRestore()
+                },
+                {
+                  id: 'choose-restore-dir',
+                  label: t('actionChooseRestoreDir'),
+                  title: t('actionChooseRestoreDir'),
+                  style: 'secondary',
+                  onAction: () => {
+                    void handleChooseRestoreDir()
+                  }
                 }
-              },
-              snapshotArchivePath && restoreTargetDir
-                ? {
-                    id: 'rescan',
-                    label: t('actionPreviewRestore'),
-                    title: t('actionPreviewRestore'),
-                    style: 'secondary',
+              ]
+            : !restoreTargetDir
+              ? [
+                  {
+                    id: 'choose-restore-dir',
+                    label: t('actionChooseRestoreDir'),
+                    title: t('actionChooseRestoreDir'),
+                    style: 'primary',
                     onAction: () => {
-                      void refreshRestorePreview(snapshotArchivePath, restoreTargetDir)
+                      void handleChooseRestoreDir()
                     }
-                  }
-                : {
+                  },
+                  {
                     id: 'pick-snapshot',
                     label: t('actionPickSnapshot'),
                     title: t('actionPickSnapshot'),
@@ -312,7 +541,27 @@ export function SystemBackupCommand() {
                       void handlePickSnapshotArchive()
                     }
                   }
-            ]
+                ]
+              : [
+                  {
+                    id: 'execute-restore',
+                    label: t('actionExecuteRestore'),
+                    title: t('actionExecuteRestore'),
+                    style: 'primary',
+                    onAction: () => {
+                      void handleExecuteRestore()
+                    }
+                  },
+                  {
+                    id: 'rescan',
+                    label: t('actionPreviewRestore'),
+                    title: t('actionPreviewRestore'),
+                    style: 'secondary',
+                    onAction: () => {
+                      void refreshRestorePreview(snapshotArchivePath, restoreTargetDir)
+                    }
+                  }
+                ]
     }),
     workbenchPanel: {
       title: t('wbTitle'),
@@ -334,6 +583,32 @@ export function SystemBackupCommand() {
         ...(mode === 'backup'
           ? [
               {
+                id: 'bak-sources',
+                label: t('wbSourcesLabel'),
+                type: 'info' as const,
+                value: sources.length > 0 ? t('wbSourcesValue', { count: sources.length }) : t('notSelected'),
+                action: {
+                  label: t('actionAddDirs'),
+                  icon: Icon.Folder,
+                  onAction: () => {
+                    void handleSelectBackupSources(true)
+                  }
+                }
+              },
+              {
+                id: 'bak-output-dir',
+                label: t('metricOutputDir'),
+                type: 'info' as const,
+                value: outputDir || t('notSelected'),
+                action: {
+                  label: t('actionChooseOutputDir'),
+                  icon: Icon.Folder,
+                  onAction: () => {
+                    void handleChooseOutputDir()
+                  }
+                }
+              },
+              {
                 id: 'bak-sensitive-policy',
                 label: t('wbSensitiveLabel'),
                 type: 'select' as const,
@@ -347,16 +622,47 @@ export function SystemBackupCommand() {
                 ]
               }
             ]
-          : [])
+          : [
+              {
+                id: 'bak-snapshot-zip',
+                label: t('wbSnapshotLabel'),
+                type: 'info' as const,
+                value: snapshotArchivePath || t('notSelected'),
+                action: {
+                  label: t('actionPickSnapshot'),
+                  icon: Icon.Folder,
+                  onAction: () => {
+                    void handlePickSnapshotArchive()
+                  }
+                }
+              },
+              {
+                id: 'bak-restore-dir',
+                label: t('wbRestoreDirLabel'),
+                type: 'info' as const,
+                value: restoreTargetDir || t('notSelected'),
+                action: {
+                  label: t('actionChooseRestoreDir'),
+                  icon: Icon.Folder,
+                  onAction: () => {
+                    void handleChooseRestoreDir()
+                  }
+                }
+              }
+            ])
       ],
       previewCard: {
         title: t('wbCardTitle'),
         badge:
-          mode === 'restore' && conflictsCount > 0
-            ? t('badgeConflict', { count: conflictsCount })
-            : includeSensitiveConfirmed
-              ? t('badgeSensitiveOn')
-              : t('badgeSafe'),
+          engineStatus === 'needs_provisioning'
+            ? t('badgeEngineProvision')
+            : engineStatus === 'unsupported'
+              ? t('badgeEngineUnsupported')
+              : mode === 'restore' && conflictsCount > 0
+                ? t('badgeConflict', { count: conflictsCount })
+                : includeSensitiveConfirmed
+                  ? t('badgeSensitiveOn')
+                  : t('badgeSafe'),
         subtitle: mode === 'backup' ? t('cardNoteBackup') : t('cardNoteRestore'),
         metrics:
           mode === 'backup'
@@ -382,6 +688,9 @@ export function SystemBackupCommand() {
     actions: ActionPanel({
       title: t('panelTitle'),
       children: [
+        ...(engineStatus === 'needs_provisioning'
+          ? [Action({ title: t('actionEnsureEngines'), icon: Icon.Download, onAction: () => { void handleEnsureEngines() } })]
+          : []),
         mode === 'backup'
           ? Action({ title: t('actionCreateSnapshot', { count: sources.length }), icon: Icon.Download, onAction: handleCreateSnapshot })
           : Action({ title: t('actionExecuteRestore'), icon: Icon.Download, onAction: handleExecuteRestore }),

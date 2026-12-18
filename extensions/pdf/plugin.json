@@ -2,7 +2,7 @@
   "id": "pdf",
   "name": "PDF 工具箱",
   "description": "一站式纯 PDF 工具箱：检查元数据与提取文本、合并、按页码区间拆分、页面重排与旋转、压缩优化、密码加密与解密、文字水印、PDF 渲染转图片及多图合成 PDF，支持任务取消与引擎按需准备",
-  "version": "2.1.1",
+  "version": "2.1.2",
   "minAppVersion": "1.3.0.4",
   "author": "ZTools Team",
   "entry": "dist/index.js",

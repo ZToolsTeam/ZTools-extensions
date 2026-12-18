@@ -515,7 +515,7 @@ export function BatchAudioCommand() {
 
     if (isItemRunning) {
       const pct = typeof f.progressPercent === 'number' ? f.progressPercent : 0
-      accessories.push({ progress: pct / 100 })
+      accessories.push({ progress: Math.min(100, Math.max(0, pct)) })
       accessories.push({ tag: { value: pct > 0 ? t('tagRunning', { percent: pct }) : t('tagProcessing') } })
     } else if (f.outcome?.status === 'done') {
       accessories.push({ tag: { value: t('tagDone', { size: formatBytes(f.outcome.outputBytes) }) } })
@@ -762,12 +762,6 @@ export function BatchAudioCommand() {
 
   workbenchFields.push(
     {
-      id: 'wb-engine',
-      label: t('wbEngineLabel'),
-      type: 'info',
-      value: engineStatusText
-    },
-    {
       id: 'wb-outdir',
       label: t('wbOutdirLabel'),
       type: 'info',
@@ -884,18 +878,6 @@ export function BatchAudioCommand() {
           : []),
         pickFilesAction(),
         pickFolderAction()
-      ]
-    }),
-    searchBarAccessory: List.Dropdown({
-      tooltip: t('dropdownTooltip'),
-      value: container,
-      onChange: (val) => setContainer(val as AudioContainer),
-      children: [
-        List.Dropdown.Item({ title: t('optMp3'), value: 'mp3' }),
-        List.Dropdown.Item({ title: t('optFlac'), value: 'flac' }),
-        List.Dropdown.Item({ title: t('optWav'), value: 'wav' }),
-        List.Dropdown.Item({ title: t('optAac'), value: 'aac' }),
-        List.Dropdown.Item({ title: t('optOgg'), value: 'ogg' })
       ]
     }),
     filterBar: {

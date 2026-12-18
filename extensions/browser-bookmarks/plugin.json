@@ -1,9 +1,9 @@
 {
   "id": "browser-bookmarks",
   "name": "网页书签",
-  "version": "1.0.7",
-  "minAppVersion": "1.1.8.0",
-  "description": "只读聚合本机浏览器的多个配置，支持中文、拼音、网址与文件夹检索，打开或复制书签；无法读取的来源会明确提示",
+  "version": "1.1.0",
+  "minAppVersion": "1.3.3.2",
+  "description": "聚合本机多款浏览器书签，支持按浏览器分卡浏览、自定义显示浏览器、中文与拼音检索，以及新增、编辑与删除书签",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -73,20 +73,15 @@
       "id": "windows-electron-any",
       "platform": "windows",
       "runtime": "electron",
-      "arch": "any"
-    },
-    {
-      "id": "macos-electron-any",
-      "platform": "macos",
-      "runtime": "electron",
-      "arch": "any"
+      "arch": "any",
+      "minAppVersion": "1.3.3.2"
     }
   ],
   "defaultLocale": "zh-CN",
   "i18n": {
     "en-US": {
       "name": "Browser Bookmarks",
-      "description": "Read-only search across multiple local browser profiles by title, pinyin, URL, or folder to open or copy bookmarks, with clear notices for unreadable sources.",
+      "description": "Aggregate bookmarks across local browsers with per-browser cards, customizable browser visibility, search by title, pinyin, URL, or folder, and create/edit/delete support.",
       "keywords": [
         "bookmarks",
         "browser",

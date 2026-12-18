@@ -4,6 +4,7 @@ import React, {
   Icon,
   List,
   Toast,
+  confirmAlert,
   showToast,
   useEffect,
   useLocale,
@@ -170,6 +171,12 @@ export function FileInspectorCommand(props: FileInspectorCommandProps = {}) {
 
   const handleFixExtension = () => runOperation(async () => {
     if (!fileInfo?.extensionMismatch) return
+    const confirmed = await confirmAlert({
+      title: t('confirmFixExtTitle', { cur: fileInfo.currentExtension, real: fileInfo.realExtension }),
+      message: t('confirmFixExtMessage', { cur: fileInfo.currentExtension, real: fileInfo.realExtension }),
+      primaryAction: { title: t('confirmFixExtAction'), style: 'default' }
+    })
+    if (!confirmed || !alive.current) return
     const res = await fixFileExtension(fileInfo.filePath, fileInfo.realExtension, props.hostOverride)
     if (!alive.current || res.canceled) return
     if (!res.ok || !res.newPath) throw new Error(resolveErrorMessage(res, t('errFixExtensionFailed')))

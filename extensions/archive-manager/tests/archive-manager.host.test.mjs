@@ -141,3 +141,30 @@ test('archive-manager: 无 7z-family 特性时降级隐藏 7z/加密选项，并
   assert.equal(cancelled.ok, true)
   assert.equal(cancelled.cancelled, true)
 })
+
+test('archive-manager: 拼接同名子目录与目标已存在友好错误提示', async () => {
+  assert.equal(
+    archive.resolveExtractOutputDir('C:\\Users\\Demo\\Desktop', 'D:\\Downloads\\bundle.zip', true),
+    'C:\\Users\\Demo\\Desktop\\bundle'
+  )
+  assert.equal(
+    archive.resolveExtractOutputDir('C:\\Users\\Demo\\Desktop\\bundle', 'D:\\Downloads\\bundle.zip', true),
+    'C:\\Users\\Demo\\Desktop\\bundle'
+  )
+  assert.equal(
+    archive.resolveExtractOutputDir('C:\\Users\\Demo\\Desktop', 'D:\\Downloads\\bundle.zip', false),
+    'C:\\Users\\Demo\\Desktop'
+  )
+
+  const conflictHost = {
+    tool_archive_extract: async () => ({
+      success: false,
+      error: '操作不符合宿主安全策略，已拒绝执行',
+      errorCode: 'INVALID_REQUEST',
+      errorDetails: { reason: 'FILE_ALREADY_EXISTS' }
+    })
+  }
+  const res = await archive.extractArchiveEntries('D:\\Work\\bundle.zip', { outputDir: 'D:\\Work\\out' }, conflictHost)
+  assert.equal(res.ok, false)
+  assert.match(res.error, /已存在同名文件/)
+})

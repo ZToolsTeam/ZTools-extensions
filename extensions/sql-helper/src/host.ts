@@ -97,3 +97,32 @@ export async function readTextFile(filePath: string): Promise<string> {
   if (isRecord(data) && typeof data.content === 'string') return data.content
   throw new Error(t('readFileFailed'))
 }
+
+interface OpenDialogData {
+  canceled?: boolean
+  filePath?: string
+  filePaths?: string[]
+}
+
+/** 弹出系统选文件对话框并读取 UTF-8 文本文件内容；用户取消时返回 null。 */
+export async function pickTextFile(): Promise<{ path: string; content: string } | null> {
+  const data = await callHostMethod<OpenDialogData>(
+    'window_show_open_dialog',
+    {
+      title: t('openDialogTitle'),
+      filters: t('openDialogFilter'),
+      properties: ['openFile'],
+    },
+    t('openDialogFailed')
+  )
+  if (!data || data.canceled) return null
+  const picked =
+    typeof data.filePath === 'string' && data.filePath.trim()
+      ? data.filePath.trim()
+      : Array.isArray(data.filePaths) && typeof data.filePaths[0] === 'string' && data.filePaths[0].trim()
+      ? data.filePaths[0].trim()
+      : ''
+  if (!picked) return null
+  const content = await readTextFile(picked)
+  return { path: picked, content }
+}

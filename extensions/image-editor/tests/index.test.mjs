@@ -149,11 +149,17 @@ test('布局三工作台：导入图片自动调用 tool_image_inspect，调整�
   assert.equal(view.tree().props.subList.items.length, 1)
   assert.match(view.tree().props.workbenchPanel.previewCard.subtitle, /2400 × 1600/)
 
-  // 左栏调整参数：1:1 裁剪 + 水印 + 圆角
+  // 默认精简字段 <= 5（避免挤占 previewCard），展开高级选项后调整：1:1 裁剪 + 水印 + 圆角
   const fields = view.tree().props.workbenchPanel.fields
+  assert.ok(fields.length <= 5, `默认工作台字段应 <= 5，实际为 ${fields.length}`)
+  assert.equal(fields.some((f) => f.id === 'watermarkText'), false)
+  assert.equal(fields.some((f) => f.id === 'cornerRadius'), false)
   fields.find((f) => f.id === 'cropPreset').onChange('1:1')
-  fields.find((f) => f.id === 'watermarkText').onChange('CONFIDENTIAL')
-  fields.find((f) => f.id === 'cornerRadius').onChange('12')
+  fields.find((f) => f.id === 'advancedOptions').onChange(true)
+  await tick(20)
+  const expandedFields = view.tree().props.workbenchPanel.fields
+  expandedFields.find((f) => f.id === 'watermarkText').onChange('CONFIDENTIAL')
+  expandedFields.find((f) => f.id === 'cornerRadius').onChange('12')
   await tick(20)
 
   assert.match(view.tree().props.workbenchPanel.previewCard.metrics[0].value, /1600 × 1600/)

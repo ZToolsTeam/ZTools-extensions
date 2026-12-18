@@ -129,7 +129,10 @@ const rawT = createTranslator(
       copyBatchJsonAction: '复制完整 JSON 数组',
       copyBatchCsvAction: '复制完整 CSV 文本',
       copyBatchSqlAction: '复制完整 SQL 语句',
-      regenerateBatchAction: '重新随机生成一批'
+      regenerateBatchAction: '重新随机生成一批',
+      emptySingleTitle: '未找到匹配的测试数据字段',
+      emptySingleSubtitle: '可清空搜索词查看全部 9 类字段，或切换至批量造数模式',
+      actionClearSearch: '清空搜索词'
     },
     'en-US': {
       errIdCardPrefix: 'INVALID_ID_CARD_PREFIX: First 17 digits of ID card must be numeric',
@@ -258,7 +261,10 @@ const rawT = createTranslator(
       copyBatchJsonAction: 'Copy Full JSON Array',
       copyBatchCsvAction: 'Copy Full CSV Text',
       copyBatchSqlAction: 'Copy Full SQL Statements',
-      regenerateBatchAction: 'Regenerate Batch'
+      regenerateBatchAction: 'Regenerate Batch',
+      emptySingleTitle: 'No matching mock data fields',
+      emptySingleSubtitle: 'Clear the search to view all 9 fields, or switch to Batch Mode',
+      actionClearSearch: 'Clear Search'
     }
   }
 )

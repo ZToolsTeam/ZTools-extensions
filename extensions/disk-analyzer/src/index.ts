@@ -146,11 +146,30 @@ export default function DiskAnalyzerCommand() {
   const [isLoading, setIsLoading] = useState(true)
   const [isScanning, setIsScanning] = useState(false)
   // 互斥标记用 ref：连点时后几次点击拿到的可能还是旧闭包，状态还没刷新，ref 在各次渲染间是同一个对象
+  const mountedRef = useRef(true)
   const scanningRef = useRef(false)
+  const scanTokenRef = useRef(0)
+  const progressToastRef = useRef<{ hide: () => Promise<void> } | null>(null)
   const batchTrashingRef = useRef(false)
+
+  function cancelScan() {
+    if (!scanningRef.current) return
+    scanTokenRef.current += 1
+    scanningRef.current = false
+    const activeToast = progressToastRef.current
+    progressToastRef.current = null
+    void activeToast?.hide()
+    setIsScanning(false)
+    setIsLoading(false)
+    void showToast({
+      style: Toast.Style.Success,
+      title: t('toastScanCancelledTitle')
+    })
+  }
 
   async function refreshAnalysis(showIndicator = false) {
     if (scanningRef.current) return
+    const token = ++scanTokenRef.current
     scanningRef.current = true
     setIsScanning(true)
     // 进行中提示（Animated）宿主不会自动隐藏，必须在结束时显式 hide
@@ -158,20 +177,28 @@ export default function DiskAnalyzerCommand() {
     try {
       if (showIndicator) {
         setIsLoading(true)
-        progressToast = await showToast({
+        const toast = await showToast({
           style: Toast.Style.Animated,
           title: t('toastScanningTitle'),
           message: t('toastScanningMsg')
         })
+        if (!mountedRef.current || scanTokenRef.current !== token) {
+          await toast.hide()
+          return
+        }
+        progressToast = toast
+        progressToastRef.current = toast
       }
       // 分区容量先到先显示；大文件和目录要等扫描完成
       const snap = await fetchDiskAnalysisSnapshot(undefined, summary => {
+        if (!mountedRef.current || scanTokenRef.current !== token) return
         setDrives(summary.drives)
         setVolumeWarnings(Array.isArray(summary.volumeWarnings) ? summary.volumeWarnings : [])
         setTotalCapacity(summary.totalCapacityBytes)
         setTotalUsed(summary.totalUsedBytes)
         setTotalAvailable(summary.totalAvailableBytes)
       })
+      if (!mountedRef.current || scanTokenRef.current !== token) return
       setScanError('')
       setDrives(snap.drives)
       setFiles(snap.files)
@@ -186,6 +213,7 @@ export default function DiskAnalyzerCommand() {
       setSelectedPaths([])
       if (showIndicator && failed.length > 0) {
         await progressToast?.hide()
+        if (progressToastRef.current === progressToast) progressToastRef.current = null
         showToast({
           style: Toast.Style.Failure,
           title: t('toastPartialTitle', { count: failed.length }),
@@ -196,6 +224,7 @@ export default function DiskAnalyzerCommand() {
         })
       } else if (showIndicator) {
         await progressToast?.hide()
+        if (progressToastRef.current === progressToast) progressToastRef.current = null
         showToast({
           style: Toast.Style.Success,
           title: t('toastScanDoneTitle'),
@@ -207,23 +236,38 @@ export default function DiskAnalyzerCommand() {
         })
       }
     } catch (err) {
+      if (!mountedRef.current || scanTokenRef.current !== token) return
       setScanError(err instanceof Error ? err.message : String(err))
       await progressToast?.hide()
+      if (progressToastRef.current === progressToast) progressToastRef.current = null
       showToast({
         style: Toast.Style.Failure,
         title: t('toastScanFailedTitle'),
         message: err instanceof Error ? err.message : String(err)
       })
     } finally {
-      await progressToast?.hide()
-      scanningRef.current = false
-      setIsScanning(false)
-      setIsLoading(false)
+      if (scanTokenRef.current === token) {
+        await progressToast?.hide()
+        if (progressToastRef.current === progressToast) progressToastRef.current = null
+        scanningRef.current = false
+        if (mountedRef.current) {
+          setIsScanning(false)
+          setIsLoading(false)
+        }
+      }
     }
   }
 
   useEffect(() => {
-    refreshAnalysis(false)
+    mountedRef.current = true
+    void refreshAnalysis(false)
+    return () => {
+      mountedRef.current = false
+      scanTokenRef.current += 1
+      const activeToast = progressToastRef.current
+      progressToastRef.current = null
+      void activeToast?.hide()
+    }
   }, [])
 
   // 1. 按当前选中的目标盘符过滤文件
@@ -681,27 +725,6 @@ export default function DiskAnalyzerCommand() {
     onSearchTextChange: setSearchText,
     isShowingDetail: false,
     isLoading,
-    searchBarAccessory: List.Dropdown({
-      tooltip: t('dropdownTooltip'),
-      value: selectedDrive,
-      onChange: val => {
-        setSelectedDrive(val)
-        setSelectedDirPath('ALL')
-        setSelectedExt('ALL')
-      },
-      children: [
-        List.Dropdown.Item({
-          title: t('dropdownAll', { count: files.length }),
-          value: 'ALL'
-        }),
-        ...drives.map(d =>
-          List.Dropdown.Item({
-            title: `${d.drive} (${d.usagePercent}%)`,
-            value: d.drive
-          })
-        )
-      ]
-    }),
     filterBar: {
       summaryText: scanError
         ? t('summaryScanFailed', { error: scanError })
@@ -710,11 +733,11 @@ export default function DiskAnalyzerCommand() {
         : (scanPending ? t('summaryScanningPrefix') : '') + summaryText,
       actions: [
         {
-          id: 'act-rescan',
-          label: isScanning ? t('btnScanning') : t('btnRescan'),
+          id: isScanning ? 'act-cancel-scan' : 'act-rescan',
+          label: isScanning ? t('btnCancelScan') : t('btnRescan'),
           style: 'secondary',
-          disabled: isScanning,
-          onAction: () => refreshAnalysis(true)
+          disabled: false,
+          onAction: isScanning ? cancelScan : () => refreshAnalysis(true)
         },
         ...(selectedEntries.length > 0
           ? [

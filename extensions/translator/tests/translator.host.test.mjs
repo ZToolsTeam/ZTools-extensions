@@ -248,3 +248,63 @@ test('i18n 热切换：切换 zh-CN 与 en-US 时未在客户端提示文案即�
     setRuntimeLocale('zh-CN')
   }
 })
+
+test('引擎配置读写：getTranslatorConfigFromHost 与 setTranslatorConfigToHost 正确透传模式', async () => {
+  await withRealElectronWindow(
+    {
+      translator_get_config: () => ({ mode: 'online', enableOnline: true }),
+      translator_set_config: ({ mode }) => ({ mode })
+    },
+    async (calls) => {
+      const cfg = await translator.getTranslatorConfigFromHost()
+      assert.deepEqual(cfg, { mode: 'online', enableOnline: true })
+      const updated = await translator.setTranslatorConfigToHost({ mode: 'offline' })
+      assert.deepEqual(updated, { mode: 'offline' })
+      assert.deepEqual(calls, [
+        { channel: 'translator_get_config', payload: {} },
+        { channel: 'translator_set_config', payload: { mode: 'offline' } }
+      ])
+    }
+  )
+})
+
+test('客户端翻译失败带细分原因时显示具体可操作提示，不再是“宿主内部错误”', async () => {
+  const cases = [
+    { code: 'NOT_SUPPORTED', hostCode: 'TRANSLATOR_OFFLINE_NOT_FOUND', zh: /离线词库未收录/, en: /offline dictionary/i },
+    { code: 'SERVICE_UNAVAILABLE', hostCode: 'TRANSLATOR_AI_NOT_CONFIGURED', zh: /尚未配置 AI 翻译模型/, en: /No AI translation model/ },
+    { code: 'INVALID_REQUEST', hostCode: 'TRANSLATOR_ONLINE_TEXT_TOO_LONG', zh: /最多 500 字/, en: /500 characters/ },
+    { code: 'SERVICE_UNAVAILABLE', hostCode: 'TRANSLATOR_NO_AVAILABLE_PROVIDER', zh: /开启在线翻译或配置 AI 模型/, en: /enable online translation/ }
+  ]
+  try {
+    for (const locale of ['zh-CN', 'en-US']) {
+      setRuntimeLocale(locale)
+      for (const item of cases) {
+        await withRealElectronWindow(
+          {
+            // 宿主消息语言与插件不一致时，也按细分码给出当前语言提示
+            translator_translate: () => ({ success: false, error: { code: item.code, message: 'Host message in other language 宿主原文', details: { hostCode: item.hostCode } } })
+          },
+          async () => {
+            const res = await translator.translateTextWithHost('computer')
+            assert.equal(res.ok, false)
+            assert.match(res.error, locale === 'zh-CN' ? item.zh : item.en)
+            assert.doesNotMatch(res.error, /宿主内部错误|Internal host error/)
+          }
+        )
+      }
+    }
+    setRuntimeLocale('zh-CN')
+    // 未在插件映射里的细分原因（如在线接口 HTTP 错误）展示宿主已本地化的具体原文
+    await withRealElectronWindow(
+      {
+        translator_translate: () => ({ success: false, error: { code: 'NETWORK_ERROR', message: '公共在线翻译请求失败（HTTP 503）', details: { hostCode: 'TRANSLATOR_ONLINE_HTTP_ERROR' } } })
+      },
+      async () => {
+        const res = await translator.translateTextWithHost('hello there friend')
+        assert.equal(res.error, '公共在线翻译请求失败（HTTP 503）')
+      }
+    )
+  } finally {
+    setRuntimeLocale('zh-CN')
+  }
+})

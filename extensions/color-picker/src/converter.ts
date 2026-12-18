@@ -839,6 +839,8 @@ interface TransportResponse {
   data?: RawColorPayload;
   error?: string;
   errorCode?: string;
+  /** 宿主细分错误码（error.details.hostCode），如 SCREEN_RECORDING_PERMISSION_DENIED */
+  hostCode?: string;
 }
 
 type TransportMethodFn = (payload: unknown) => Promise<unknown>;
@@ -884,7 +886,12 @@ function unwrapTransportPayload(raw: unknown): TransportResponse {
         : typeof errObj === "object" && errObj !== null && typeof errObj.code === "string"
           ? errObj.code
           : undefined;
-    return { ok: false, error: errMsg, ...(errorCode ? { errorCode } : {}) };
+    const details =
+      typeof errObj === "object" && errObj !== null
+        ? (errObj as { details?: { hostCode?: unknown } }).details
+        : undefined;
+    const hostCode = details && typeof details.hostCode === "string" ? details.hostCode : undefined;
+    return { ok: false, error: errMsg, ...(errorCode ? { errorCode } : {}), ...(hostCode ? { hostCode } : {}) };
   }
   const firstLayer = "data" in rec && rec.data !== undefined ? rec.data : rec;
   if (firstLayer && typeof firstLayer === "object" && !Array.isArray(firstLayer)) {
@@ -990,6 +997,8 @@ export function isScreenRecordingPermissionError(err: unknown, data?: RawColorPa
   ) {
     return true;
   }
+  // 宿主已给出其他结构化错误码（如 SCREEN_ERROR）时以错误码为准，不再按文案猜测，避免把捕获失败误报为缺权限
+  if (code || hostCode) return false;
   const errText = err instanceof Error ? err.message : typeof err === "string" ? err : "";
   if (
     errText.includes("SCREEN_RECORDING") ||
@@ -998,15 +1007,17 @@ export function isScreenRecordingPermissionError(err: unknown, data?: RawColorPa
   ) {
     return true;
   }
-  if (!code && !hostCode) {
-    // i18n-allow: legacy host fallback
-    return errText.includes("屏幕录制");
-  }
-  return false;
+  // i18n-allow: legacy host fallback
+  return errText.includes("屏幕录制");
 }
 
-function throwIfPermissionError(errText: string, data?: RawColorPayload): void {
-  if (isScreenRecordingPermissionError(errText, data)) {
+/** 结构化错误码（code / details.hostCode）优先，其次兼容老宿主只给文案的情况 */
+function throwIfPermissionError(res: TransportResponse): void {
+  const err = Object.assign(new Error(String(res.error || res.data?.error || "")), {
+    errorCode: res.errorCode ?? "",
+    details: { hostCode: res.hostCode ?? "" }
+  });
+  if (isScreenRecordingPermissionError(err, res.data)) {
     const permErr = new Error(converterStrings().errScreenRecordingPerm) as Error & { code?: string };
     permErr.code = "SCREEN_RECORDING_PERMISSION_DENIED";
     throw permErr;
@@ -1086,7 +1097,7 @@ export async function pickScreenColor(
   const hasTransport = Boolean(override || getWindowTransport());
   if (hasTransport) {
     const pickRes = await callScreenTransport("screen_pick_color", { restoreWindow }, override);
-    throwIfPermissionError(String(pickRes.error || pickRes.data?.error || ""), pickRes.data);
+    throwIfPermissionError(pickRes);
     if (pickRes.data?.canceled || pickRes.data?.cancelled) {
       throw createAbortError();
     }
@@ -1117,7 +1128,7 @@ export async function pickScreenColor(
     if (resObj?.cancelled || resObj?.canceled) {
       throw createAbortError();
     }
-    throwIfPermissionError(String(resObj?.error || ""), resObj);
+    throwIfPermissionError({ ok: true, ...(resObj ? { data: resObj } : {}) });
     const picked = buildPickedColorResultFromRaw(res);
     if (picked) return picked;
     throw new Error(String(resObj?.error || converterStrings().errColorPickerFailed));

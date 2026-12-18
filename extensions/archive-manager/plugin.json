@@ -2,7 +2,7 @@
   "id": "archive-manager",
   "name": "解压与压缩",
   "description": "通过宿主归档薄原语浏览、解压与压缩打包归档文件：支持整包或勾选条目解压、密码输入、自定义压缩级别打包 ZIP，并在宿主支持 7z-family 扩展时开放 7z/RAR/加密归档与引擎按需准备",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "minAppVersion": "1.3.0.4",
   "author": "ZTools Team",
   "entry": "dist/index.js",

@@ -64,7 +64,10 @@ export const t = createTranslator(
       errReadStatus: "无法读取系统防休眠状态",
       errInvalidHostStatus: "宿主返回的防休眠状态无效，请升级客户端后重试",
       errInvalidDuration: "防休眠时长必须为 0~10080 的整数分钟，0 表示无限期",
-      errInvalidMode: "防休眠模式无效"
+      errInvalidMode: "防休眠模式无效",
+      emptySearchTitle: "未找到匹配的防休眠时长",
+      emptySearchSubtitle: "支持输入 45 / 1.5h / 2h30m / 18:30 等时长或截止时刻",
+      clearSearchAction: "清空搜索词"
     },
     "en-US": {
       statusUnavailable: "Unable to read system power status",
@@ -128,7 +131,10 @@ export const t = createTranslator(
       errReadStatus: "Unable to read system keep-awake status",
       errInvalidHostStatus: "Invalid keep-awake status from host; please update the client and retry",
       errInvalidDuration: "Keep-awake duration must be an integer between 0 and 10080 minutes (0 for indefinite)",
-      errInvalidMode: "Invalid keep-awake mode"
+      errInvalidMode: "Invalid keep-awake mode",
+      emptySearchTitle: "No matching keep-awake duration",
+      emptySearchSubtitle: "Try formats like 45, 1.5h, 2h30m, or 18:30",
+      clearSearchAction: "Clear Search"
     }
   },
   { defaultLocale: "en-US" }

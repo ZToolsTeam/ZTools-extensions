@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { createHost, mount } from '../../shared/test-harness.mjs'
-import SoftwareManagerCommand from '../dist/index.js'
+import SoftwareManagerCommand, { commands } from '../dist/index.js'
 
 const ROAMING = 'C:\\Users\\Tester\\AppData\\Roaming'
 
@@ -113,4 +113,70 @@ test('software-manager UI: 读不到软件清单时显示原因，不显示推�
   assert.match(view.tree().props.filterBar.summaryText, /读取已安装软件失败：PowerShell 被策略禁用/)
   assert.match(view.tree().props.subList.emptyText, /PowerShell 被策略禁用/)
   view.unmount()
+})
+
+test('software-manager UI: uninstall-large 入口预筛选 >= 100 MB 大软件，支持切回全部软件；盘符筛选动态生成含 UNKNOWN', async () => {
+  const host = createHost()
+  installHost(host)
+  host.ipc.applications_list = async () => [
+    {
+      id: 'app-big-c',
+      name: 'Big Studio',
+      version: '2.0',
+      publisher: 'BigCo',
+      installLocation: 'C:\\Program Files\\BigStudio',
+      uninstallString: 'C:\\Program Files\\BigStudio\\uninst.exe',
+      estimatedSize: 250 * 1024 * 1024
+    },
+    {
+      id: 'app-small-e',
+      name: 'Tiny Tool',
+      version: '1.0',
+      publisher: 'SmallCo',
+      installLocation: 'E:\\Apps\\TinyTool',
+      uninstallString: 'E:\\Apps\\TinyTool\\uninst.exe',
+      estimatedSize: 12 * 1024 * 1024
+    },
+    {
+      id: 'app-unknown',
+      name: 'NoDriveApp',
+      version: '',
+      publisher: '',
+      installLocation: '',
+      uninstallString: 'MsiExec.exe /X{1111}',
+      estimatedSize: 0
+    }
+  ]
+
+  // 1. 通过 commands['uninstall-large'] 打开，默认只显示 >= 100 MB 的大软件
+  const largeView = await mount(commands['uninstall-large'], host)
+  assert.equal(largeView.tree().props.subList.items.map((i) => i.props.id).join(','), 'app-big-c')
+
+  // 2. 动态盘符筛选只包含实际存在的 C:, E:, UNKNOWN（不含不存在的 D:）
+  const acc = largeView.tree().props.searchBarAccessory
+  const dropdownItems = (acc.children || acc.props?.children || []).filter(Boolean).map((c) => c.props.value)
+  assert.deepEqual(dropdownItems, ['all', 'C:', 'E:', 'UNKNOWN'])
+
+  // 3. 通过 filterBar 按钮切回全部软件，再用盘符筛选验证 E: 和 UNKNOWN
+  const toggleBtn = largeView.tree().props.filterBar.actions.find((a) => a.id === 'toggle-large-only')
+  assert.equal(toggleBtn.title, '显示全部软件')
+  toggleBtn.onAction()
+  await new Promise((r) => setTimeout(r, 5))
+  assert.deepEqual(
+    largeView.tree().props.subList.items.map((i) => i.props.id),
+    ['app-big-c', 'app-small-e', 'app-unknown']
+  )
+
+  await largeView.dropdown('E:')
+  assert.deepEqual(
+    largeView.tree().props.subList.items.map((i) => i.props.id),
+    ['app-small-e']
+  )
+
+  await largeView.dropdown('UNKNOWN')
+  assert.deepEqual(
+    largeView.tree().props.subList.items.map((i) => i.props.id),
+    ['app-unknown']
+  )
+  largeView.unmount()
 })

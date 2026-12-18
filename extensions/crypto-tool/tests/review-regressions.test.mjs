@@ -137,9 +137,11 @@ test('filterBar 显式 [选择文件] 与 [读剪贴板] 入口及本地文件�
     assert.equal(shaItem.props.accessories[0].tag, '与剪贴板一致')
     assert.match(shaItem.props.detail.props.markdown, /完全匹配/)
 
-    // 剪贴板换为不匹配的 64 位哈希 -> 显式触发比对提示不一致
+    // 剪贴板换为不匹配的 64 位哈希 -> filterBar 收敛为 [pick-file, verify-clipboard-hash]（共 2 个按钮）并提示不一致
     host.clipboard.text = '0'.repeat(64)
-    const verifyBtn = (view.tree().props.filterBar?.actions || []).find((a) => a.id === 'verify-clipboard-hash')
+    const fileBarActions = view.tree().props.filterBar?.actions || []
+    assert.deepEqual(fileBarActions.map((a) => a.id), ['pick-file', 'verify-clipboard-hash'])
+    const verifyBtn = fileBarActions.find((a) => a.id === 'verify-clipboard-hash')
     assert.ok(verifyBtn)
     await verifyBtn.onAction()
     await tick(20)

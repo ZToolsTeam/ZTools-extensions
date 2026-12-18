@@ -1,7 +1,7 @@
 {
   "id": "media-metadata",
   "name": "媒体元数据与 EXIF 清理",
-  "version": "1.0.12",
+  "version": "1.0.13",
   "description": "本地读取照片与音视频元数据，清理照片定位及拍摄信息，校验图像数据后另存新副本",
   "author": "ZTools Team",
   "category": [

@@ -24,6 +24,7 @@ import { t } from "./i18n.js";
 import {
   authorizeMoveSources,
   authorizeMoveTarget,
+  authorizeRestoreSource,
   createEmptyMoverSnapshot,
   destinationPathFor,
   executeDirectoryMove,
@@ -33,7 +34,9 @@ import {
   openMoverFolderLocation,
   pickAndScanCustomFolder,
   rescanCustomFolders,
+  restoreMigratedFolder,
   validateMoveSelection,
+  type MigratedFolderItem,
   type MovableFolderItem,
   type MoverCategory,
   type MoverSnapshot
@@ -232,9 +235,64 @@ export function MoverCommand() {
     }
   };
 
-  const handleShowInFolder = async (folder: MovableFolderItem) => {
-    const ok = await openMoverFolderLocation(folder.sourcePath);
-    if (!ok) await showToast({ style: Toast.Style.Failure, title: t("revealFailedTitle"), message: folder.sourcePath });
+  const handleShowPathInFolder = async (folderPath: string) => {
+    const ok = await openMoverFolderLocation(folderPath);
+    if (!ok) await showToast({ style: Toast.Style.Failure, title: t("revealFailedTitle"), message: folderPath });
+  };
+
+  const handleRestoreFolder = async (item: MigratedFolderItem) => {
+    if (!isRealHost) {
+      await showToast({ style: Toast.Style.Failure, title: t("notInClient") });
+      return;
+    }
+    if (busy.current) return;
+    busy.current = true;
+    try {
+      const confirmed = await confirmAlert({
+        title: t("confirmRestoreTitle", { name: item.name }),
+        message: item.targetPath
+          ? t("confirmRestoreMessageWithTarget", {
+              name: item.name,
+              sourcePath: item.sourcePath,
+              targetPath: item.targetPath
+            })
+          : t("confirmRestoreMessage", {
+              name: item.name,
+              sourcePath: item.sourcePath
+            }),
+        primaryAction: { title: t("confirmRestorePrimary"), style: "destructive" }
+      });
+      if (!confirmed) return;
+
+      const sourceGrant = await authorizeRestoreSource(item);
+      if (!sourceGrant.ok) {
+        if (sourceGrant.canceled) {
+          setStatusBanner(t("statusRestoreCanceled"));
+        } else {
+          await showToast({
+            style: Toast.Style.Failure,
+            title: t("noRestoreAuthTitle"),
+            message: sourceGrant.error
+          });
+        }
+        return;
+      }
+
+      setIsLoading(true);
+      const res = await restoreMigratedFolder(item);
+      setStatusBanner(res.message);
+      await showToast({
+        style: res.ok ? Toast.Style.Success : Toast.Style.Failure,
+        title: res.ok
+          ? t("restoreSuccessToastTitle", { name: item.name })
+          : t("restoreFailedToastTitle"),
+        message: res.message
+      });
+      await reloadMoverSnapshot();
+    } finally {
+      busy.current = false;
+      setIsLoading(false);
+    }
   };
 
   const maxFolderBytes = Math.max(1, ...visibleFolders.map((f) => f.sizeBytes));
@@ -313,11 +371,12 @@ export function MoverCommand() {
     const revealActionItem = Action({
       title: t("revealInExplorerAction"),
       icon: Icon.Folder,
-      onAction: () => handleShowInFolder(folder)
+      onAction: () => handleShowPathInFolder(folder.sourcePath)
     });
     const moveActionItem = Action({
       title: t("moveCheckedAction", { count: selectedFolders.length }),
       icon: Icon.ArrowRight,
+      shortcut: { modifiers: ["ctrl"], key: "return" },
       onAction: handleBatchMove
     });
 
@@ -342,14 +401,99 @@ export function MoverCommand() {
         }
       ],
       actions: ActionPanel({
-        // 0 勾选时仅提供「勾选」与「在资源管理器中显示」，避免底栏展示无意义的「迁移已勾选的 0 个目录」
+        // 永远把「勾选/取消勾选」放在第 1 位（Enter 动作），防止误按 Enter 直接触发迁移；已勾选时用次动作或顶栏主按钮迁移
         children:
           selectedFolders.length === 0
             ? [checkActionItem, revealActionItem]
-            : [moveActionItem, revealActionItem, checkActionItem]
+            : [checkActionItem, moveActionItem, revealActionItem]
       })
     });
   });
+
+  const visibleMigratedFolders = snapshot.migratedFolders.filter((item) => {
+    if (!keyword) return true;
+    const hay = `${item.name} ${item.sourcePath} ${item.targetPath}`.toLowerCase();
+    return hay.includes(keyword);
+  });
+
+  const migratedNodes = visibleMigratedFolders.map((item) =>
+    List.Item({
+      id: `mover-migrated-${item.id}`,
+      title: item.name,
+      subtitle: item.targetPath ? `${item.sourcePath} ← ${item.targetPath}` : item.sourcePath,
+      icon: Icon.ArrowCounterClockwise,
+      accessories: [
+        { tag: { value: t("tagMigratedJunction") } },
+        ...(item.sizeBytes > 0 ? [{ text: formatBytes(item.sizeBytes) }] : [])
+      ],
+      actions: ActionPanel({
+        children: [
+          Action({
+            title: t("restoreFolderAction"),
+            icon: Icon.ArrowCounterClockwise,
+            style: Action.Style.Destructive,
+            onAction: () => {
+              void handleRestoreFolder(item);
+            }
+          }),
+          Action({
+            title: t("revealInExplorerAction"),
+            icon: Icon.Folder,
+            onAction: () => {
+              void handleShowPathInFolder(item.sourcePath);
+            }
+          }),
+          ...(item.targetPath
+            ? [
+                Action({
+                  title: t("revealTargetInExplorerAction"),
+                  icon: Icon.Folder,
+                  onAction: () => {
+                    void handleShowPathInFolder(item.targetPath);
+                  }
+                })
+              ]
+            : [])
+        ]
+      })
+    })
+  );
+
+  const rescanFilterAction = {
+    id: "rescan",
+    title: t("rescanAction"),
+    style: "secondary",
+    onAction: () => {
+      setStatusBanner("");
+      void reloadMoverSnapshot();
+    }
+  };
+
+  const filterBarActions = !isRealHost
+    ? []
+    : selectedFolders.length > 0
+      ? [
+          {
+            id: "move-checked",
+            title: t("moveCheckedAction", { count: selectedFolders.length }),
+            style: "primary",
+            onAction: () => {
+              void handleBatchMove();
+            }
+          },
+          rescanFilterAction
+        ]
+      : [
+          {
+            id: "add-custom-folder",
+            title: t("addCustomFolderAction"),
+            style: "secondary",
+            onAction: () => {
+              void handleAddCustomFolder();
+            }
+          },
+          rescanFilterAction
+        ];
 
   const allChecked = visibleFolders.length > 0 && visibleFolders.every((f) => checkedSet.has(f.id));
   const someChecked = visibleFolders.some((f) => checkedSet.has(f.id));
@@ -395,27 +539,7 @@ export function MoverCommand() {
         : undefined,
     filterBar: {
       summaryText,
-      actions: isRealHost
-        ? [
-            {
-              id: "add-custom-folder",
-              title: t("addCustomFolderAction"),
-              style: "secondary",
-              onAction: () => {
-                void handleAddCustomFolder();
-              }
-            },
-            {
-              id: "rescan",
-              title: t("rescanAction"),
-              style: "secondary",
-              onAction: () => {
-                setStatusBanner("");
-                void reloadMoverSnapshot();
-              }
-            }
-          ]
-        : []
+      actions: filterBarActions
     },
     subList: {
       title: t("subListTitle", { count: visibleFolders.length }),
@@ -430,7 +554,16 @@ export function MoverCommand() {
       List.Section({
         title: t("leftSectionTitle"),
         children: leftNavNodes
-      })
+      }),
+      ...(migratedNodes.length > 0
+        ? [
+            List.Section({
+              id: "section-mover-migrated",
+              title: t("migratedSectionTitle"),
+              children: migratedNodes
+            })
+          ]
+        : [])
     ]
   });
 }

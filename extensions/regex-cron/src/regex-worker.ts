@@ -26,6 +26,16 @@ function browserWorker(source: string) {
   }
 }
 
+/** 带原因的失败文案：原因为空（如 CSP 拦截时 ErrorEvent.message 为空）时改用不含占位符的文案，避免界面露出 {message} */
+function withDetail(
+  key: 'workerErrThreadFailed' | 'workerErrStartFailed',
+  fallbackKey: 'workerErrThreadFailedNoDetail' | 'workerErrStartFailedNoDetail',
+  detail: unknown
+): string {
+  const message = typeof detail === 'string' ? detail.trim() : ''
+  return message ? t(key, { message }) : t(fallbackKey)
+}
+
 /** 仅序列化本地固定算法，用户输入通过结构化消息传递，不作为代码拼接。 */
 export function runRegexInWorker(pattern: string, text: string, options: RegexWorkerOptions = {}): Promise<RegexMatchResult> {
   return new Promise(resolve => {
@@ -57,12 +67,12 @@ export function runRegexInWorker(pattern: string, text: string, options: RegexWo
     try {
       handle = (options.createWorker ?? browserWorker)(source)
       handle.worker.onmessage = event => finish(event.data)
-      handle.worker.onerror = event => finish(failure(t('workerErrThreadFailed', { message: event.message })))
+      handle.worker.onerror = event => finish(failure(withDetail('workerErrThreadFailed', 'workerErrThreadFailedNoDetail', event?.message)))
       options.signal?.addEventListener('abort', cancel, { once: true })
       timer = setTimeout(() => finish(failure(t('workerErrTimeout'))), options.timeoutMs ?? 1000)
       handle.worker.postMessage([pattern, text, 'g', getRegexEngineMessages()])
     } catch (error) {
-      finish(failure(t('workerErrStartFailed', { message: error instanceof Error ? error.message : String(error) })))
+      finish(failure(withDetail('workerErrStartFailed', 'workerErrStartFailedNoDetail', error instanceof Error ? error.message : String(error ?? ''))))
     }
   })
 }

@@ -2,7 +2,7 @@
   "id": "translator",
   "name": "划词翻译",
   "description": "支持全局快捷键划词翻译与光标译文浮窗，提供离线词库、在线翻译与 AI（BYOK / 本地模型）多引擎中英互译及代码变量命名",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "minAppVersion": "1.3.1.0",
   "author": "ZTools Team",
   "entry": "dist/index.js",

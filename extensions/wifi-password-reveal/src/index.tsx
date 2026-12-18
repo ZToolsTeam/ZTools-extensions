@@ -5,6 +5,7 @@ import React, {
 import type { WifiProfileInfo, WifiSecurityFilter, WifiSecurityType } from './types.js'
 import {
   NOT_IN_CLIENT_ERROR_CODE,
+  WIFI_UNAVAILABLE_ERROR_CODE,
   fetchSavedWifiProfiles, filterAndSortWifiProfiles, generateWifiQrString,
   generateWifiQrSvgDataUrl, hasConnectionInfo, revealWifiPasswordFromHost
 } from './wifi-service.js'
@@ -277,6 +278,7 @@ export function WifiPasswordRevealCommand(props?: { featureCode?: string; hostOv
   const unknownConnInConnectedFilter = activeFilter === 'connected' ? profiles.filter(profile => profile.isConnected === undefined).length : 0
   const connectionUnknownNote = unknownConnInConnectedFilter > 0 ? t('notePartialConnectionUnknown', { count: unknownConnInConnectedFilter }) : ''
   const isNotInClientError = loadErrorCode === NOT_IN_CLIENT_ERROR_CODE
+  const isWifiUnavailableError = loadErrorCode === WIFI_UNAVAILABLE_ERROR_CODE
   const notInClientText = t('notInClient')
   return <List
     isLoading={isLoading || readingPassword}
@@ -295,7 +297,19 @@ export function WifiPasswordRevealCommand(props?: { featureCode?: string; hostOv
       {!allUnknown && <List.Dropdown.Item title={t('filterEnterprise')} value="enterprise" />}
     </List.Dropdown>}
   >
-    {loadError ? <List.Item id="load-error" title={isNotInClientError ? notInClientText : t('errLoadTitle')} subtitle={isNotInClientError ? t('errClientRequiredSub') : loadError} icon={Icon.ExclamationMark} /> : profiles.length === 0 ? <List.Item id="empty" title={isLoading ? t('emptyLoading') : allProfiles.length ? t('emptyNoMatch') : t('emptyNoProfiles')} icon={Icon.Wifi} /> : profiles.map(profile => <List.Item
+    {loadError ? (
+      <List.Item
+        id="load-error"
+        title={isNotInClientError ? notInClientText : isWifiUnavailableError ? t('errNoWifiAdapterTitle') : t('errLoadTitle')}
+        subtitle={isNotInClientError ? t('errClientRequiredSub') : isWifiUnavailableError ? t('errNoWifiAdapterGuide') : loadError}
+        icon={Icon.ExclamationMark}
+        actions={
+          <ActionPanel>
+            <Action title={t('actionRefresh')} icon={Icon.ArrowClockwise} onAction={() => reload(true)} />
+          </ActionPanel>
+        }
+      />
+    ) : profiles.length === 0 ? <List.Item id="empty" title={isLoading ? t('emptyLoading') : allProfiles.length ? t('emptyNoMatch') : t('emptyNoProfiles')} icon={Icon.Wifi} /> : profiles.map(profile => <List.Item
       key={profile.id} id={profile.id} title={profile.ssid} subtitle={profile.profileName && profile.profileName !== profile.ssid ? t('profileSubtitlePrefix', { name: profile.profileName }) : undefined} icon={Icon.Wifi}
       accessories={[...(profile.isConnected ? [{ text: t('tagConnected') }] : activeFilter === 'connected' && profile.isConnected === undefined ? [{ text: t('tagConnectionUnknown') }] : []), ...(profile.authType !== 'Unknown' ? [{ text: profile.authType }] : allUnknown ? [] : [{ text: t('tagUnknownSecurity') }])]}
       actions={<ActionPanel>

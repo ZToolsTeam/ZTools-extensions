@@ -1,6 +1,6 @@
 {
   "name": "hot-trends",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "主流平台实时热搜榜聚合（微博、知乎、抖音、今日头条、百度、B站）",
   "type": "module",
   "main": "dist/index.js",

@@ -8,10 +8,7 @@
     "esModuleInterop": true,
     "skipLibCheck": true,
     "outDir": "./dist",
-    "rootDir": "./src",
-    "paths": {
-      "@ztools/declarative-ui": ["../../packages/declarative-ui/dist/index.d.ts"]
-    }
+    "rootDir": "./src"
   },
   "include": ["src/**/*"]
 }

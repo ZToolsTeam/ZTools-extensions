@@ -202,3 +202,29 @@ test('支持通过 Ctrl+V 粘贴任意扩展名伪装文件立即触发文件头
     view.unmount()
   }
 })
+
+test('修正扩展名前先弹 confirmAlert 说明改名与下一步文件夹授权，取消时中止且不触发目录选择窗口', async () => {
+  load(Buffer.from('89504e470d0a1a0a', 'hex'))
+  let folderDialogCalled = false
+  host.ipc.window_show_select_folder_dialog = () => {
+    folderDialogCalled = true
+    return { canceled: false, folderPath: '/tmp' }
+  }
+  const view = await mount(FileInspectorCommand)
+  try {
+    await pick(view)
+    host.setConfirm(false)
+    await view.run(view.item('line-1'), '修正扩展名为 .png')
+    assert.equal(host.confirms.length, 1)
+    assert.match(host.confirms[0].title, /\.fake/)
+    assert.match(host.confirms[0].title, /\.png/)
+    assert.match(host.confirms[0].message, /下一步需在系统窗口中授权该文件所在文件夹/)
+    assert.equal(folderDialogCalled, false)
+    assert.equal(host.ipcCalls.some(([m]) => m === 'window_show_select_folder_dialog'), false)
+    assert.equal(host.ipcCalls.some(([m]) => m === 'filesystem_move_file_no_replace'), false)
+    assert.equal(view.tree().props.workbenchPanel.title, 'sample.fake')
+    assert.equal(view.tree().props.isLoading, false)
+  } finally {
+    view.unmount()
+  }
+})

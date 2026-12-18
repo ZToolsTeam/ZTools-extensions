@@ -54,6 +54,7 @@ const rawT = createTranslator(
       errItemNotFound: "未找到这个下载项，请刷新列表",
       errItemBusyOrMissing: "文件可能正在被占用或已不存在，请刷新列表后重试",
       errInvalidFilePath: "文件路径无效",
+      errFileMissingOrMoved: "文件不存在，可能已被移动或删除",
       errActionUnconfirmed: "未收到成功回执，请核对后重试。",
 
       // index.tsx
@@ -207,6 +208,7 @@ const rawT = createTranslator(
       errItemNotFound: "Download item not found; please refresh",
       errItemBusyOrMissing: "File may be in use or missing; refresh and retry",
       errInvalidFilePath: "Invalid file path",
+      errFileMissingOrMoved: "File not found; it may have been moved or deleted",
       errActionUnconfirmed: "Action unconfirmed; please verify and retry.",
 
       // index.tsx

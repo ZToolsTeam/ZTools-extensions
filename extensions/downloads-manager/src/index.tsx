@@ -392,11 +392,11 @@ export default function DownloadsManagerCommand(props?: {
         title={t('actionOpenFile')}
         icon={Icon.Document}
         onAction={async () => {
-          const ok = await openDownloadItem(item.path)
+          const res = await openDownloadItem(item.path)
           await showToast({
-            style: ok ? Toast.Style.Success : Toast.Style.Failure,
-            title: ok ? t('toastOpened', { name: item.name }) : t('toastOpenFailed'),
-            message: item.path
+            style: res.ok ? Toast.Style.Success : Toast.Style.Failure,
+            title: res.ok ? t('toastOpened', { name: item.name }) : t('toastOpenFailed'),
+            message: res.ok ? item.path : (res.error ? `${res.error} (${item.path})` : item.path)
           })
         }}
       />
@@ -408,11 +408,11 @@ export default function DownloadsManagerCommand(props?: {
         icon={Icon.Folder}
         shortcut={{ modifiers: ['ctrl'], key: 'return' }}
         onAction={async () => {
-          const ok = await revealDownloadItem(item.path)
+          const res = await revealDownloadItem(item.path)
           await showToast({
-            style: ok ? Toast.Style.Success : Toast.Style.Failure,
-            title: ok ? t('toastRevealed') : t('toastRevealFailed'),
-            message: item.path
+            style: res.ok ? Toast.Style.Success : Toast.Style.Failure,
+            title: res.ok ? t('toastRevealed') : t('toastRevealFailed'),
+            message: res.ok ? item.path : (res.error ? `${res.error} (${item.path})` : item.path)
           })
         }}
       />
@@ -552,9 +552,13 @@ export default function DownloadsManagerCommand(props?: {
                 void showToast({ style: Toast.Style.Failure, title: t('toastNoDownloadDir') })
                 return
               }
-              void openDownloadItem(targetDir).then((ok) => {
-                if (!ok) {
-                  void showToast({ style: Toast.Style.Failure, title: t('toastOpenFailed'), message: targetDir })
+              void openDownloadItem(targetDir).then((res) => {
+                if (!res.ok) {
+                  void showToast({
+                    style: Toast.Style.Failure,
+                    title: t('toastOpenFailed'),
+                    message: res.error ? `${res.error} (${targetDir})` : targetDir
+                  })
                 }
               })
             }

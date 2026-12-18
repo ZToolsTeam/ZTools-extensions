@@ -446,3 +446,32 @@ test('[敏感剪贴板降级与异常] 旧宿主优雅降级 Clipboard.copy，�
   assert.equal(host.lastToast().title, '复制失败')
   assert.match(host.lastToast().message, /剪贴板不可用/)
 })
+
+test('无无线网卡或 WLAN AutoConfig 服务未开启：#load-error 展示本地化标题、指引与重试动作，且不冒充空列表', async () => {
+  for (const rawMsg of [
+    'Read saved WLAN profiles failed (netsh exit code 1); ensure WLAN AutoConfig service is running and a wireless adapter is available: The Wireless AutoConfig Service (wlansvc) is not running.',
+    'No wireless network interface found'
+  ]) {
+    host.ipc.wifi_get_profiles = () => { throw new Error(rawMsg) }
+    setRuntimeLocale('zh-CN')
+    const view = await open()
+    const errItem = view.item('load-error')
+    assert.equal(errItem.props.title, '未检测到无线网卡或 WLAN 服务未开启')
+    assert.match(errItem.props.subtitle, /WLAN AutoConfig|无线网卡/)
+    assert.doesNotMatch(view.text(), /没有已保存的无线网络/)
+    assert.ok(view.actions(errItem).some(a => a.props.title === '重新读取'))
+
+    setRuntimeLocale('en-US')
+    await tick()
+    assert.equal(view.item('load-error').props.title, 'No wireless adapter detected or WLAN service is stopped')
+    assert.match(view.item('load-error').props.subtitle, /WLAN AutoConfig/i)
+    assert.ok(!/[\u4e00-\u9fa5]/.test(view.text()), `en-US 不应残留中文: ${view.text()}`)
+
+    // 通过 #load-error 行重试恢复正常列表
+    host.ipc.wifi_get_profiles = async () => saved
+    await view.run(view.item('load-error'), 'Refresh')
+    assert.equal(view.items()[0].props.title, ' test network ')
+    setRuntimeLocale('zh-CN')
+    view.unmount()
+  }
+})

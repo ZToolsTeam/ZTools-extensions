@@ -51,7 +51,11 @@ export const t = createTranslator(
       reasonProcessExit: "输入锁进程已退出，输入已恢复",
       warnUnlockUnconfirmed: "解除清洁锁未获确认，独立进程将按租约自动退出",
       emptySearchTitle: "没有匹配的清洁时长预设",
-      emptySearchDesc: "尝试搜索秒数或分钟数（如 15、60、2 分钟），或使用顶栏自定义时长"
+      emptySearchDesc: "尝试搜索秒数或分钟数（如 15、60、2 分钟），或使用顶栏自定义时长",
+      confirmBothTitle: "确认同时锁定键盘与鼠标（{duration}）？",
+      confirmBothMsgWin: "锁定期间键盘与鼠标均无法操作；如需提前解除，请按紧急快捷键 Ctrl+Alt+Shift+U。",
+      confirmBothMsgMac: "锁定期间键盘与触控板/鼠标均无法操作；如需提前解除，请按紧急快捷键 ⌘+U。",
+      confirmBothBtn: "开始锁定"
     },
     "en-US": {
       customFormTitle: "Custom Clean Duration",
@@ -102,7 +106,11 @@ export const t = createTranslator(
       reasonProcessExit: "Input lock process exited; input restored",
       warnUnlockUnconfirmed: "Unlock was not confirmed; helper process will exit automatically on lease expiry",
       emptySearchTitle: "No Matching Duration Presets",
-      emptySearchDesc: "Try searching by seconds or minutes (e.g. 15, 60, 2 min), or use Custom Duration"
+      emptySearchDesc: "Try searching by seconds or minutes (e.g. 15, 60, 2 min), or use Custom Duration",
+      confirmBothTitle: "Lock both keyboard and mouse for {duration}?",
+      confirmBothMsgWin: "Both keyboard and mouse will be blocked. Press Ctrl+Alt+Shift+U anytime for emergency unlock.",
+      confirmBothMsgMac: "Both keyboard and mouse/trackpad will be blocked. Press Cmd+U anytime for emergency unlock.",
+      confirmBothBtn: "Lock Now"
     }
   },
   { defaultLocale: "en-US" }

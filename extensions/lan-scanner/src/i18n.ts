@@ -77,6 +77,7 @@ const rawT = createTranslator(
       warningNoPingOnlyTcp: '未收到任何 ping 回复：可能被防火墙拦截或系统 ping 失败，结果只包含 TCP 端口有响应的设备',
       warningNoNeighborMac: '系统未提供邻居 MAC 地址；已正常列出有响应的设备与端口，远程唤醒时可手动输入 MAC 地址',
       warningReadMacFailed: '读取邻居 MAC 地址失败：{detail}',
+      warningMacSourcesUnavailable: '未能读取设备 MAC 地址（网络拓扑组件与系统 ARP 缓存均不可用）；已响应的设备和端口仍会列出，如需网络唤醒可手动输入 MAC 地址',
       errStopScanFailed: '停止局域网扫描失败',
       errStopWakeFailed: '停止唤醒操作失败',
       vendorUnknown: '未知厂商',
@@ -187,6 +188,7 @@ const rawT = createTranslator(
       warningNoPingOnlyTcp: 'No ping replies were received: traffic may be blocked by a firewall or system ping failed; results only include devices with responding TCP ports',
       warningNoNeighborMac: 'System did not provide neighbor MAC addresses; responding devices and ports are still listed, and you can enter the MAC address manually for Wake-on-LAN',
       warningReadMacFailed: 'Failed to read MAC addresses: {detail}',
+      warningMacSourcesUnavailable: 'Could not read device MAC addresses (both the network topology helper and the system ARP cache are unavailable); responding devices and ports are still listed, and you can enter a MAC address manually for Wake-on-LAN',
       errStopScanFailed: 'Failed to stop LAN scan',
       errStopWakeFailed: 'Failed to stop Wake-on-LAN operation',
       vendorUnknown: 'Unknown vendor',
@@ -249,6 +251,10 @@ export function localizeScanWarning(warning: string, translate: typeof t = t): s
     return translate('warningNoNeighborMac')
   }
   const macErrMatch = trimmed.match(/^Failed to read MAC addresses:\s*(.*)$/i)
+  // 客户端 helper 与系统 ARP 缓存都读不到时的固定英文原因，整体换成当前语言的完整说明
+  if (macErrMatch && /^Could not read device MAC addresses\b/i.test(macErrMatch[1].trim())) {
+    return translate('warningMacSourcesUnavailable')
+  }
   if (macErrMatch) {
     return translate('warningReadMacFailed', { detail: macErrMatch[1].trim() })
   }

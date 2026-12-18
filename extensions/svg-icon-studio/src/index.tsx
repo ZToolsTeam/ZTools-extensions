@@ -161,9 +161,26 @@ export function SvgIconStudioCommand() {
   const revision = useRef(0)
   const mounted = useRef(true)
 
-  useEffect(() => () => {
-    mounted.current = false
-    revision.current++
+  useEffect(() => {
+    void (async () => {
+      try {
+        const text = await Clipboard.readText()
+        if (!mounted.current || revision.current !== 0) return
+        if (!text || !/<svg/i.test(text)) return
+        // 预先校验是否可安全解析，避免无效剪贴板内容覆盖空态引导
+        optimizeSvgSource(text, { floatPrecision, useCurrentColor })
+        if (!mounted.current || revision.current !== 0) return
+        revision.current++
+        updateSource(text, '', '')
+      } catch {
+        // 首次挂载静默探查剪贴板：读取异常或非合法 SVG 时静默忽略
+      }
+    })()
+
+    return () => {
+      mounted.current = false
+      revision.current++
+    }
   }, [])
 
   const updateSource = (source: string, label: string, nextCompName?: string) => {
@@ -628,12 +645,6 @@ export function SvgIconStudioCommand() {
             title: t('actionLoadClipboard'),
             icon: Icon.Clipboard,
             onAction: () => void handleLoadClipboard()
-          },
-          {
-            id: 'edit-source',
-            title: t('actionEditSource'),
-            icon: Icon.Code,
-            onAction: editSource
           }
         ]
       }}

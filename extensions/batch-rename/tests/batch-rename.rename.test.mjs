@@ -623,3 +623,75 @@ test('单选/拖入文件不主动探测未授权父目录（零 PERMISSION_DENI
     view.unmount()
   }
 })
+
+test('左侧导航含查找替换规则，且 replace / prefix / suffix 支持通过 Form 编辑器配置显式规则参数', async () => {
+  const root = makeWorkspace({ 'Pics/old_alpha.txt': 'A', 'Pics/old_beta.txt': 'B' })
+  const pics = path.join(root, 'Pics')
+  const ctx = setupRenameHost({ folderDialog: [pics] })
+  const view = await mount(BatchRenameCommand, ctx.host)
+
+  try {
+    await pickFolderViaTop(view)
+
+    // 1. 左侧导航包含 nav-rule-replace，且仅激活项有 accessories
+    const replaceNav = view.items().find((i) => i.props.id === 'nav-rule-replace')
+    assert.ok(replaceNav, '左侧规则栏应包含查找替换规则 nav-rule-replace')
+    assert.equal(replaceNav.props.icon, 'pencil')
+
+    const pushOnNav = view.actions(replaceNav).find((a) => a.type === 'Action.Push' && a.props.title === '配置规则参数…')
+    assert.ok(pushOnNav, 'replace 导航行应提供 Action.Push「配置规则参数…」')
+
+    // 2. 通过 Action.Push 打开 replace 参数表单并提交
+    const replaceForm = await mount(pushOnNav.props.target, ctx.host)
+    replaceForm.field = (id) => {
+      let found
+      const walk = (n) => {
+        if (!n || typeof n !== 'object') return
+        if (Array.isArray(n)) return n.forEach(walk)
+        if (n.props?.id === id && n.type?.startsWith('Form.')) found = n
+        walk(n.children)
+        for (const v of Object.values(n.props || {})) if (v && typeof v === 'object') walk(v)
+      }
+      walk(replaceForm.tree())
+      return found
+    }
+    replaceForm.field('findText').props.onChange('old_')
+    replaceForm.field('replaceText').props.onChange('new_')
+    await tick()
+    await replaceForm.run(null, '应用参数')
+    replaceForm.unmount()
+
+    assert.match(summary(view), /规则: 查找替换/)
+    assert.equal(subItem(view, 'old_alpha.txt').props.subtitle, '-> new_alpha.txt')
+    assert.equal(subItem(view, 'old_beta.txt').props.subtitle, '-> new_beta.txt')
+
+    // 3. 验证 prefix / suffix 左栏导航也有「配置规则参数…」，且提交 prefix 表单生效
+    for (const id of ['prefix', 'suffix']) {
+      const nav = view.items().find((i) => i.props.id === `nav-rule-${id}`)
+      assert.ok(view.actions(nav).some((a) => a.type === 'Action.Push' && a.props.title === '配置规则参数…'))
+    }
+    const prefixNav = view.items().find((i) => i.props.id === 'nav-rule-prefix')
+    const pushPrefix = view.actions(prefixNav).find((a) => a.type === 'Action.Push' && a.props.title === '配置规则参数…')
+    const prefixForm = await mount(pushPrefix.props.target, ctx.host)
+    let affixField
+    const findAffix = (n) => {
+      if (!n || typeof n !== 'object') return
+      if (Array.isArray(n)) return n.forEach(findAffix)
+      if (n.props?.id === 'affixText' && n.type?.startsWith('Form.')) affixField = n
+      findAffix(n.children)
+    }
+    findAffix(prefixForm.tree())
+    affixField.props.onChange('v1_')
+    await tick()
+    await prefixForm.run(null, '应用参数')
+    prefixForm.unmount()
+
+    assert.equal(subItem(view, 'old_alpha.txt').props.subtitle, '-> v1_old_alpha.txt')
+    // 切换回 replace 后，全局 ActionPanel 也有「配置规则参数…」
+    replaceNav.props.onSelect()
+    await tick()
+    assert.ok(view.actions(null).some((a) => a.type === 'Action.Push' && a.props.title === '配置规则参数…'))
+  } finally {
+    view.unmount()
+  }
+})
