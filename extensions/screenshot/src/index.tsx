@@ -208,7 +208,6 @@ export function ScreenshotsCommand() {
   const [refreshCount] = useState(0);
   const [thumbnailEpoch, setThumbnailEpoch] = useState(0);
   const [thumbnails, setThumbnails] = useState<Record<string, string | null>>({});
-  const [, setSelectedId] = useState<string | null>(null);
 
   const applyList = (list: ScreenshotItem[], resetThumbnails = false) => {
     const nextList = list.length > 0 ? list : isRealElectronHost() ? [] : [...INITIAL_SCREENSHOTS];
@@ -346,8 +345,9 @@ export function ScreenshotsCommand() {
     await toastResult(res);
   };
 
-  const handleAuthorizeFolder = async (item?: ScreenshotItem) => {
-    const res = await defaultScreenshotsManager.authorizeFolder(item ? parentDir(item.path) : undefined);
+  const handleAuthorizeFolder = async (target?: ScreenshotItem | string) => {
+    const defaultPath = typeof target === "string" ? target : target ? parentDir(target.path) : undefined;
+    const res = await defaultScreenshotsManager.authorizeFolder(defaultPath);
     if (res.success) reloadScreenshots(true);
     if (res.error === "CANCELED") {
       await showToast(Toast.Style.Failure, res.message);
@@ -611,7 +611,6 @@ export function ScreenshotsCommand() {
       isShowingDetail={false}
       searchBarPlaceholder={ocrEnabled ? t("searchWithOcrPlaceholder") : t("searchNoOcrPlaceholder")}
       onSearchTextChange={setSearchText}
-      onSelectionChange={setSelectedId}
       filterBar={{
         summaryText: scanError
           ? t("summaryError", { error: scanError })
@@ -628,9 +627,7 @@ export function ScreenshotsCommand() {
             title: t("actionCaptureRegion"),
             icon: Icon.Maximize,
             style: "primary",
-            onAction: () => {
-              void handleCaptureRegion();
-            }
+            onAction: handleCaptureRegion
           },
           {
             id: "capture-now",
@@ -638,19 +635,7 @@ export function ScreenshotsCommand() {
             title: t("actionCaptureNow"),
             icon: Icon.Camera,
             style: "secondary",
-            onAction: () => {
-              void handleCaptureScreenNow();
-            }
-          },
-          {
-            id: "paste-latest",
-            label: t("btnPasteLatest"),
-            title: t("actionPasteLatest"),
-            icon: Icon.Clock,
-            style: "secondary",
-            onAction: () => {
-              void handlePasteLatest();
-            }
+            onAction: handleCaptureScreenNow
           }
         ]
       }}
@@ -718,7 +703,21 @@ export function ScreenshotsCommand() {
             title: t("scanFailureTitle", { path: failure.path }),
             subtitle: failure.message,
             icon: Icon.ExclamationMark,
-            checkable: false
+            checkable: false,
+            actions: (
+              <ActionPanel title={t("scanFailureTitle", { path: failure.path })}>
+                <Action
+                  title={authorizeTitle}
+                  icon={Icon.Lock}
+                  onAction={() => handleAuthorizeFolder(failure.path)}
+                />
+                <Action
+                  title={t("actionRescanDir")}
+                  icon={Icon.Repeat}
+                  onAction={() => reloadScreenshots(true)}
+                />
+              </ActionPanel>
+            )
           })),
           ...rightQueueItems
         ]
@@ -734,6 +733,11 @@ export function ScreenshotsCommand() {
             title={t("actionCaptureNow")}
             icon={Icon.Camera}
             onAction={handleCaptureScreenNow}
+          />
+          <Action
+            title={t("actionPasteLatest")}
+            icon={Icon.Clock}
+            onAction={handlePasteLatest}
           />
           <Action
             title={t("actionRescanDir")}
