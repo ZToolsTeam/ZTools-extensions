@@ -14,7 +14,7 @@ import {
   useNavigation,
   useLocale
 } from "@ztools/declarative-ui";
-import { useState, useEffect } from "@ztools/declarative-ui";
+import { useState, useEffect, useRef } from "@ztools/declarative-ui";
 import { t } from "./i18n.js";
 import {
   callHostTransport,
@@ -38,7 +38,8 @@ import {
   restoreClipboardItem,
   pasteSequentialClipboard,
   resetPasteSequence,
-  getLastHostHistoryError
+  getLastHostHistoryError,
+  watchClipboardHistoryChanges
 } from "./clipboard-storage.js";
 import { resolveErrorMessage } from './error-i18n.js'
 
@@ -455,26 +456,86 @@ export default function ClipboardHistoryCommand() {
   const [loadError, setLoadError] = useState<string>("");
   const [filterType, setFilterType] = useState<string>("all");
   const [searchText, setSearchText] = useState<string>("");
-  const [selectedId, setSelectedId] = useState<string>("");
-  const [isShowingDetail, setIsShowingDetail] = useState<boolean>(true);
+  const [showDetailPane, setShowDetailPane] = useState<boolean>(true);
   const [isLoading, setIsLoading] = useState<boolean>(inClient);
   // 宿主历史库读取失败时列表只剩插件自己存的记录，要在状态栏如实说明
   const [hostWarning, setHostWarning] = useState<string>("");
+  // 列表可能同时被首次加载、剪贴板变化刷新和用户操作写入：以最后发起的查询为准，防止旧结果覆盖新结果
+  const fetchSeq = useRef(0);
+  const appliedSeq = useRef(0);
+  const alive = useRef(true);
+
+  const beginFetch = () => ++fetchSeq.current;
+  const applyItems = (seq: number, data: ClipboardItem[]): boolean => {
+    if (!alive.current || seq < appliedSeq.current) return false;
+    appliedSeq.current = seq;
+    setItems(data);
+    return true;
+  };
+  const applyHistory = (seq: number, data: ClipboardItem[]) => {
+    const warning = getLastHostHistoryError();
+    if (!applyItems(seq, data)) return;
+    if (data.length === 0 && warning) {
+      setLoadError(warning);
+      setHostWarning("");
+    } else {
+      setLoadError("");
+      setHostWarning(warning);
+    }
+  };
+
+  const loadHistory = async (manual = false) => {
+    if (!isRealElectronHost()) {
+      setIsLoading(false);
+      return;
+    }
+    setIsLoading(true);
+    const seq = beginFetch();
+    try {
+      applyHistory(seq, await getClipboardHistory());
+    } catch (error) {
+      const message = error instanceof Error ? error.message : String(error);
+      if (alive.current) setLoadError(message);
+      if (manual) {
+        await showToast(Toast.Style.Failure, t("loadErrorTitle"), message);
+      }
+    } finally {
+      if (alive.current) setIsLoading(false);
+    }
+  };
+
+  // 剪贴板变化后静默刷新：不闪加载态、不弹提示；失败时保留当前列表并在状态栏说明原因
+  const refreshSilently = async () => {
+    const seq = beginFetch();
+    try {
+      const data = await getClipboardHistory();
+      const warning = getLastHostHistoryError();
+      if (warning) {
+        // 宿主历史库这次没读到时结果只剩插件自存记录，不能用它把已显示的完整列表冲掉
+        if (alive.current && seq >= appliedSeq.current) setHostWarning(warning);
+        return;
+      }
+      applyHistory(seq, data);
+    } catch (error) {
+      if (alive.current && seq >= appliedSeq.current) {
+        setHostWarning(error instanceof Error ? error.message : String(error));
+      }
+    }
+  };
 
   useEffect(() => {
-    if (!inClient) return;
-    (async () => {
-      setIsLoading(true);
-      try {
-        setItems(await getClipboardHistory());
-        setLoadError("");
-        setHostWarning(getLastHostHistoryError());
-      } catch (error) {
-        setLoadError(error instanceof Error ? error.message : String(error));
-      } finally {
-        setIsLoading(false);
-      }
-    })();
+    alive.current = true;
+    void loadHistory(false);
+    // 插件停留在前台时，新复制的内容也要及时出现在列表里
+    const stopWatching = isRealElectronHost()
+      ? watchClipboardHistoryChanges(() => {
+          void refreshSilently();
+        })
+      : undefined;
+    return () => {
+      alive.current = false;
+      stopWatching?.();
+    };
   }, []);
 
   const filteredItems = filterClipboardItems(items, {
@@ -483,12 +544,14 @@ export default function ClipboardHistoryCommand() {
   });
 
   const pinnedCount = items.filter((item) => item.pinned).length;
+  const unpinnedCount = items.length - pinnedCount;
+  const isShowingDetail = showDetailPane && inClient && !loadError && filteredItems.length > 0;
 
   // 每次改动后都从存储重新读取，界面与宿主历史库保持一致
   const reloadItems = async () => {
+    const seq = beginFetch();
     const data = await getClipboardHistory();
-    setItems(data);
-    setHostWarning(getLastHostHistoryError());
+    if (applyItems(seq, data)) setHostWarning(getLastHostHistoryError());
     return data;
   };
 
@@ -512,6 +575,7 @@ export default function ClipboardHistoryCommand() {
 
   const handleClearUnpinned = async () => {
     const unpinned = items.filter((item) => !item.pinned).length;
+    if (unpinned === 0) return;
     const confirmed = await confirmAlert({
       title: t("confirmClearTitle"),
       message: t("confirmClearMsg", { count: unpinned }),
@@ -531,9 +595,9 @@ export default function ClipboardHistoryCommand() {
 
   const handleSyncSystemClipboard = async () => {
     try {
+      const seq = beginFetch();
       const res = await syncCurrentSystemClipboard(items);
-      setItems(res.items);
-      setHostWarning(getLastHostHistoryError());
+      if (applyItems(seq, res.items)) setHostWarning(getLastHostHistoryError());
       await showToast(
         Toast.Style.Success,
         res.added ? t("toastSyncedNew") : t("toastSyncedUpToDate"),
@@ -549,8 +613,9 @@ export default function ClipboardHistoryCommand() {
   };
 
   const saveFromForm = (original?: ClipboardItem) => async (input: { content: string; pinned: boolean }) => {
+    const seq = beginFetch();
     const res = await saveEditedClipboardItem(input, original);
-    if (res.items.length > 0 || res.persisted) setItems(res.items);
+    if (res.items.length > 0 || res.persisted) applyItems(seq, res.items);
     return { persisted: res.persisted, message: res.message };
   };
 
@@ -600,7 +665,6 @@ export default function ClipboardHistoryCommand() {
       searchText={searchText}
       searchBarPlaceholder={t("searchPlaceholder")}
       onSearchTextChange={setSearchText}
-      onSelectionChange={(id) => setSelectedId(id || "")}
       filterBar={{
         summaryText: !inClient
           ? t("notInClient")
@@ -610,20 +674,24 @@ export default function ClipboardHistoryCommand() {
               ? t("summaryHostWarning", { error: hostWarning, count: items.length })
               : t("summaryNormal", { total: items.length, pinned: pinnedCount }),
         actions: [
-          {
-            id: "clear",
-            label: t("btnClearUnpinned"),
-            title: t("btnClearUnpinned"),
-            style: "destructive",
-            onAction: () => {
-              void handleClearUnpinned();
-            }
-          },
+          ...(!loadError && inClient && unpinnedCount > 0
+            ? [
+                {
+                  id: "clear",
+                  label: t("btnClearUnpinned"),
+                  title: t("btnClearUnpinned"),
+                  style: "destructive" as const,
+                  onAction: () => {
+                    void handleClearUnpinned();
+                  }
+                }
+              ]
+            : []),
           {
             id: "sync",
             label: t("btnSyncClipboard"),
             title: t("btnSyncClipboard"),
-            style: "secondary",
+            style: "secondary" as const,
             onAction: () => {
               void handleSyncSystemClipboard();
             }
@@ -632,6 +700,16 @@ export default function ClipboardHistoryCommand() {
       }}
       actions={
         <ActionPanel title={t("panelGlobalActions")}>
+          {inClient && !loadError && items.length > 0 && filteredItems.length === 0 ? (
+            <Action
+              title={t("actionResetFilter")}
+              icon={Icon.RotateClockwise}
+              onAction={() => {
+                setFilterType("all");
+                setSearchText("");
+              }}
+            />
+          ) : null}
           <Action
             title={t("actionSyncClipboard")}
             icon={Icon.Repeat}
@@ -669,52 +747,40 @@ export default function ClipboardHistoryCommand() {
           title={!inClient ? t("notInClient") : t("loadErrorTitle")}
           subtitle={!inClient ? t("loadErrorClientSub") : loadError}
           icon={Icon.ExclamationMark}
-        />
-      ) : inClient && !loadError && !isLoading && filteredItems.length === 0 ? (
-        items.length === 0 ? (
-          <List.Item
-            id="clipboard-empty"
-            title={t("emptyHistoryTitle")}
-            subtitle={t("emptyHistorySub")}
-            icon={Icon.Clipboard}
-            actions={
-              <ActionPanel title={t("panelGlobalActions")}>
+          actions={
+            <ActionPanel title={t("panelGlobalActions")}>
+              <Action
+                title={t("actionRetryLoad")}
+                icon={Icon.RotateClockwise}
+                onAction={() => loadHistory(true)}
+              />
+              {inClient ? (
                 <Action
                   title={t("actionSyncClipboard")}
                   icon={Icon.Repeat}
                   onAction={handleSyncSystemClipboard}
                 />
-                <Action.Push
-                  title={t("actionNewRecord")}
-                  icon={Icon.Plus}
-                  shortcut={{ modifiers: ["ctrl"], key: "n" }}
-                  target={<ClipboardItemForm onSaved={saveFromForm()} />}
-                />
-              </ActionPanel>
-            }
+              ) : null}
+            </ActionPanel>
+          }
+        />
+      ) : inClient && !loadError && !isLoading && filteredItems.length === 0 ? (
+        items.length === 0 ? (
+          <List.EmptyView
+            title={t("emptyHistoryTitle")}
+            description={t("emptyHistorySub")}
+            icon={Icon.Clipboard}
           />
         ) : (
-          <List.Item
-            id="clipboard-no-match"
+          <List.EmptyView
             title={t("emptyNoMatchTitle")}
-            subtitle={t("emptyNoMatchSub")}
+            description={t("emptyNoMatchSub")}
             icon={Icon.MagnifyingGlass}
-            actions={
-              <ActionPanel title={t("panelGlobalActions")}>
-                <Action
-                  title={t("actionResetFilter")}
-                  icon={Icon.RotateClockwise}
-                  onAction={() => {
-                    setFilterType("all");
-                    setSearchText("");
-                  }}
-                />
-              </ActionPanel>
-            }
           />
         )
       ) : null}
-      <List.Section title={t("sectionHistoryTitle", { count: filteredItems.length })}>
+      {filteredItems.length > 0 && (
+        <List.Section title={t("sectionHistoryTitle", { count: filteredItems.length })}>
         {filteredItems.map(item => {
           const colorDetails = item.type === "color" ? parseColorDetails(item.content) : null;
           const sensitivity = maskSensitiveContent(item.content);
@@ -800,10 +866,10 @@ export default function ClipboardHistoryCommand() {
                   />
 
                   <Action
-                    title={isShowingDetail ? t("actionHideDetail") : t("actionShowDetail")}
+                    title={showDetailPane ? t("actionHideDetail") : t("actionShowDetail")}
                     icon={Icon.SidebarRight}
                     shortcut={{ modifiers: ["ctrl"], key: "b" }}
-                    onAction={() => setIsShowingDetail(!isShowingDetail)}
+                    onAction={() => setShowDetailPane(!showDetailPane)}
                   />
 
                   {revealPath ? (
@@ -865,7 +931,8 @@ export default function ClipboardHistoryCommand() {
             />
           );
         })}
-      </List.Section>
+        </List.Section>
+      )}
     </List>
   );
 }

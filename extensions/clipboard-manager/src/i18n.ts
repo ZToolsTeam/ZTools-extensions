@@ -60,8 +60,8 @@ const rawT = createTranslator(
       toastPasteFailed: "粘贴失败",
       toastCopyFailed: "复制失败",
       actionCopyFilePaths: "复制文件路径",
-      actionPasteToActive: "粘贴到前台应用",
-      actionCopyToClipboard: "仅复制到剪贴板",
+      actionPasteToActive: "粘贴到前台",
+      actionCopyToClipboard: "仅复制",
       detailNavTitle: "{type}详情",
       metaType: "类型",
       metaContentType: "内容类型",
@@ -157,7 +157,7 @@ const rawT = createTranslator(
       tagUnavailable: "本机不可用",
       tagUnavailableTooltip: "文件来自其他系统，在本机不存在",
       panelClipboardActions: "剪贴板动作",
-      actionFullDetail: "全屏查看详情",
+      actionFullDetail: "全屏详情",
       actionSeqPasteNext: "连续流水粘贴下一个",
       actionResetSeq: "重置流水粘贴指针",
       actionHideDetail: "关闭右侧详情分栏",
@@ -168,7 +168,8 @@ const rawT = createTranslator(
       emptyHistorySub: "复制文本、图片或文件后自动记录，按 Enter 立即同步当前剪贴板",
       emptyNoMatchTitle: "没有匹配的剪贴板记录",
       emptyNoMatchSub: "当前搜索词或筛选类型下无结果，按 Enter 清除筛选",
-      actionResetFilter: "清除搜索与类型筛选"
+      actionResetFilter: "清除搜索与类型筛选",
+      actionRetryLoad: "重新加载历史"
     },
     "en-US": {
       notInClient: "Requires the ZTools client",
@@ -228,8 +229,8 @@ const rawT = createTranslator(
       toastPasteFailed: "Paste Failed",
       toastCopyFailed: "Copy Failed",
       actionCopyFilePaths: "Copy File Paths",
-      actionPasteToActive: "Paste to Active App",
-      actionCopyToClipboard: "Copy to Clipboard Only",
+      actionPasteToActive: "Paste to App",
+      actionCopyToClipboard: "Copy Only",
       detailNavTitle: "{type} Details",
       metaType: "Type",
       metaContentType: "Content Type",
@@ -325,7 +326,7 @@ const rawT = createTranslator(
       tagUnavailable: "Unavailable",
       tagUnavailableTooltip: "Files came from another OS and do not exist locally",
       panelClipboardActions: "Clipboard Actions",
-      actionFullDetail: "View Full Details",
+      actionFullDetail: "Full Details",
       actionSeqPasteNext: "Sequential Paste Next",
       actionResetSeq: "Reset Paste Sequence",
       actionHideDetail: "Hide Detail Pane",
@@ -336,7 +337,8 @@ const rawT = createTranslator(
       emptyHistorySub: "Copied text, images, or files appear here; press Enter to sync now",
       emptyNoMatchTitle: "No Matching Clipboard Items",
       emptyNoMatchSub: "No results for current query or filter; press Enter to reset",
-      actionResetFilter: "Reset Search & Filter"
+      actionResetFilter: "Reset Search & Filter",
+      actionRetryLoad: "Retry Loading"
     }
   }
 )

@@ -282,7 +282,7 @@ test('全屏详情里取消置顶只切换一次，宿主库与界面一致；�
   const db = installHistoryHost([{ id: 'h-p', content: 'PINNED-ROW', is_pinned: 1 }])
   const view = await mount(ClipboardHistoryCommand)
   await tick(20)
-  const detail = await openPushed(view, view.item('h-p'), '全屏查看详情')
+  const detail = await openPushed(view, view.item('h-p'), '全屏详情')
   assert.ok(detail.text().includes('已置顶'))
   await detail.run(null, '取消置顶')
   await tick(20)
@@ -311,7 +311,7 @@ test('[4][故障注入] 宿主切换失败或记录已被删除：提示失败�
   const db = installHistoryHost([{ id: 'h-p', content: 'PINNED-ROW', is_pinned: 1 }])
   const view = await mount(ClipboardHistoryCommand)
   await tick(20)
-  const detail = await openPushed(view, view.item('h-p'), '全屏查看详情')
+  const detail = await openPushed(view, view.item('h-p'), '全屏详情')
   db.toggleFails = true
   await detail.run(null, '取消置顶')
   await tick(20)
@@ -329,7 +329,7 @@ test('[4][故障注入] 宿主切换失败或记录已被删除：提示失败�
   const db2 = installHistoryHost([{ id: 'h-x', content: 'X' }])
   const v2 = await mount(ClipboardHistoryCommand)
   await tick(20)
-  const d2 = await openPushed(v2, v2.item('h-x'), '全屏查看详情')
+  const d2 = await openPushed(v2, v2.item('h-x'), '全屏详情')
   await d2.run(null, '删除该记录')
   await tick(20)
   assert.deepEqual(db2.calls.delete, ['h-x'])
@@ -371,7 +371,7 @@ test('列表与全屏详情里的「复制 HSL 颜色值」和展示值都正确
   const item = view.item('h-c')
   await view.run(item, '复制 HSL 颜色值')
   assert.equal(host.clipboard.text, 'hsl(210, 100%, 52%)')
-  const detail = await openPushed(view, item, '全屏查看详情')
+  const detail = await openPushed(view, item, '全屏详情')
   assert.ok(detail.text().includes('hsl(210, 100%, 52%)'))
   assert.ok(!detail.text().includes('hsl(14,'))
 })
@@ -452,13 +452,13 @@ test('JSON 中的密钥：右侧详情与全屏详情只显示遮罩值，复制
   assert.ok(!sideDetail.includes(SECRET), '右侧详情不含完整密钥')
   assert.ok(sideDetail.includes('••••••••'))
   assert.ok(it.props.detail.props.markdown.includes('"user": "bin"'), '非敏感字段照常显示')
-  const full = await openPushed(view, it, '全屏查看详情')
+  const full = await openPushed(view, it, '全屏详情')
   // 动作里的 content 是复制/粘贴用的原文，只检查页面展示的内容（Markdown 与元数据）
   const fullTree = full.tree()
   assert.ok(!fullTree.props.markdown.includes(SECRET))
   assert.ok(!JSON.stringify(fullTree.props.metadata).includes(SECRET))
   assert.ok(fullTree.props.markdown.includes('已遮罩'))
-  await view.run(it, '仅复制到剪贴板')
+  await view.run(it, '仅复制')
   assert.ok(host.clipboard.text.includes(SECRET), '复制动作仍使用原文')
 })
 
@@ -539,7 +539,7 @@ test('删除单条记录前必须确认（列表与详情页）：取消时不�
   host.setConfirm(false)
   await view.run(view.item('h-x'), '删除该记录')
   await tick(20)
-  const detail = await openPushed(view, view.item('h-x'), '全屏查看详情')
+  const detail = await openPushed(view, view.item('h-x'), '全屏详情')
   await detail.run(null, '删除该记录')
   await tick(20)
   assert.equal(host.confirms.length, 2)
@@ -599,7 +599,7 @@ test('Windows 上的文件历史用「资源管理器」文案', () => withPlatf
   const view = await mount(ClipboardHistoryCommand)
   await tick(20)
   assert.ok(view.actions(view.item('h-w')).some((a) => a.props.title === '在资源管理器中显示文件'))
-  assert.equal(view.actions(view.item('h-w'))[0].props.title, '粘贴到前台应用')
+  assert.equal(view.actions(view.item('h-w'))[0].props.title, '粘贴到前台')
 }))
 
 test('[macOS 审查] Mac 上的 Windows 路径文件历史标记本机不可用：不提供粘贴、复制文件与定位，只能复制路径文字', () => withPlatform('MacIntel', async () => {
@@ -612,8 +612,8 @@ test('[macOS 审查] Mac 上的 Windows 路径文件历史标记本机不可用�
   const row = view.item('h-w')
   const titles = view.actions(row).map((a) => a.props.title)
   assert.equal(titles[0], '复制文件路径', 'Enter 是复制路径文字')
-  assert.ok(!titles.includes('粘贴到前台应用'))
-  assert.ok(!titles.includes('仅复制到剪贴板'))
+  assert.ok(!titles.includes('粘贴到前台'))
+  assert.ok(!titles.includes('仅复制'))
   assert.ok(!titles.some((t) => /中显示文件/.test(t)))
   assert.ok(row.props.accessories.some((a) => a.tag?.value === '本机不可用'))
   assert.match(row.props.detail.props.markdown, /来自其他系统/)
@@ -622,7 +622,7 @@ test('[macOS 审查] Mac 上的 Windows 路径文件历史标记本机不可用�
   assert.ok(!host.ipcCalls.some(([m]) => m === 'clipboard_history_restore'), '不调用宿主恢复')
   // 本机路径照常可用
   const local = view.actions(view.item('h-m')).map((a) => a.props.title)
-  assert.equal(local[0], '粘贴到前台应用')
+  assert.equal(local[0], '粘贴到前台')
   assert.ok(local.includes('在访达中显示文件'))
 }))
 
@@ -675,4 +675,63 @@ test('[故障注入] 重置流水粘贴指针：宿主失败时提示失败，�
   await view.run(view.item('h-r'), '重置流水粘贴指针')
   await tick(10)
   assert.equal(host.lastToast().style, 'SUCCESS')
+})
+
+test('空列表/无匹配/加载失败时折叠右栏、隐藏清空按钮，并支持重试与重置筛选', async () => {
+  const db = installHistoryHost([{ id: 'h-1', content: 'ONLY-PINNED', is_pinned: 1 }])
+  const view = await mount(ClipboardHistoryCommand)
+  await tick(20)
+
+  // 有条目且未关闭分栏时 isShowingDetail 为 true；全置顶（unpinnedCount === 0）时不显示 clear 按钮
+  assert.equal(view.tree().props.isShowingDetail, true)
+  assert.equal(view.tree().props.filterBar.actions.some((a) => a.id === 'clear'), false)
+
+  // 用户手动切换关闭/打开右栏
+  await view.run(view.item('h-1'), '关闭右侧详情分栏')
+  await tick(10)
+  assert.equal(view.tree().props.isShowingDetail, false)
+  await view.run(view.item('h-1'), '展开右侧详情分栏')
+  await tick(10)
+  assert.equal(view.tree().props.isShowingDetail, true)
+
+  // 无匹配状态：折叠右栏、渲染 List.EmptyView，且 Enter 主动作可清除筛选
+  await view.search('NO_SUCH_ITEM_XYZ')
+  await tick(20)
+  assert.equal(view.tree().props.isShowingDetail, false)
+  assert.equal(view.items().length, 0)
+  assert.ok(view.emptyView(), '无匹配时应渲染 List.EmptyView')
+  assert.equal(view.actions(null)[0].props.title, '清除搜索与类型筛选')
+  await view.run(null, '清除搜索与类型筛选')
+  await tick(20)
+  assert.equal(view.items().length, 1)
+  assert.equal(view.tree().props.isShowingDetail, true)
+  view.unmount()
+
+  // 空历史状态：折叠右栏、渲染 List.EmptyView、隐藏 clear 按钮
+  db.rows = []
+  const emptyView = await mount(ClipboardHistoryCommand)
+  await tick(20)
+  assert.equal(emptyView.tree().props.isShowingDetail, false)
+  assert.equal(emptyView.items().length, 0)
+  assert.ok(emptyView.emptyView(), '空历史时应渲染 List.EmptyView')
+  assert.equal(emptyView.tree().props.filterBar.actions.some((a) => a.id === 'clear'), false)
+  emptyView.unmount()
+
+  // 加载失败状态：折叠右栏、#load-error 附带重试动作、故障恢复后可重试成功
+  db.queryFault = new Error('Database is closed')
+  const errView = await mount(ClipboardHistoryCommand)
+  await tick(20)
+  assert.equal(errView.tree().props.isShowingDetail, false)
+  const errItem = errView.item('load-error')
+  assert.ok(errView.actions(errItem).some((a) => a.props.title === '重新加载历史'))
+  assert.equal(errView.tree().props.filterBar.actions.some((a) => a.id === 'clear'), false)
+
+  db.queryFault = null
+  db.rows = [{ id: 'h-rec', content: 'RECOVERED', format_type: 'text', is_pinned: 0, created_at: 1, updated_at: 1 }]
+  await errView.run(errItem, '重新加载历史')
+  await tick(20)
+  assert.equal(errView.items()[0].props.id, 'h-rec')
+  assert.equal(errView.tree().props.isShowingDetail, true)
+  assert.equal(errView.tree().props.filterBar.actions.some((a) => a.id === 'clear'), true)
+  errView.unmount()
 })
