@@ -111,6 +111,19 @@ function engineLabelOf(engine: unknown): string {
   return t('engineDefault')
 }
 
+/**
+ * 客户端翻译服务的细分原因（details.hostCode）→ 插件当前语言的可操作提示；
+ * 优先于宿主原文，保证客户端与插件语言不一致时也不退化成“当前环境不支持此操作”等笼统提示。
+ */
+export function translatorErrorCodeMap(): Readonly<Record<string, string>> {
+  return {
+    TRANSLATOR_OFFLINE_NOT_FOUND: t('errOfflineNotFound'),
+    TRANSLATOR_AI_NOT_CONFIGURED: t('errAiNotConfigured'),
+    TRANSLATOR_ONLINE_TEXT_TOO_LONG: t('errOnlineTextTooLong'),
+    TRANSLATOR_NO_AVAILABLE_PROVIDER: t('errNoAvailableProvider')
+  }
+}
+
 export async function translateTextWithHost(text: string, hostOverride?: unknown): Promise<TranslateOutcome> {
   const clean = String(text ?? '').trim()
   if (!clean) return { ok: false, error: t('errEmptyText') }
@@ -125,7 +138,7 @@ export async function translateTextWithHost(text: string, hostOverride?: unknown
     engine?: unknown
   }>('translator_translate', { text: clean, sourceLanguage, targetLanguage }, hostOverride)
 
-  if (!ipcRes.ok) return { ok: false, error: resolveErrorMessage(ipcRes, t('errTranslateIpcFailed')) }
+  if (!ipcRes.ok) return { ok: false, error: resolveErrorMessage(ipcRes, t('errTranslateIpcFailed'), translatorErrorCodeMap()) }
   const data = ipcRes.data
   const translated = data && typeof data.translatedText === 'string' ? data.translatedText.trim() : ''
   if (!translated) return { ok: false, error: t('errInvalidTranslateResult') }
@@ -199,7 +212,7 @@ export async function translateSelectedWithHost(hostOverride?: unknown): Promise
     engine?: unknown
   }>('translator_translate_selected', {}, hostOverride)
 
-  if (!ipcRes.ok) return { ok: false, error: resolveErrorMessage(ipcRes, t('errTranslateIpcFailed')) }
+  if (!ipcRes.ok) return { ok: false, error: resolveErrorMessage(ipcRes, t('errTranslateIpcFailed'), translatorErrorCodeMap()) }
   const data = ipcRes.data
   const original = data && typeof data.originalText === 'string' ? data.originalText.trim() : ''
   const translated = data && typeof data.translatedText === 'string' ? data.translatedText.trim() : ''
@@ -242,7 +255,7 @@ export async function startInteractiveSelectionTranslate(
     engine?: unknown
   }>('translator_translate_selected', params, hostOverride)
 
-  if (!ipcRes.ok) return { ok: false, error: resolveErrorMessage(ipcRes, t('errTranslateIpcFailed')) }
+  if (!ipcRes.ok) return { ok: false, error: resolveErrorMessage(ipcRes, t('errTranslateIpcFailed'), translatorErrorCodeMap()) }
   const data = ipcRes.data
   if (data && data.canceled === true) {
     const reason = typeof data.reason === 'string' && data.reason ? data.reason : 'escape'
@@ -273,7 +286,7 @@ export async function triggerQuickTranslatePopup(
 ): Promise<{ ok: boolean; error?: string }> {
   if (!hostOverride && !isRealElectronHost()) return { ok: false, error: t('notInClient') }
   const res = await callHostTransport<{ shown?: boolean }>('translator_show_quick_popup', params, hostOverride)
-  if (!res.ok) return { ok: false, error: resolveErrorMessage(res, t('errTranslateIpcFailed')) }
+  if (!res.ok) return { ok: false, error: resolveErrorMessage(res, t('errTranslateIpcFailed'), translatorErrorCodeMap()) }
   return { ok: true }
 }
 

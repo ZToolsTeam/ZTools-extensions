@@ -17,6 +17,7 @@ export * from "./parsers.js";
 
 export type FilterPlatform = "all" | PlatformId;
 export type PlatformGroupId = "social" | "video-music" | "news" | "tech";
+export type HotTrendsViewMode = "cards" | "list";
 
 export interface PlatformGroup {
   readonly id: PlatformGroupId;
@@ -87,8 +88,12 @@ export const NETWORK_CONFIG = Object.freeze({
   staleMaxAgeMs: 24 * 60 * 60 * 1000,
   /** 单平台最多保留条数 */
   maxItemsPerPlatform: MAX_ITEMS_PER_PLATFORM,
-  /** 全部热榜聚合模式下，每个平台未搜索时展示的前 N 条 */
+  /** 全部热榜列表模式下，每个平台未搜索时展示的前 N 条 */
   allViewPreviewLimit: 10,
+  /** 全部热榜卡片模式下，单张卡片默认可见条数（超出部分可在卡片内滚动浏览） */
+  cardViewVisibleItems: 10,
+  /** 全部热榜卡片模式下，每个平台未搜索时加载供滚动查看的前 N 条 */
+  cardViewPreviewLimit: 20,
   /** 多平台刷新时的最大并发请求数，避免同时触发过多连接导致排队超时 */
   maxConcurrency: 6
 });
@@ -315,13 +320,16 @@ export interface HotTrendsSettings {
   readonly selectedPlatform: FilterPlatform;
   /** 用户启用显示的平台列表（按 PLATFORM_ORDER 排序，至少保留 1 个） */
   readonly enabledPlatforms: readonly PlatformId[];
+  /** 全部平台时的展示模式：默认 cards（一平台一卡片），可切换为 list（纵向分组列表） */
+  readonly viewMode: HotTrendsViewMode;
 }
 
 export const DEFAULT_SETTINGS: HotTrendsSettings = Object.freeze({
   refreshIntervalMs: DEFAULT_REFRESH_INTERVAL_MS,
   autoRefreshEnabled: true,
   selectedPlatform: "all",
-  enabledPlatforms: PLATFORM_ORDER
+  enabledPlatforms: PLATFORM_ORDER,
+  viewMode: "cards"
 });
 
 export interface HttpRequestOptions {
@@ -344,6 +352,10 @@ export function isPlatformId(value: unknown): value is PlatformId {
 
 export function isRefreshIntervalMs(value: unknown): value is RefreshIntervalMs {
   return typeof value === "number" && (REFRESH_INTERVAL_OPTIONS as readonly number[]).includes(value);
+}
+
+export function isViewMode(value: unknown): value is HotTrendsViewMode {
+  return value === "cards" || value === "list";
 }
 
 /** 格式化更新时间 HH:mm:ss */
@@ -563,7 +575,8 @@ export function parseStoredSettings(raw: unknown): HotTrendsSettings {
     raw.selectedPlatform === "all" || (isPlatformId(raw.selectedPlatform) && enabledSet.has(raw.selectedPlatform))
       ? raw.selectedPlatform
       : DEFAULT_SETTINGS.selectedPlatform;
-  return { refreshIntervalMs, autoRefreshEnabled, selectedPlatform, enabledPlatforms };
+  const viewMode: HotTrendsViewMode = isViewMode(raw.viewMode) ? raw.viewMode : DEFAULT_SETTINGS.viewMode;
+  return { refreshIntervalMs, autoRefreshEnabled, selectedPlatform, enabledPlatforms, viewMode };
 }
 
 function isValidCachedItem(raw: unknown, expectedPlatform: PlatformId): raw is TrendItem {

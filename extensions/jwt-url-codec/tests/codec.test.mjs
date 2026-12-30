@@ -165,6 +165,17 @@ test('[边界] 空输入显示中性提示而非红色解析错误，且可从�
     assert.doesNotMatch(view.text(), /解析失败|EMPTY_JWT_TOKEN/)
     await view.dropdown('url')
     assert.match(view.item('empty').props.title, /编辑 Token\/URL.*读取剪贴板/)
+    await view.run(view.item('empty'), '试用示例')
+    await tick(20)
+    assert.ok(view.item('url-overview'))
+
+    await view.dropdown('jwt')
+    await view.search('')
+    await view.run(view.item('empty'), '试用示例')
+    await tick(20)
+    assert.ok(view.item('jwt-overview'))
+
+    await view.search('')
     host.clipboard.text = token()
     await view.run(view.item('empty'), '读取剪贴板')
     await tick(20)
@@ -302,6 +313,7 @@ test('顶栏提供 [编辑 Token/URL] Form 与 [读取剪贴板]，搜索框支�
   const view = await mount(JwtUrlCodecCommand, host)
   try {
     const barActions = view.tree().props.filterBar.actions
+    assert.equal(barActions.length, 2)
     assert.ok(barActions.some(a => a.id === 'edit-input' && a.title === '编辑 Token/URL'))
     assert.ok(barActions.some(a => a.id === 'read-clipboard' && a.title === '读取剪贴板'))
 

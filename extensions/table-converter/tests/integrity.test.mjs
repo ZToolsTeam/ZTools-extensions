@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
+import { readFileSync } from 'node:fs'
 import { Toast, renderDeclarativeRoot, setDeclarativeBridge, setRuntimeLocale } from '@ztools/declarative-ui'
+import { createHost, mount } from '../../shared/test-harness.mjs'
 import {
   buildAllConversionTargets,
   detectAndParse,
@@ -286,6 +288,42 @@ test('行列转置与 JSON 压缩模式正确工作', () => {
   assert.deepEqual(JSON.parse(compact), [{ name: 'Alice', score: 95 }, { name: 'Bob', score: 88 }])
 })
 
+test('搜索目标格式优先精确命中，保留说明匹配和清空后的命令首选项', async () => {
+  const previous = globalThis.__ztoolsElectron
+  const host = createHost()
+  const view = await mount(() => TableConverterCommand({
+    initialRawText: 'id,count,flag\n001,0,false\n002,1,true',
+    featureCode: 'table-to-sql'
+  }), host)
+  try {
+    assert.equal(view.items()[0].props.id, 'sql')
+    await view.search('  JsON  ')
+    const [first, ...other] = view.items()
+    assert.equal(first.props.id, 'json')
+    assert.ok(other.some(item => item.props.id === 'markdown'))
+    const primary = view.actions(first)[0]
+    assert.equal(primary.type, 'Action.CopyToClipboard')
+    await view.run(first, primary.props.title)
+    assert.deepEqual(JSON.parse(host.clipboard.text), [{ id: '001', count: 0, flag: false }, { id: '002', count: 1, flag: true }])
+    await view.search('嵌套')
+    assert.ok(view.items().some(item => item.props.id === 'markdown'))
+    await view.search('不存在的格式')
+    assert.equal(view.items().length, 0)
+    assert.equal(view.emptyView().props.title, '没有匹配的输出格式')
+    await view.search('')
+    assert.equal(view.items()[0].props.id, 'sql')
+    host.setLocale('en-US')
+    await view.search('json')
+    assert.equal(view.items()[0].props.id, 'json')
+  } finally {
+    view.unmount()
+    setRuntimeLocale('zh-CN')
+    setDeclarativeBridge(null)
+    if (previous === undefined) delete globalThis.__ztoolsElectron
+    else globalThis.__ztoolsElectron = previous
+  }
+})
+
 test('UI 集成：空剪贴板零假数据、显式选文件与另存为落盘及失败 Fail-Fast', async () => {
   const toasts = []
   const savedWrites = []
@@ -327,11 +365,14 @@ test('UI 集成：空剪贴板零假数据、显式选文件与另存为落盘�
     await flush()
     const emptyTree = root.getLatest()
     assert.equal(emptyTree.type, 'List')
-    assert.equal(emptyTree.props.isShowingDetail, true)
+    assert.equal(emptyTree.props.isShowingDetail, false)
     assert.deepEqual(
       emptyTree.props.filterBar.actions.map(a => a.id),
-      ['pick-file', 'read-clipboard', 'edit-input']
+      ['pick-file', 'read-clipboard']
     )
+
+    const manifest = JSON.parse(readFileSync(new URL('../plugin.json', import.meta.url), 'utf8'))
+    assert.deepEqual(manifest.permissions, ['clipboard', 'fs', 'dialog'])
     const emptyViews = (emptyTree.children || []).filter(c => c && c.type === 'List.EmptyView')
     assert.equal(emptyViews.length, 1)
     assert.equal((emptyTree.children || []).filter(c => c && c.type === 'List.Item').length, 0)
@@ -342,6 +383,7 @@ test('UI 集成：空剪贴板零假数据、显式选文件与另存为落盘�
     await flush()
 
     const loadedTree = root.getLatest()
+    assert.equal(loadedTree.props.isShowingDetail, true)
     assert.match(loadedTree.props.filterBar.summaryText, /orders\.csv/)
     const items = (loadedTree.children || []).filter(c => c && c.type === 'List.Item')
     assert.deepEqual(items.map(i => i.props.id), ['markdown', 'tsv', 'json', 'sql', 'csv', 'html'])

@@ -1,8 +1,8 @@
 {
   "id": "folder-sync",
   "name": "目录同步",
-  "version": "1.0.13",
-  "description": "比对普通文件内容后增量或双向同步，覆盖前保留校验备份；macOS 另支持镜像模式，把目标独有文件移入废纸篓（单文件最大 2 GiB）",
+  "version": "1.0.15",
+  "description": "比对普通文件内容后执行双向或单向增量同步（支持 Windows/macOS 双端），覆盖前保留校验备份；镜像同步模式目前仅支持 macOS（将目标独有文件移入废纸篓，单文件最大 2 GiB）",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -57,7 +57,7 @@
   "i18n": {
     "en-US": {
       "name": "Folder Sync",
-      "description": "Compare file contents for incremental or two-way folder sync with verified backups before overwriting. On macOS, also supports mirror mode moving extra files to Trash (max 2 GiB/file).",
+      "description": "Compare file contents for two-way or one-way incremental folder sync (supported on both Windows and macOS) with verified backups before overwriting. Mirror sync mode is currently macOS-only (moves extra target files to Trash, max 2 GiB/file).",
       "keywords": [
         "folder sync",
         "directory sync",

@@ -86,6 +86,15 @@ export function MockDataCommand(props: MockDataCommandProps = {}) {
     })
   }
 
+  const regenerateAction = (
+    <Action
+      title={tab === 'single' ? t('btnRegenerate') : t('regenerateBatchAction')}
+      icon={Icon.ArrowClockwise}
+      shortcut={{ modifiers: ['ctrl'], key: 'r' }}
+      onAction={handleRegenerate}
+    />
+  )
+
   return (
     <List
       searchText={searchText}
@@ -109,28 +118,38 @@ export function MockDataCommand(props: MockDataCommandProps = {}) {
         summaryText:
           tab === 'single'
             ? t('singleSummaryText', { count: singleItems.length })
-            : t('batchSummaryText', { count: batchUsers.length }),
-        actions: [
-          {
-            id: 'regenerate',
-            title: t('btnRegenerate'),
-            icon: Icon.ArrowClockwise,
-            onAction: () => { void handleRegenerate() }
-          },
-          {
-            id: 'switch-mode',
-            title: tab === 'single' ? t('btnSwitchToBatch') : t('btnSwitchToSingle'),
-            icon: tab === 'single' ? Icon.Code : Icon.Document,
-            onAction: () => {
-              setTab(tab === 'single' ? 'batch' : 'single')
-              setSearchText('')
-            }
-          }
-        ]
+            : t('batchSummaryText', { count: batchUsers.length })
       }}
-      isShowingDetail={true}
+      isShowingDetail={tab === 'batch' || singleItems.length > 0}
+      actions={
+        tab === 'single' && singleItems.length === 0 ? (
+          <ActionPanel>
+            <Action
+              title={t('actionClearSearch')}
+              icon={Icon.XMarkCircle}
+              onAction={() => setSearchText('')}
+            />
+            <Action
+              title={t('btnSwitchToBatch')}
+              icon={Icon.Code}
+              onAction={() => {
+                setTab('batch')
+                setSearchText('')
+              }}
+            />
+            {regenerateAction}
+          </ActionPanel>
+        ) : undefined
+      }
     >
-      {tab === 'single' && (
+      {tab === 'single' && singleItems.length === 0 && (
+        <List.EmptyView
+          icon={Icon.MagnifyingGlass}
+          title={t('emptySingleTitle')}
+          description={t('emptySingleSubtitle')}
+        />
+      )}
+      {tab === 'single' && singleItems.length > 0 && (
         <List.Section title={t('singleSectionTitle')}>
           {singleItems.map((item) => (
             <List.Item
@@ -168,17 +187,12 @@ ${item.hasCheckDigit ? t('detailDisclaimerWithCheck') : t('detailDisclaimerForma
               actions={
                 <ActionPanel>
                   <Action.CopyToClipboard title={t('copyValueAction')} content={item.value} />
+                  {regenerateAction}
                   <Action.Paste title={t('pasteValueAction')} content={item.value} />
-                  <Action
-                    title={t('regenerateSingleAction')}
-                    icon={Icon.ArrowClockwise}
-                    shortcut={{ modifiers: ['cmd'], key: 'r' }}
-                    onAction={handleRegenerate}
-                  />
                   <Action.CopyToClipboard
                     title={t('copyKvJsonAction')}
                     content={JSON.stringify(item.jsonValue ?? { [item.fieldKey]: item.value }, null, 2)}
-                    shortcut={{ modifiers: ['cmd', 'shift'], key: 'c' }}
+                    shortcut={{ modifiers: ['ctrl', 'shift'], key: 'c' }}
                   />
                 </ActionPanel>
               }
@@ -219,12 +233,7 @@ ${batchJsonString}
             actions={
               <ActionPanel>
                 <Action.CopyToClipboard title={t('copyBatchJsonAction')} content={batchJsonString} />
-                <Action
-                  title={t('regenerateBatchAction')}
-                  icon={Icon.ArrowClockwise}
-                  shortcut={{ modifiers: ['cmd'], key: 'r' }}
-                  onAction={handleRegenerate}
-                />
+                {regenerateAction}
               </ActionPanel>
             }
           />
@@ -258,12 +267,7 @@ ${batchCsvString}
             actions={
               <ActionPanel>
                 <Action.CopyToClipboard title={t('copyBatchCsvAction')} content={batchCsvString} />
-                <Action
-                  title={t('regenerateBatchAction')}
-                  icon={Icon.ArrowClockwise}
-                  shortcut={{ modifiers: ['cmd'], key: 'r' }}
-                  onAction={handleRegenerate}
-                />
+                {regenerateAction}
               </ActionPanel>
             }
           />
@@ -297,12 +301,7 @@ ${batchSqlString}
             actions={
               <ActionPanel>
                 <Action.CopyToClipboard title={t('copyBatchSqlAction')} content={batchSqlString} />
-                <Action
-                  title={t('regenerateBatchAction')}
-                  icon={Icon.ArrowClockwise}
-                  shortcut={{ modifiers: ['cmd'], key: 'r' }}
-                  onAction={handleRegenerate}
-                />
+                {regenerateAction}
               </ActionPanel>
             }
           />

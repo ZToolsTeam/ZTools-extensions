@@ -1112,7 +1112,162 @@ export function getGitignoreStackTemplates(): GitignoreStackTemplate[] {
 }
 
 /**
- * 大白话 + 拼音缩写容错检索 Git 救命锦囊（同时兼容中英文关键词与指定终端语法）
+ * 口语同义词组（保持精简）：查询里命中组内任一词，即可用组内任一词去匹配场景文本。
+ */
+const QUERY_SYNONYM_GROUPS: readonly (readonly string[])[] = [
+  // i18n-allow: 中文口语检索词库（匹配数据，不是界面文案）
+  ['撤销', '撤回', '撤消', '回退', '回滚', '取消', 'undo', 'reset', 'revert', 'rollback'],
+  // i18n-allow: 中文口语检索词库（匹配数据，不是界面文案）
+  ['误', '错', '错误', '不小心', '手滑', 'wrong', 'mistake'],
+  // i18n-allow: 中文口语检索词库（匹配数据，不是界面文案）
+  ['提交', 'commit'],
+  // i18n-allow: 中文口语检索词库（匹配数据，不是界面文案）
+  ['删除', '删', '误删', '删掉', 'drop', 'delete', 'remove'],
+  // i18n-allow: 中文口语检索词库（匹配数据，不是界面文案）
+  ['找回', '恢复', '救回', '还原', 'recover', 'restore'],
+  // i18n-allow: 中文口语检索词库（匹配数据，不是界面文案）
+  ['分支', 'branch'],
+  // i18n-allow: 中文口语检索词库（匹配数据，不是界面文案）
+  ['main', 'master', '主分支'],
+  // i18n-allow: 中文口语检索词库（匹配数据，不是界面文案）
+  ['推送', 'push'],
+  // i18n-allow: 中文口语检索词库（匹配数据，不是界面文案）
+  ['拉取', 'pull'],
+  // i18n-allow: 中文口语检索词库（匹配数据，不是界面文案）
+  ['合并', 'merge'],
+  // i18n-allow: 中文口语检索词库（匹配数据，不是界面文案）
+  ['冲突', 'conflict'],
+  // i18n-allow: 中文口语检索词库（匹配数据，不是界面文案）
+  ['备注', '提交信息', 'message']
+]
+
+/** 口语里不承载检索意义的虚词（只在拆分中文片段时丢弃） */
+const QUERY_STOPWORDS: ReadonlySet<string> = new Set([
+  // i18n-allow: 中文口语检索词库（匹配数据，不是界面文案）
+  '了', '的', '地', '得', '到', '把', '我', '想', '要', '怎么', '怎样', '如何', '办', '吗', '呢', '啊', '吧',
+  // i18n-allow: 中文口语检索词库（匹配数据，不是界面文案）
+  '一下', '给', '在', '被', '又', '去', '还', '刚', '刚刚', '个', '一个', '就', '也', '和', '与',
+  'i', 'a', 'an', 'the', 'to', 'my', 'on', 'of', 'in', 'how', 'what'
+])
+
+const SYNONYM_INDEX: ReadonlyMap<string, readonly string[]> = new Map(
+  QUERY_SYNONYM_GROUPS.flatMap((group) => group.map((term) => [term, group] as const))
+)
+const CJK_LEXICON_MAX = 4
+const CJK_RUN = /[\u3400-\u9fff]+|[^\u3400-\u9fff]+/g
+
+/** 常用全拼音节表：用于把 pinyinKeywords 切成音节，派生首字母缩写（如 chexiaotijiao → cxtj） */
+const PINYIN_SYLLABLES: ReadonlySet<string> = new Set(
+  ('a ai an ang ao ba bai ban bang bao bei ben beng bi bian biao bie bin bing bo bu ca cai can cang cao ce cen ceng ' +
+    'cha chai chan chang chao che chen cheng chi chong chou chu chua chuai chuan chuang chui chun chuo ci cong cou cu ' +
+    'cuan cui cun cuo da dai dan dang dao de dei den deng di dia dian diao die ding diu dong dou du duan dui dun duo e ' +
+    'ei en eng er fa fan fang fei fen feng fo fou fu ga gai gan gang gao ge gei gen geng gong gou gu gua guai guan ' +
+    'guang gui gun guo ha hai han hang hao he hei hen heng hong hou hu hua huai huan huang hui hun huo ji jia jian ' +
+    'jiang jiao jie jin jing jiong jiu ju juan jue jun ka kai kan kang kao ke kei ken keng kong kou ku kua kuai kuan ' +
+    'kuang kui kun kuo la lai lan lang lao le lei leng li lia lian liang liao lie lin ling liu lo long lou lu luan lun ' +
+    'luo lv lve ma mai man mang mao me mei men meng mi mian miao mie min ming miu mo mou mu na nai nan nang nao ne nei ' +
+    'nen neng ni nian niang niao nie nin ning niu nong nou nu nuan nuo nv nve o ou pa pai pan pang pao pei pen peng pi ' +
+    'pian piao pie pin ping po pou pu qi qia qian qiang qiao qie qin qing qiong qiu qu quan que qun ran rang rao re ren ' +
+    'reng ri rong rou ru rua ruan rui run ruo sa sai san sang sao se sen seng sha shai shan shang shao she shei shen ' +
+    'sheng shi shou shu shua shuai shuan shuang shui shun shuo si song sou su suan sui sun suo ta tai tan tang tao te ' +
+    'teng ti tian tiao tie ting tong tou tu tuan tui tun tuo wa wai wan wang wei wen weng wo wu xi xia xian xiang xiao ' +
+    'xie xin xing xiong xiu xu xuan xue xun ya yan yang yao ye yi yin ying yo yong you yu yuan yue yun za zai zan zang ' +
+    'zao ze zei zen zeng zha zhai zhan zhang zhao zhe zhei zhen zheng zhi zhong zhou zhu zhua zhuai zhuan zhuang zhui ' +
+    'zhun zhuo zi zong zou zu zuan zui zun zuo').split(' ')
+)
+
+/** 把全拼切成音节并取首字母；含非拼音片段（如 amend、reflog）时返回空串 */
+export function pinyinInitials(pinyin: string): string {
+  const text = pinyin.toLowerCase()
+  const memo = new Map<number, string | null>()
+  const walk = (start: number): string | null => {
+    if (start === text.length) return ''
+    const cached = memo.get(start)
+    if (cached !== undefined) return cached
+    let result: string | null = null
+    // 先试长音节（xian 优先于 xi + an），失败再回溯
+    for (let len = Math.min(6, text.length - start); len >= 1 && result === null; len--) {
+      const syllable = text.slice(start, start + len)
+      if (!PINYIN_SYLLABLES.has(syllable)) continue
+      const rest = walk(start + len)
+      if (rest !== null) result = syllable[0] + rest
+    }
+    memo.set(start, result)
+    return result
+  }
+  return walk(0) ?? ''
+}
+
+/**
+ * 一个检索词：场景文本整段包含 literal 即命中；否则需对 parts 的每一组至少命中一个同义词。
+ */
+export interface EmergencyQueryToken {
+  literal: string
+  parts: string[][]
+}
+
+/**
+ * 把查询切成检索词：按空白与标点切分，再按中英文边界切开；
+ * 中文片段按同义词词库最长匹配拆词并丢弃虚词。所有检索词之间为 AND。
+ */
+export function tokenizeEmergencyQuery(query: string): EmergencyQueryToken[] {
+  const tokens: EmergencyQueryToken[] = []
+  const pieces = String(query ?? '')
+    .toLowerCase()
+    .split(/[\s,，。、；;：:？?！!（）()【】[\]"'“”‘’/\\]+/)
+    .filter(Boolean)
+  for (const piece of pieces) {
+    for (const run of piece.match(CJK_RUN) ?? []) {
+      if (/^[\u3400-\u9fff]/.test(run)) {
+        tokens.push({ literal: run, parts: splitCjkRun(run) })
+        continue
+      }
+      const word = run.replace(/^[^a-z0-9]+|[^a-z0-9]+$/g, '')
+      if (!word || QUERY_STOPWORDS.has(word)) continue
+      tokens.push({ literal: word, parts: [[...(SYNONYM_INDEX.get(word) ?? [word])]] })
+    }
+  }
+  return tokens
+}
+
+function splitCjkRun(run: string): string[][] {
+  const direct = SYNONYM_INDEX.get(run)
+  if (direct) return [[...direct]]
+  const groups: string[][] = []
+  let leftover = ''
+  const flushLeftover = () => {
+    // 词库外的单个字多为口语成分，忽略；两个字以上按原文要求命中
+    if (leftover.length >= 2) groups.push([leftover])
+    leftover = ''
+  }
+  let i = 0
+  while (i < run.length) {
+    let matched = ''
+    for (let len = Math.min(CJK_LEXICON_MAX, run.length - i); len >= 1; len--) {
+      const candidate = run.slice(i, i + len)
+      if (SYNONYM_INDEX.has(candidate) || QUERY_STOPWORDS.has(candidate)) {
+        matched = candidate
+        break
+      }
+    }
+    if (!matched) {
+      leftover += run[i]
+      i += 1
+      continue
+    }
+    flushLeftover()
+    const group = SYNONYM_INDEX.get(matched)
+    if (group) groups.push([...group])
+    i += matched.length
+  }
+  flushLeftover()
+  // 整段都是虚词或零散单字：仍按原文要求命中，避免一个字的查询匹配全部场景
+  return groups.length > 0 ? groups : [[run]]
+}
+
+/**
+ * 大白话 + 拼音 / 拼音首字母容错检索 Git 救命锦囊（同时兼容中英文关键词与指定终端语法）：
+ * 整串命中直接返回；否则分词后多词 AND，每个词可用口语同义词互换。原文命中越多的场景越靠前。
  */
 export function searchGitEmergencies(
   query: string,
@@ -1124,7 +1279,7 @@ export function searchGitEmergencies(
     .toLowerCase()
   if (!q) return db
 
-  return db.filter((item, idx) => {
+  const indexed = db.map((item, idx) => {
     const zh = buildEmergencyItem(EMERGENCY_SPECS[idx], shellSyntax, 'zh-CN')
     const en = buildEmergencyItem(EMERGENCY_SPECS[idx], shellSyntax, 'en-US')
     const haystack = [
@@ -1139,12 +1294,32 @@ export function searchGitEmergencies(
       en.title,
       en.categoryLabel,
       ...en.tags
-    ]
-    return (
-      haystack.some((text) => text.toLowerCase().includes(q)) ||
-      item.pinyinKeywords.some((p) => p.includes(q) || q.includes(p))
-    )
+    ].map((text) => text.toLowerCase())
+    const initials = item.pinyinKeywords.map(pinyinInitials).filter((v) => v.length >= 2)
+    return { item, haystack, initials }
   })
+
+  type Indexed = (typeof indexed)[number]
+  const matchesTerm = (entry: Indexed, term: string): boolean => {
+    if (entry.haystack.some((text) => text.includes(term))) return true
+    if (!/^[a-z0-9-]+$/.test(term)) return false
+    const compact = term.replace(/-/g, '')
+    if (entry.item.pinyinKeywords.some((p) => p.includes(compact) || (compact.length >= 4 && compact.includes(p)))) return true
+    return compact.length >= 2 && entry.initials.some((initial) => initial.startsWith(compact))
+  }
+
+  const tokens = tokenizeEmergencyQuery(q)
+  const scored: Array<{ item: GitEmergencyItem; score: number; order: number }> = []
+  indexed.forEach((entry, order) => {
+    const wholeHit = matchesTerm(entry, q) || entry.item.pinyinKeywords.some((p) => q.includes(p))
+    const tokensHit =
+      tokens.length > 0 &&
+      tokens.every((tk) => matchesTerm(entry, tk.literal) || tk.parts.every((group) => group.some((term) => matchesTerm(entry, term))))
+    if (!wholeHit && !tokensHit) return
+    const literalHits = tokens.filter((tk) => matchesTerm(entry, tk.literal)).length
+    scored.push({ item: entry.item, score: (wholeHit ? 100 : 0) + literalHits, order })
+  })
+  return scored.sort((a, b) => b.score - a.score || a.order - b.order).map((s) => s.item)
 }
 
 /**

@@ -7,13 +7,20 @@
 <p align="center">ZTools 插件源码与开发工具</p>
 
 <p align="center">
+  <a href="https://github.com/ZToolsTeam/ZTools-extensions/actions/workflows/plugins-pr-verify.yml"><img src="https://github.com/ZToolsTeam/ZTools-extensions/actions/workflows/plugins-pr-verify.yml/badge.svg" alt="CI 状态"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green.svg" alt="License: MIT"></a>
+</p>
+
+<p align="center">
   <a href="README.md">English</a> | <strong>简体中文</strong>
 </p>
 
 <p align="center">
   <a href="https://www.ztools.cn">官网</a> ·
-  <a href="https://github.com/ZToolsTeam/ZTools/releases">下载 ZTools</a> ·
+  <a href="https://www.ztools.cn/plugins.html">插件市场</a> ·
+  <a href="https://www.ztools.cn/download.html">下载 ZTools</a> ·
   <a href="https://github.com/ZToolsTeam/ZTools">客户端源码</a> ·
+  <a href="https://gitee.com/ztools-team/ZTools-extensions">Gitee 镜像</a> ·
   <a href="https://github.com/ZToolsTeam/ZTools-extensions/issues">插件问题</a>
 </p>
 
@@ -22,11 +29,11 @@
 - ZTools 插件的源码（原生支持简体中文与英文多语言）
 - 开发插件要用的 SDK、脚手架、构建和检查脚本
 
-插件用 `List`、`Detail`、`Form`、`ActionPanel` 等声明式组件描述界面，由 ZTools 客户端负责渲染和提供系统能力。
+插件用 `List`、`Detail`、`Form`、`ActionPanel` 等声明式组件描述界面，由 ZTools 客户端负责渲染和提供系统能力。本仓库托管纯声明式插件源码（MIT），依赖原生系统动态库的扩展由官方签名通道独立发布。
 
 > **只想安装插件？**
 >
-> 从 [ZTools Releases](https://github.com/ZToolsTeam/ZTools/releases) 下载客户端，在客户端的插件市场里安装。
+> 从 [ZTools 官网下载页](https://www.ztools.cn/download.html)（或 [GitHub Releases](https://github.com/ZToolsTeam/ZTools/releases)）下载客户端，并在[插件市场](https://www.ztools.cn/plugins.html)或客户端内安装。
 >
 > 仓库里有某个插件的源码，不代表它已经在市场上架，能装哪些以插件市场为准。
 
@@ -42,9 +49,10 @@ npm ci --ignore-scripts
 # 生成 extensions/my-tool/（一个能直接运行的示例插件）
 npm run create-plugin -- my-tool "我的工具" "一句话说明插件做什么" --author "你的名字"
 
-# 编译、检查、测试
+# 编译、安全扫描、多语言校验与测试
 node scripts/build-declarative.mjs my-tool
 node scripts/scan-plugin-security.mjs extensions/my-tool
+node scripts/check-i18n-public.mjs --plugin extensions/my-tool
 node --test extensions/my-tool/tests/*.test.mjs
 ```
 

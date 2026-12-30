@@ -80,6 +80,7 @@ const rawT = createTranslator(
       openLocalDialogFilter: "字体文件|ttf;otf;ttc;woff;woff2",
       hostNoDialog: "当前客户端版本不支持文件选择对话框，请直接拖入字体文件",
       openLocalFailed: "打开本地字体文件失败",
+      openLocalInvalidResult: "文件选择框没有返回有效的字体文件路径",
       toastLocalFontLoaded: "已载入 {count} 个本地字体文件",
       toastLocalFontMatched: "已定位至已安装字体 {family}",
       toastLocalFontUnsupported: "仅支持 .ttf / .otf / .ttc / .woff / .woff2 字体文件",
@@ -88,7 +89,8 @@ const rawT = createTranslator(
       localFontDetailNote: "该字体来自本地文件，尚未安装到系统字体库，宿主字体渲染服务仅支持渲染已安装的系统字体。您可以按回车使用系统字体查看器打开或安装。",
       actionOpenSystemFont: "用系统程序打开 / 安装",
       emptyNoMatchTitle: "未找到匹配的字体",
-      emptyNoMatchDesc: "可切换筛选条件、清空搜索词，或点击上方「打开本地字体」导入 .ttf/.otf 文件"
+      emptyNoMatchDesc: "可切换筛选条件、清空搜索词，或点击上方「打开本地字体」导入 .ttf/.otf 文件",
+      emptyErrorTitle: "无法读取系统字体"
     },
     "en-US": {
       upgradeClient: "Please upgrade ZTools to use Font Preview",
@@ -168,6 +170,7 @@ const rawT = createTranslator(
       openLocalDialogFilter: "Font Files|ttf;otf;ttc;woff;woff2",
       hostNoDialog: "File dialog is unavailable in this client version; drag and drop a font file instead",
       openLocalFailed: "Failed to open local font file",
+      openLocalInvalidResult: "File picker did not return a valid font file path",
       toastLocalFontLoaded: "Loaded {count} local font [[count:file|files]]",
       toastLocalFontMatched: "Selected installed font {family}",
       toastLocalFontUnsupported: "Only .ttf, .otf, .ttc, .woff, and .woff2 font files are supported",
@@ -176,7 +179,8 @@ const rawT = createTranslator(
       localFontDetailNote: "This font is loaded from a local file and not installed in the system font library. The host glyph renderer only renders installed system fonts. Open it with the system font viewer to inspect or install.",
       actionOpenSystemFont: "Open / Install with System Viewer",
       emptyNoMatchTitle: "No Matching Fonts",
-      emptyNoMatchDesc: "Adjust your filter or search query, or click Open Local Font to import a .ttf/.otf file"
+      emptyNoMatchDesc: "Adjust your filter or search query, or click Open Local Font to import a .ttf/.otf file",
+      emptyErrorTitle: "Unable to Load System Fonts"
     }
   }
 )

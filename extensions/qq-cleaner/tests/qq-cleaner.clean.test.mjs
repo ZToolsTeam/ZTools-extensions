@@ -410,3 +410,62 @@ test('回归 [SYS-05]：QQ 大目录抽样截断不弹 Failure Toast，左栏隐
   const afterIds = view.items().map(i => i.props.id).filter(id => id.startsWith('qq-nav-group-'))
   assert.deepEqual(afterIds, ['qq-nav-group-202'])
 })
+
+test('rootsFound 区分未安装 QQ/TIM 与根目录存在但无缓存文件；cleaningRef 阻止并发重复清理', async () => {
+  const { setRuntimeLocale } = await import('@ztools/declarative-ui')
+
+  // 1. 全部候选目录 ENOENT：rootsFound 为 false、snap.error 为 undefined，提示未检测到安装/数据目录
+  const missingHost = createHost()
+  missingHost.ipc.system_get_path = async ({ name }) => ({ path: { home: HOME, documents: DOCS, appData: `${HOME}\\AppData\\Roaming` }[name] || '' })
+  missingHost.ipc.system_search_files = async () => {
+    throw Object.assign(new Error('Directory does not exist'), { code: 'ENOENT' })
+  }
+  const missingSnap = await logic.fetchQQCleanSnapshot()
+  assert.equal(missingSnap.error, undefined)
+  assert.equal(missingSnap.rootsFound, false)
+  assert.equal(missingSnap.detectedAccounts.length, 0)
+
+  const missingView = await mount(QQCleanerCommand)
+  await waitFor(missingView, t => t.props.isLoading === false)
+  assert.equal(missingView.tree().props.subList.emptyText, '未检测到本机 QQ / TIM 安装或本地数据目录')
+  setRuntimeLocale('en-US')
+  await tick(2)
+  assert.equal(missingView.tree().props.subList.emptyText, 'QQ / TIM is not installed or no local data folder was found')
+  setRuntimeLocale('zh-CN')
+  missingView.unmount()
+
+  // 2. 根目录存在但为空：rootsFound 为 true，提示当前 QQ 号与分组下没有找到缓存文件
+  const emptyHost = createHost()
+  installQQHost(emptyHost, [])
+  const emptySnap = await logic.fetchQQCleanSnapshot()
+  assert.equal(emptySnap.error, undefined)
+  assert.equal(emptySnap.rootsFound, true)
+  const emptyView = await mount(QQCleanerCommand)
+  await waitFor(emptyView, t => t.props.isLoading === false)
+  assert.equal(emptyView.tree().props.subList.emptyText, '当前 QQ 号与分组下没有找到缓存文件')
+  emptyView.unmount()
+
+  // 3. cleaningRef 并发清理锁：清理进行中再次触发不会重复弹确认或重复移入回收站
+  const lockHost = createHost()
+  installQQHost(lockHost, buildFixture())
+  let resolveTrash
+  let trashCalls = 0
+  lockHost.ipc.shell_trash_item = async () => {
+    trashCalls += 1
+    if (trashCalls === 1) {
+      await new Promise(r => { resolveTrash = r })
+    }
+    return { success: true }
+  }
+  const lockView = await mount(QQCleanerCommand)
+  await waitFor(lockView, loaded)
+  const act = cleanAction(lockView, subItems(lockView)[0])
+  const p1 = act.props.onAction()
+  await tick(5)
+  const p2 = act.props.onAction()
+  await tick(5)
+  assert.equal(lockHost.confirms.length, 1, '并发触发不应重复弹出确认框')
+  resolveTrash()
+  await Promise.all([p1, p2])
+  lockView.unmount()
+})

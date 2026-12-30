@@ -1,4 +1,4 @@
-import React, { List, Action, ActionPanel, Icon, Clipboard, showToast, Toast, useState, useEffect, useRef, useLocale } from '@ztools/declarative-ui'
+import React, { List, Action, ActionPanel, Icon, Clipboard, confirmAlert, showToast, Toast, useState, useEffect, useRef, useLocale } from '@ztools/declarative-ui'
 import { t } from './i18n.js'
 import { speedtestId, diagnoseNetwork, measureBandwidth, stopSpeedtest, networkReport, type MacBandwidth, type MacDiagnosis, type MacProbe } from './mac-service.js'
 import { resolveErrorMessage } from './error-i18n.js'
@@ -57,6 +57,12 @@ export default function MacSpeedtestCommand({ diagnostic = false }: { diagnostic
     } catch (e) { if (alive.current && !task.cancelled) { setError(e instanceof Error ? e.message : String(e)); setStatus(t('diagnoseIncomplete')) } }
     finally { if (operation.current === task) operation.current = null; if (alive.current) setBusy('') }
   }
+  /** 带宽测速约 15 秒满速收发、可能产生 GB 级流量：任何入口都必须先确认，确认框默认聚焦「取消」 */
+  const confirmBandwidth = async () => {
+    if (operation.current || !alive.current) return
+    const confirmed = await confirmAlert({ title: t('confirmBandwidthTitle'), message: t('confirmBandwidthMsg'), primaryAction: { title: t('confirmBandwidthBtn'), style: 'destructive' }, dismissAction: { title: t('cancelBtn') } })
+    if (confirmed && alive.current) await run('bandwidth')
+  }
   const cancel = async () => {
     const task = operation.current
     if (!task || task.stopping) return
@@ -78,9 +84,11 @@ export default function MacSpeedtestCommand({ diagnostic = false }: { diagnostic
     searchBarAccessory={<List.Dropdown value={group} onChange={setGroup} tooltip={t('nodeScopeTooltip')}><List.Dropdown.Item value="all" title={t('scopeAll')} /><List.Dropdown.Item value="domestic" title={t('scopeDomestic')} /><List.Dropdown.Item value="global" title={t('scopeGlobal')} /></List.Dropdown>}
     filterBar={{ summaryText: status || t('ready'), actions: [{ id: 'diagnose', title: busy ? t('stopCheck') : t('checkPresetNodes'), onAction: busy ? cancel : () => run('diagnose') }, { id: 'report', title: t('copyReport'), onAction: () => copy(report()), disabled: !bandwidth && !diagnosis }] }}>
     {custom ? <List.Item id="custom" title={t('checkTargetTitle', { target })} subtitle={t('checkTargetSubtitle')} icon={Icon.Globe} actions={<ActionPanel><Action title={t('checkThisAddress')} onAction={() => run('diagnose', target)} /></ActionPanel>} /> : null}
+    {!target && group === 'all' ? <List.Item id="diagnose" title={diagnosis ? t('recheckPresetNodes') : t('checkPresetNodes')} subtitle={t('presetNodesSubtitle')} icon={Icon.Globe}
+      actions={<ActionPanel><Action title={diagnosis ? t('recheckPresetNodes') : t('checkPresetNodes')} onAction={() => run('diagnose')} /><Action title={bandwidth ? t('remeasureBandwidth') : t('startBandwidthTest')} icon={Icon.Bolt} onAction={confirmBandwidth} /></ActionPanel>} /> : null}
     {!target && group === 'all' ? <List.Item id="bandwidth" title={bandwidth ? t('bandwidthResultTitle', { down: bandwidth.downloadMbps.toFixed(1), up: bandwidth.uploadMbps.toFixed(1) }) : t('startBandwidthTest')}
       subtitle={bandwidth ? t('bandwidthResultSubtitle', { iface: bandwidth.interfaceName, time: new Date(bandwidth.checkedAt).toLocaleTimeString(locale) }) : t('bandwidthWarningSubtitle')} icon={Icon.Bolt}
-      actions={<ActionPanel><Action title={bandwidth ? t('remeasureBandwidth') : t('startBandwidthTest')} onAction={() => run('bandwidth')} />{bandwidth ? <Action title={t('copyBandwidthResult')} onAction={() => copy(networkReport(bandwidth, null))} /> : null}</ActionPanel>} /> : null}
+      actions={<ActionPanel><Action title={bandwidth ? t('remeasureBandwidth') : t('startBandwidthTest')} onAction={confirmBandwidth} /><Action title={t('checkPresetNodes')} onAction={() => run('diagnose')} />{bandwidth ? <Action title={t('copyBandwidthResult')} onAction={() => copy(networkReport(bandwidth, null))} /> : null}</ActionPanel>} /> : null}
     {bandwidth && !target && group === 'all' ? <List.Item id="quality" title={t('idleLatencyTitle', { latency: ms(bandwidth.baseRttMs) })} subtitle={t('qualitySubtitle', { rpm: bandwidth.responsivenessRpm === null ? t('notProvided') : t('rpmUnit', { val: bandwidth.responsivenessRpm.toFixed(1) }), secs: (bandwidth.durationMs / 1000).toFixed(1) })} icon={Icon.Clock}
       actions={<ActionPanel><Action title={t('copyNetworkQuality')} onAction={() => copy(t('copyQualityText', { latency: ms(bandwidth.baseRttMs), rpm: bandwidth.responsivenessRpm ?? t('notProvided') }))} /></ActionPanel>} /> : null}
     {nodes.map(n => <List.Item key={n.host + ':' + n.port} id={'node-' + n.host + ':' + n.port} title={n.name} icon={Icon.Globe}

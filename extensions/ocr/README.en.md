@@ -7,8 +7,8 @@ Recognize text on screen, in the clipboard, and in image files completely offlin
 - **Screenshot OCR** (`ocr region`, `screenshot ocr`, `capture text`): Minimizes the ZTools window, lets you drag to select a screen region and press `Enter` (`Esc` to cancel). Recognized text is copied straight to the clipboard with a system notification.
 - **Clipboard OCR** (`clipboard ocr`, `paste ocr`): Recognizes text from the image currently on the clipboard and copies the result back to the clipboard. Shows a prompt if no image is on the clipboard.
 - **Offline Text OCR** (`ocr`, `text ocr`, `image to text`): Result workbench.
-  - Top "Screenshot OCR" (`Cmd/Ctrl+N`): Select a screen region to recognize; the window reappears afterward and copies the result automatically.
-  - Top "Add Images" (`Cmd/Ctrl+O`): Select multiple images at once to process sequentially with progress in the status bar; images already in the list move to the top and are re-recognized without duplicates.
+  - "Capture Screen" (`Cmd/Ctrl+N`): Select a screen region to recognize; the window reappears afterward and copies the result automatically.
+  - "Select Images" (`Cmd/Ctrl+O`): Select multiple images at once to process sequentially with progress in the status bar; images already in the list move to the top and are re-recognized without duplicates.
   - Action panel "Select Folder..." (`Cmd/Ctrl+Shift+O`): Choose a folder to recursively queue up to 5 directory levels and up to 100 supported images per batch; you can also drag and drop or paste images and folders directly.
   - Action panel "Recognize Clipboard Image" (`Cmd/Ctrl+Shift+V`): Copies the result automatically.
   - The right pane shows full text for each result. Press `Enter` on a succeeded item to copy text, or `Enter` on a failed item to retry (re-recognizes images with the current language, or re-captures screenshot/clipboard and replaces the failed entry on success). `Cmd/Ctrl+R` re-recognizes an image, `Cmd/Ctrl+Shift+C` copies all results, `Cmd/Ctrl+Shift+Backspace` clears finished items, and `Cmd/Ctrl+K` lets you reveal the original image in file manager or remove it from the list.

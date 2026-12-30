@@ -332,14 +332,7 @@ export function ShredderCommand() {
       showToast({ style: Toast.Style.Failure, title: t("selectFilesFirst") });
       return;
     }
-    const confirmed = await confirmAlert({
-      title: t("confirmShredTitle", { count: targets.length }),
-      message: buildShredConfirmMessage(targets, standardId),
-      primaryAction: { title: t("shredActionLabel"), style: "destructive" }
-    });
-    if (!confirmed || !aliveRef.current) return;
-
-    // 通过「选择文件 / 拖入」导入的条目仅持只读授权，执行前按父目录补一次目录写授权，避免真实宿主 100% 拒绝写入
+    // 通过「选择文件 / 拖入」导入的条目仅持只读授权，先请求父目录写授权，再弹最终确认销毁，避免“选完文件夹立刻粉碎”
     const manualParents = Array.from(
       new Set(
         targets
@@ -356,6 +349,7 @@ export function ShredderCommand() {
         title: t("authorizeFolderTitle"),
         defaultPath: parentDir
       });
+      if (!aliveRef.current) return;
       if (grant.canceled || grant.error || !grant.folderPath) {
         if (!grant.canceled) {
           showToast({ style: Toast.Style.Failure, title: t("shredFailed"), message: resolveErrorMessage(grant, t("noFolderSelected")) });
@@ -363,6 +357,13 @@ export function ShredderCommand() {
         return;
       }
     }
+
+    const confirmed = await confirmAlert({
+      title: t("confirmShredTitle", { count: targets.length }),
+      message: buildShredConfirmMessage(targets, standardId),
+      primaryAction: { title: t("shredActionLabel"), style: "destructive" }
+    });
+    if (!confirmed || !aliveRef.current) return;
 
     shredBusyRef.current = true;
     setIsShredding(true);
@@ -489,9 +490,14 @@ export function ShredderCommand() {
       ],
       actions: ActionPanel({
         children: [
-          selectedItems.length > 0
-            ? shredAction(t("shredCheckedCountBytes", { count: selectedItems.length, bytes: formatBytes(selectedBytes) }))
-            : shredAction(t("shredCheckedCountBytes", { count: 1, bytes: formatSize(item.sizeBytes) }), [item]),
+          Action({
+            title: isChecked ? t("uncheckItemAction") : t("checkItemAction"),
+            icon: Icon.CheckCircle,
+            onAction: () => toggleItemCheck(item)
+          }),
+          ...(selectedItems.length > 0
+            ? [shredAction(t("shredCheckedCountBytes", { count: selectedItems.length, bytes: formatBytes(selectedBytes) }))]
+            : []),
           Action({
             title: t("locateFileAction"),
             icon: Icon.Folder,
@@ -549,22 +555,42 @@ export function ShredderCommand() {
     }),
     filterBar: {
       summaryText,
-      actions: [
-        {
-          id: "pick-files",
-          title: t("pickFilesBtn"),
-          style: "secondary",
-          disabled: isShredding,
-          onAction: handlePickFiles
-        },
-        {
-          id: "pick-folder",
-          title: t("pickFolderBtn"),
-          style: "secondary",
-          disabled: isShredding,
-          onAction: handlePickFolder
-        }
-      ]
+      actions:
+        selectedItems.length > 0
+          ? [
+              {
+                id: "shred-selected",
+                title: t("shredSelectedBtn", { count: selectedItems.length }),
+                style: "primary",
+                disabled: isShredding,
+                onAction: () => {
+                  void handleBatchShred();
+                }
+              },
+              {
+                id: "pick-files",
+                title: t("pickFilesBtn"),
+                style: "secondary",
+                disabled: isShredding,
+                onAction: handlePickFiles
+              }
+            ]
+          : [
+              {
+                id: "pick-files",
+                title: t("pickFilesBtn"),
+                style: "secondary",
+                disabled: isShredding,
+                onAction: handlePickFiles
+              },
+              {
+                id: "pick-folder",
+                title: t("pickFolderBtn"),
+                style: "secondary",
+                disabled: isShredding,
+                onAction: handlePickFolder
+              }
+            ]
     },
     children:
       queueItems.length > 0

@@ -51,7 +51,7 @@ export function BusinessForm({ initial, saved }: { initial: string; saved: (valu
 export function IdWatermarkCommand({ clipboardFirst = false }: { clipboardFirst?: boolean } = {}) {
   const locale = useLocale()
   const [images, setImages] = useState<ImageMetadata[]>([])
-  const [customBusiness, setCustomBusiness] = useState<string | null>(null)
+  const [customBusiness, setCustomBusiness] = useState('')
   const [templateId, setTemplateId] = useState('tpl-general')
   const [opacity, setOpacity] = useState('25')
   const [density, setDensity] = useState<'sparse' | 'medium' | 'dense'>('medium')
@@ -60,11 +60,11 @@ export function IdWatermarkCommand({ clipboardFirst = false }: { clipboardFirst?
   const [loading, setLoading] = useState(false)
   const [statusOverride, setStatusOverride] = useState<string | null>(null)
   const pending = useRef<AbortController | null>(null), mounted = useRef(true), { push } = useNavigation()
-  const business = customBusiness !== null ? customBusiness : t('defaultBusiness')
-  const effectiveBusiness = business.trim() || t('defaultBusiness')
+  const business = customBusiness
+  const effectiveBusiness = business.trim()
   const presets = getPresetWatermarkTemplates(effectiveBusiness)
   const activeTemplate = presets.find((p) => p.id === templateId)?.rawText ?? presets[0]?.rawText ?? t('tplGeneralRaw')
-  const text = resolveTemplate(activeTemplate, effectiveBusiness)
+  const text = effectiveBusiness ? resolveTemplate(activeTemplate, effectiveBusiness) : ''
   const status = statusOverride ?? t('statusInitial')
   const gapPx = DENSITY_GAP_MAP[density] ?? 220
   const densityLabel = density === 'sparse' ? t('densitySparse') : density === 'dense' ? t('densityDense') : t('densityMedium')
@@ -106,11 +106,17 @@ export function IdWatermarkCommand({ clipboardFirst = false }: { clipboardFirst?
     })
   }
 
-  const load = (clipboard: boolean) => run(async signal => {
+  const load = (clipboard: boolean, { silentEmpty = false }: { silentEmpty?: boolean } = {}) => run(async signal => {
     if (clipboard) {
-      const result = await readClipboardImage(signal)
+      const result = silentEmpty
+        ? await readClipboardImage(signal, { allowEmpty: true })
+        : await readClipboardImage(signal)
       signal.throwIfAborted()
-      if (result) appendImages([result])
+      if (result) {
+        appendImages([result])
+      } else if (mounted.current) {
+        setStatusOverride(t('statusClipboardEmpty'))
+      }
       return
     }
     const results = await pickImages(signal)
@@ -118,13 +124,23 @@ export function IdWatermarkCommand({ clipboardFirst = false }: { clipboardFirst?
     if (results && results.length) appendImages(results)
   })
 
+  const ensureBusinessSpecified = async (): Promise<boolean> => {
+    if (effectiveBusiness) return true
+    const message = t('errBusinessRequired')
+    setStatusOverride(message)
+    await showToast({ style: Toast.Style.Failure, title: message })
+    return false
+  }
+
   const outputSingle = (target: ImageMetadata, copy: boolean) => run(async signal => {
+    if (!(await ensureBusinessSpecified())) return
     const result = await outputImage(target, buildOptions(), copy, signal)
     if (result && mounted.current) { setStatusOverride(result); await showToast({ style: Toast.Style.Success, title: result }) }
   })
 
   const outputBatch = () => run(async signal => {
     if (!images.length) throw new Error(t('errSelectImageFirst'))
+    if (!(await ensureBusinessSpecified())) return
     if (images.length === 1) {
       const result = await outputImage(images[0]!, buildOptions(), clipboardFirst, signal)
       if (result && mounted.current) { setStatusOverride(result); await showToast({ style: Toast.Style.Success, title: result }) }
@@ -152,7 +168,7 @@ export function IdWatermarkCommand({ clipboardFirst = false }: { clipboardFirst?
 
   useEffect(() => {
     mounted.current = true
-    if (clipboardFirst) void load(true)
+    if (clipboardFirst) void load(true, { silentEmpty: true })
     const events = (globalThis as {
       window?: {
         ztools?: {
@@ -236,6 +252,7 @@ export function IdWatermarkCommand({ clipboardFirst = false }: { clipboardFirst?
         label: t('fieldBusiness'),
         type: 'text',
         value: business,
+        ...({ placeholder: t('fieldBusinessPlaceholder') } as object),
         onChange: (value: unknown) => {
           if (!pending.current) setCustomBusiness(String(value ?? ''))
         }
@@ -274,10 +291,12 @@ export function IdWatermarkCommand({ clipboardFirst = false }: { clipboardFirst?
           if (!pending.current && (value === 'dark' || value === 'light')) setColor(value)
         }
       }
-    ], previewCard: { title: text, subtitle: t('previewSubtitle', { opacity, density: densityLabel }) } }}
+    ], previewCard: effectiveBusiness
+      ? { title: text, subtitle: t('previewSubtitle', { opacity, density: densityLabel }) }
+      : { title: t('previewMissingPurposeTitle'), subtitle: t('previewMissingPurposeSub') } }}
     subList={{
       title: t('subListTitle', { count: images.length }),
-      emptyText: images.length > 0 ? t('emptyMatched') : t('emptyNoImage'),
+      emptyText: images.length > 0 ? t('emptyMatched') : clipboardFirst ? t('emptyClipboardNoImage') : t('emptyNoImage'),
       items: visibleImages.map(({ img, index }) => (
         <List.Item
           key={imageKey(img, index)}

@@ -7,12 +7,15 @@ import { JwtUrlCodecCommand, decodeJwtToken } from '../dist/index.js'
 
 async function setup() {
   const host = createHost(), view = await mount(JwtUrlCodecCommand, host)
-  const action = view.tree().props.filterBar?.actions.find(action => action.id === 'sign-jwt')
-  if (!action) view.unmount()
-  assert.ok(action, 'JWT模式必须提供实际可用的签发入口')
-  await action.onAction(); await tick()
-  const form = await mountPushed(host)
-  return { host, view, form }
+  try {
+    await view.run(view.item('empty'), '签发 JWT')
+    await tick()
+    const form = await mountPushed(host)
+    return { host, view, form }
+  } catch (err) {
+    view.unmount()
+    throw err
+  }
 }
 
 test('签发入口经过真实表单生成HS256并复制，密钥不落盘', async () => {

@@ -142,7 +142,13 @@ const MESSAGES = {
     tagComplete: '可导出',
     panelTitle: '发票助手',
     sectionTitle: '发票列表 ({count})',
-    exportDirPrefix: '报销归档'
+    exportDirPrefix: '报销归档',
+    actionEnsureEngines: '准备文档与归档引擎',
+    badgeEngineProvision: '待准备引擎',
+    badgeEngineUnsupported: '引擎不支持',
+    toastEnsureEnginesOk: '文档与归档引擎已就绪',
+    toastEnsureEnginesFail: '准备文档与归档引擎失败',
+    errEngineUnsupported: '当前客户端暂不支持发票解析或合并所需的文档/归档引擎'
   },
   'en-US': {
     unrecognized: 'Unrecognized',
@@ -285,7 +291,13 @@ const MESSAGES = {
     tagComplete: 'Ready',
     panelTitle: 'Invoice Assistant',
     sectionTitle: 'Invoices ({count})',
-    exportDirPrefix: 'Reimbursement'
+    exportDirPrefix: 'Reimbursement',
+    actionEnsureEngines: 'Prepare Document & Archive Engine',
+    badgeEngineProvision: 'Engine Required',
+    badgeEngineUnsupported: 'Unsupported',
+    toastEnsureEnginesOk: 'Document & archive engine is ready',
+    toastEnsureEnginesFail: 'Failed to prepare document & archive engine',
+    errEngineUnsupported: 'Current client does not support required document/archive engines'
   }
 }
 

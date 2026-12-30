@@ -33,7 +33,10 @@ test('batch-audio UI: 旧宿主未上报 audio-filters 与 speed 时，高级参
   await tick(25)
 
   try {
+    assert.equal(view.tree().props.searchBarAccessory, undefined)
     const ids = fieldIds(view)
+    assert.equal(ids.includes('wb-output-format'), true)
+    assert.equal(ids.includes('wb-engine'), false)
     assert.equal(ids.includes('wb-audio-gain'), false)
     assert.equal(ids.includes('wb-audio-fade'), false)
     assert.equal(ids.includes('wb-speed'), false)

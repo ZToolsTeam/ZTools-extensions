@@ -236,9 +236,12 @@ function validPreview(value: unknown): value is string {
 }
 
 export function formulaPreviewMarkdown(latex: string, previewDataUrl?: string): string {
+  // 模型会输出 KaTeX 不支持的 \textsc。仅在预览中用普通文本排版，跳过成对反斜线和 \verb 原文。
+  const preview = latex.replace(/\\\\|\\verb(?:\*|(?=[^*a-zA-Z]))(.).*?\1|\\textsc(?=\s*\{)/g,
+    token => token === '\\textsc' ? '\\text' : token)
   return [
     ...(validPreview(previewDataUrl) ? [t('mdOriginalImageHeading'), '', `![${t('mdOriginalImageAlt')}](${previewDataUrl})`, ''] : []),
-    t('mdPreviewHeading'), '', fenced('math', latex)
+    t('mdPreviewHeading'), '', fenced('math', preview)
   ].join('\n')
 }
 

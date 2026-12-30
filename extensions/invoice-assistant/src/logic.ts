@@ -15,11 +15,16 @@ import { getLocale } from '@ztools/declarative-ui'
 import {
   asRecord,
   callHostTransport,
+  ensureRuntimeCapability,
+  findCapability,
   formatBytes,
   getRealSystemPath,
   nextMessageId,
+  queryRuntimeCapabilities,
   showRealItemInFolder,
-  trashRealItem
+  trashRealItem,
+  type ToolCapabilityStatus,
+  type ToolRuntimeCapabilitiesSnapshot
 } from './tool-runtime.js'
 import {
   friendlyFileError,
@@ -45,6 +50,8 @@ import {
 
 export {
   formatBytes,
+  queryRuntimeCapabilities,
+  ensureRuntimeCapability,
   INVOICE_CATEGORIES,
   INVOICE_FIELD_LABELS,
   INVOICE_RENAME_TEMPLATES,
@@ -52,7 +59,87 @@ export {
   EXPENSE_CATEGORY_CYCLE,
   HOST_CATEGORY_ALIASES,
   EXPORTED_FILE_NAMES,
-  type InvoiceCategoryType
+  type InvoiceCategoryType,
+  type ToolCapabilityStatus,
+  type ToolRuntimeCapabilitiesSnapshot
+}
+
+export const INVOICE_REQUIRED_PRIMITIVES = [
+  'document.pdf.inspect',
+  'document.pdf.transform',
+  'archive.list',
+  'archive.extract'
+] as const
+
+export interface InvoiceCapabilitiesProbeResult {
+  status: ToolCapabilityStatus
+  missingPrimitives: string[]
+  snapshot: ToolRuntimeCapabilitiesSnapshot | null
+  error?: string
+}
+
+/** 探测发票解析与合并所需的宿主薄原语运行能力 */
+export async function probeInvoiceCapabilities(
+  hostOverride?: unknown
+): Promise<InvoiceCapabilitiesProbeResult> {
+  const res = await queryRuntimeCapabilities(hostOverride)
+  if (!res.ok || !res.data) {
+    return {
+      status: 'ready',
+      missingPrimitives: [],
+      snapshot: null,
+      ...(res.error ? { error: resolveErrorMessage(res, '') } : {})
+    }
+  }
+  const missingPrimitives: string[] = []
+  let hasUnsupported = false
+  let hasNeedsProvisioning = false
+  for (const primitiveId of INVOICE_REQUIRED_PRIMITIVES) {
+    const cap = findCapability(res.data, primitiveId)
+    if (!cap || cap.status === 'unsupported') {
+      hasUnsupported = true
+      missingPrimitives.push(primitiveId)
+    } else if (cap.status === 'needs_provisioning') {
+      hasNeedsProvisioning = true
+      missingPrimitives.push(primitiveId)
+    }
+  }
+  const status: ToolCapabilityStatus = hasUnsupported
+    ? 'unsupported'
+    : hasNeedsProvisioning
+      ? 'needs_provisioning'
+      : 'ready'
+  return { status, missingPrimitives, snapshot: res.data }
+}
+
+/** 按需准备发票解析与合并所需的文档/归档引擎 */
+export async function ensureInvoiceEngines(
+  hostOverride?: unknown
+): Promise<{ ok: boolean; status: ToolCapabilityStatus; provisioned: string[]; error?: string }> {
+  const provisioned: string[] = []
+  for (const primitiveId of INVOICE_REQUIRED_PRIMITIVES) {
+    const res = await ensureRuntimeCapability(primitiveId, hostOverride)
+    if (!res.ok) {
+      return {
+        ok: false,
+        status: 'needs_provisioning',
+        provisioned,
+        error: resolveErrorMessage(res, t('toastEnsureEnginesFail'))
+      }
+    }
+    if (res.data?.status === 'unsupported') {
+      return {
+        ok: false,
+        status: 'unsupported',
+        provisioned,
+        error: t('errEngineUnsupported')
+      }
+    }
+    if (res.data?.provisioned) {
+      provisioned.push(primitiveId)
+    }
+  }
+  return { ok: true, status: 'ready', provisioned }
 }
 
 export type InvoiceFieldKey = 'invoiceNo' | 'issueDate' | 'sellerName' | 'buyerName' | 'totalAmount' | 'taxAmount'

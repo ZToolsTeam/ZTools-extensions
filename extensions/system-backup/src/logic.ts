@@ -11,19 +11,95 @@
 import {
   asRecord,
   callHostTransport,
+  ensureRuntimeCapability,
+  findCapability,
   formatBytes,
   nextMessageId,
   openDialogSelectPaths,
   openRealPath,
   pickOutputDirectoryDialog,
-  showRealItemInFolder
+  queryRuntimeCapabilities,
+  showRealItemInFolder,
+  type ToolCapabilityStatus,
+  type ToolRuntimeCapabilitiesSnapshot
 } from './tool-runtime.js'
 import { t } from './i18n.js'
 import { resolveErrorMessage } from './error-i18n.js'
 
-export { formatBytes, openDialogSelectPaths, pickOutputDirectoryDialog }
+export {
+  formatBytes,
+  openDialogSelectPaths,
+  pickOutputDirectoryDialog,
+  queryRuntimeCapabilities,
+  ensureRuntimeCapability,
+  type ToolCapabilityStatus,
+  type ToolRuntimeCapabilitiesSnapshot
+}
+
+export const BACKUP_REQUIRED_PRIMITIVES = ['archive.create', 'archive.list', 'archive.extract'] as const
+
+export interface BackupCapabilitiesProbeResult {
+  status: ToolCapabilityStatus
+  missingPrimitives: string[]
+  snapshot: ToolRuntimeCapabilitiesSnapshot | null
+  error?: string
+}
+
+/** 探测配置快照备份与恢复所需的宿主归档薄原语运行能力 */
+export async function probeBackupCapabilities(
+  hostOverride?: unknown
+): Promise<BackupCapabilitiesProbeResult> {
+  const res = await queryRuntimeCapabilities(hostOverride)
+  if (!res.ok || !res.data) {
+    return {
+      status: 'ready',
+      missingPrimitives: [],
+      snapshot: null,
+      ...(res.error ? { error: resolveErrorMessage(res, '') } : {})
+    }
+  }
+  const missingPrimitives: string[] = []
+  let hasUnsupported = false
+  let hasNeedsProvisioning = false
+  for (const primitiveId of BACKUP_REQUIRED_PRIMITIVES) {
+    const cap = findCapability(res.data, primitiveId)
+    if (!cap || cap.status === 'unsupported') {
+      hasUnsupported = true
+      missingPrimitives.push(primitiveId)
+    } else if (cap.status === 'needs_provisioning') {
+      hasNeedsProvisioning = true
+      missingPrimitives.push(primitiveId)
+    }
+  }
+  const status: ToolCapabilityStatus = hasUnsupported
+    ? 'unsupported'
+    : hasNeedsProvisioning
+      ? 'needs_provisioning'
+      : 'ready'
+  return { status, missingPrimitives, snapshot: res.data }
+}
+
+/** 按需准备配置快照备份与恢复所需的宿主归档引擎 */
+export async function ensureBackupEngines(
+  hostOverride?: unknown
+): Promise<{ ok: boolean; status: ToolCapabilityStatus; provisioned: string[]; error?: string }> {
+  const provisioned: string[] = []
+  for (const primitiveId of BACKUP_REQUIRED_PRIMITIVES) {
+    const ensureResult = await ensureRuntimeCapability(primitiveId, hostOverride)
+    if (!ensureResult.ok) {
+      return { ok: false, status: 'needs_provisioning', provisioned, error: resolveErrorMessage(ensureResult, t('toastEnsureEnginesFail')) }
+    }
+    if (ensureResult.data?.status === 'unsupported') {
+      return { ok: false, status: 'unsupported', provisioned, error: t('errEngineUnsupported') }
+    }
+    if (ensureResult.data?.provisioned) provisioned.push(primitiveId)
+  }
+  return { ok: true, status: 'ready', provisioned }
+}
 
 export const SNAPSHOT_MANIFEST_FILENAME = 'ztools-snapshot-manifest.json'
+// 宿主 archive.extract 的条目筛选最多接收 4096 项，根清单占一项。
+const MAX_SNAPSHOT_FILES = 4096 - 1
 
 export interface AuthorizedBackupSource {
   id: string
@@ -82,6 +158,9 @@ export interface RestoreDiffItem {
   entryPath: string
   targetPath: string
   sizeBytes: number
+  compressedBytes?: number
+  mtimeMs?: number
+  encrypted?: boolean
   isConflict: boolean
 }
 
@@ -255,7 +334,8 @@ export function buildAuthorizedSources(paths: readonly string[]): {
   const blockedPrivileged: string[] = []
   const seen = new Set<string>()
   for (const raw of paths) {
-    const clean = String(raw || '').trim()
+    // 去掉末尾分隔符（保留 / 与 C:\ 这类根），避免同一目录以 /a/b 与 /a/b/ 两种写法重复入选
+    const clean = String(raw || '').trim().replace(/(?<=[^\\/:])[\\/]+$/, '')
     if (!clean) continue
     if (isPrivilegedSystemFile(clean) || /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(clean)) {
       blockedPrivileged.push(clean)
@@ -285,63 +365,121 @@ export function buildSnapshotArchivePath(outputDir: string, now: Date = new Date
   return joinPath(outputDir, `ztools-config-snapshot-${stamp}.zip`)
 }
 
-async function computeFileManifestEntry(filePath: string, hostOverride?: unknown): Promise<SnapshotManifestFileEntry> {
-  const relativeName = baseNameOf(filePath)
+async function computeFileManifestEntry(
+  filePath: string,
+  relativeName: string,
+  hostOverride?: unknown
+): Promise<{ ok: true; entry: SnapshotManifestFileEntry } | { ok: false; error: string }> {
   const readRes = await callHostTransport<unknown>('filesystem_read_file', { path: filePath, encoding: 'base64' }, hostOverride)
-  if (readRes.ok) {
-    const content = typeof asRecord(readRes.data)?.content === 'string' ? String(asRecord(readRes.data)?.content) : null
-    if (content !== null) {
-      const bytes = decodeFileContent(content)
-      return { path: filePath, relativeName, kind: 'file', sizeBytes: bytes.byteLength, sha256: sha256Hex(bytes) }
-    }
+  const content = asRecord(readRes.data)?.content
+  // 目录已在计划阶段展开，读不到文件就无法生成可验证的快照。
+  if (!readRes.ok || typeof content !== 'string') {
+    return { ok: false, error: t('errReadSourceFileFailed', {
+      path: filePath, error: resolveErrorMessage(readRes, t('errCreateSnapshotFailed'))
+    }) }
   }
+  const bytes = decodeFileContent(content)
   return {
-    path: filePath,
-    relativeName,
-    kind: 'directory',
-    sizeBytes: null,
-    sha256: null
+    ok: true,
+    entry: { path: filePath, relativeName, kind: 'file', sizeBytes: bytes.byteLength, sha256: sha256Hex(bytes) }
   }
 }
 
+/** 归档内一个文件：真实路径 + 以授权源为根的相对条目名（与宿主 tool_archive_create 的命名规则一致） */
+export interface PlannedArchiveFile {
+  path: string
+  relativeName: string
+}
+
+/** 单个归档路径段是否安全：非空、非 . / ..、不含分隔符与 NUL、不是盘符 */
+function isSafeArchiveSegment(segment: string): boolean {
+  if (!segment || segment === '.' || segment.includes('..')) return false
+  if (/[\\/\0]/.test(segment)) return false
+  return !/^[A-Za-z]:$/.test(segment)
+}
+
+/**
+ * 以授权源为根拼出归档相对路径：根为源的文件/目录名，后接各级子名。
+ * 宿主 tool_archive_create 按同一规则命名条目（目录输入保留 <源目录名>/<子路径>，文件输入为 <文件名>），
+ * 这里任一段不安全（..、绝对路径、分隔符注入、盘符）即返回 null，由调用方如实报错。
+ */
+export function buildArchiveRelativeName(segments: readonly string[]): string | null {
+  if (segments.length === 0) return null
+  if (!segments.every(isSafeArchiveSegment)) return null
+  const joined = segments.join('/')
+  return isPathTraversalEntry(joined) ? null : joined
+}
+
+function archiveNameKey(name: string): string {
+  // Windows / macOS 默认文件系统不区分大小写，macOS 可能返回 NFD 文件名：按宽松规则判重，避免恢复时互相覆盖
+  return name.normalize('NFC').toLowerCase()
+}
+
+type ExpandOutcome =
+  | { ok: true; isDirectory: boolean; files: PlannedArchiveFile[]; excluded: string[] }
+  | { ok: false; error: string }
+
 async function expandBackupPath(
   inputPath: string,
+  segments: readonly string[],
   includeSensitiveConfirmed: boolean,
-  hostOverride?: unknown,
-  relativePrefix = ''
-): Promise<{ paths: string[]; excluded: string[] }> {
+  hostOverride?: unknown
+): Promise<ExpandOutcome> {
+  const relativeName = buildArchiveRelativeName(segments)
+  if (!relativeName) return { ok: false, error: t('errUnsafeEntryName', { path: inputPath }) }
   const directory = await callHostTransport<unknown>('filesystem_directory_exists', { path: inputPath }, hostOverride)
   if (directory.ok && asRecord(directory.data)?.exists === true) {
     const listing = await callHostTransport<unknown>('filesystem_get_directory_contents', { path: inputPath }, hostOverride)
-    const files = asRecord(listing.data)?.files
-    if (!listing.ok || !Array.isArray(files)) return { paths: [inputPath], excluded: [] }
-    const paths: string[] = []
+    const entries = asRecord(listing.data)?.files
+    if (!listing.ok || !Array.isArray(entries)) {
+      // 读不到目录内容就无法生成逐文件校验清单：如实失败，不把目录当成单个文件糊过去
+      return { ok: false, error: t('errReadSourceDirFailed', { path: inputPath, error: resolveErrorMessage(listing, t('errCreateSnapshotFailed')) }) }
+    }
+    const files: PlannedArchiveFile[] = []
     const excluded: string[] = []
-    for (const item of files) {
+    for (const item of entries) {
       const record = asRecord(item)
-      const name = typeof record?.name === 'string' ? record.name : ''
-      if (!name) continue
-      const childPath = /^[A-Za-z]:[\\/]|^\\\\|^\//.test(name) ? name : joinPath(inputPath, name)
-      const relativeName = relativePrefix ? `${relativePrefix}/${name}` : name
+      const rawName = typeof record?.name === 'string' ? record.name : ''
+      if (!rawName) continue
+      const isAbsoluteName = /^[A-Za-z]:[\\/]|^\\\\|^\//.test(rawName)
+      const childPath = isAbsoluteName ? rawName : joinPath(inputPath, rawName)
+      const childName = isAbsoluteName ? baseNameOf(rawName) : rawName
+      const childSegments = [...segments, childName]
       if (Boolean(record?.isDirectory)) {
-        const nested = await expandBackupPath(childPath, includeSensitiveConfirmed, hostOverride, relativeName)
-        paths.push(...nested.paths)
+        const nested = await expandBackupPath(childPath, childSegments, includeSensitiveConfirmed, hostOverride)
+        if (!nested.ok) return nested
+        files.push(...nested.files)
         excluded.push(...nested.excluded)
-      } else if (isSensitiveArchiveEntry(relativeName) && !includeSensitiveConfirmed) {
+        continue
+      }
+      if (isPrivilegedSystemFile(childPath)) return { ok: false, error: t('errPrivilegedFileBlocked', { path: childPath }) }
+      const childRelative = buildArchiveRelativeName(childSegments)
+      if (!childRelative) return { ok: false, error: t('errUnsafeEntryName', { path: childPath }) }
+      if (isSensitiveArchiveEntry(childRelative) && !includeSensitiveConfirmed) {
         excluded.push(childPath)
+      } else if (!includeSensitiveConfirmed && isSensitiveCredentialPath(childPath)) {
+        // 宿主按目录重新遍历，不能只从清单中移除它无法自行排除的自定义 SSH 私钥。
+        return { ok: false, error: t('errSensitiveDirectory', { path: childPath }) }
       } else {
-        paths.push(childPath)
+        files.push({ path: childPath, relativeName: childRelative })
       }
     }
-    return { paths, excluded }
+    return { ok: true, isDirectory: true, files, excluded }
   }
-  if (!directory.ok) return { paths: [inputPath], excluded: [] }
+  if (!directory.ok) return { ok: true, isDirectory: false, files: [{ path: inputPath, relativeName }], excluded: [] }
   const exists = await callHostTransport<unknown>('filesystem_file_exists', { path: inputPath }, hostOverride)
-  if (!exists.ok) return { paths: [inputPath], excluded: [] }
-  if (asRecord(exists.data)?.exists !== true) return { paths: [], excluded: [] }
-  return isSensitiveArchiveEntry(relativePrefix || inputPath) && !includeSensitiveConfirmed
-    ? { paths: [], excluded: [inputPath] }
-    : { paths: [inputPath], excluded: [] }
+  if (!exists.ok) return { ok: true, isDirectory: false, files: [{ path: inputPath, relativeName }], excluded: [] }
+  if (asRecord(exists.data)?.exists !== true) return { ok: true, isDirectory: false, files: [], excluded: [] }
+  return isSensitiveArchiveEntry(relativeName) && !includeSensitiveConfirmed
+    ? { ok: true, isDirectory: false, files: [], excluded: [inputPath] }
+    : { ok: true, isDirectory: false, files: [{ path: inputPath, relativeName }], excluded: [] }
+}
+
+/** 规范化后判断 child 是否位于 parent 目录之内（不区分大小写） */
+function isPathInsideDir(child: string, parent: string): boolean {
+  const c = normalizeSlash(child).replace(/\/+$/, '').normalize('NFC').toLowerCase()
+  const p = normalizeSlash(parent).replace(/\/+$/, '').normalize('NFC').toLowerCase()
+  return Boolean(p) && c !== p && c.startsWith(`${p}/`)
 }
 
 /**
@@ -386,7 +524,7 @@ export async function createExplicitBackupSnapshot(
   }
 
   const excludedSensitivePaths: string[] = []
-  const includedPaths: string[] = []
+  const expandedSources: Array<{ root: string; isDirectory: boolean; files: PlannedArchiveFile[] }> = []
   for (const raw of sourcePaths) {
     const clean = String(raw || '').trim()
     if (!clean) continue
@@ -394,10 +532,44 @@ export async function createExplicitBackupSnapshot(
       excludedSensitivePaths.push(clean)
       continue
     }
-    const expanded = await expandBackupPath(clean, options.includeSensitiveConfirmed === true, hostOverride)
-    includedPaths.push(...expanded.paths)
-    excludedSensitivePaths.push(...expanded.excluded)
+    const rootName = baseNameOf(clean)
+    const expanded = await expandBackupPath(clean, [rootName], options.includeSensitiveConfirmed === true, hostOverride)
+    if (!expanded.ok) return fail(expanded.error, excludedSensitivePaths)
+    expandedSources.push({ root: clean, isDirectory: expanded.isDirectory, files: expanded.files })
+    for (const excluded of expanded.excluded) {
+      if (!excludedSensitivePaths.includes(excluded)) excludedSensitivePaths.push(excluded)
+    }
   }
+
+  // 已被另一个所选目录包含的来源不重复打包（目录内已按原层级保存）
+  const directoryRoots = expandedSources.filter((s) => s.isDirectory).map((s) => s.root)
+  const archiveSources = expandedSources.filter(
+    (s) => s.files.length > 0 && !directoryRoots.some((dir) => isPathInsideDir(s.root, dir))
+  )
+
+  // 宿主按 <源名>/<相对路径> 命名条目；两个来源同名（或大小写/规范化后同名）会在归档里互相覆盖，提前明确拒绝
+  const usedNames = new Map<string, PlannedArchiveFile>()
+  for (const source of archiveSources) {
+    for (const file of source.files) {
+      const key = archiveNameKey(file.relativeName)
+      if (key === SNAPSHOT_MANIFEST_FILENAME) {
+        return fail(t('errReservedEntryName', { name: file.relativeName, path: file.path }), excludedSensitivePaths)
+      }
+      const previous = usedNames.get(key)
+      if (previous) {
+        return fail(
+          t('errDuplicateEntryName', { name: file.relativeName, first: previous.path, second: file.path }),
+          excludedSensitivePaths
+        )
+      }
+      usedNames.set(key, file)
+    }
+  }
+  const plannedFiles = archiveSources.flatMap((s) => s.files)
+  if (plannedFiles.length > MAX_SNAPSHOT_FILES) {
+    return fail(t('errTooManyFiles', { max: MAX_SNAPSHOT_FILES }), excludedSensitivePaths)
+  }
+  const includedPaths = plannedFiles.map((f) => f.path)
 
   if (includedPaths.length === 0) {
     return fail(
@@ -410,8 +582,10 @@ export async function createExplicitBackupSnapshot(
 
   const now = options.now ?? new Date()
   const manifestFiles: SnapshotManifestFileEntry[] = []
-  for (const p of includedPaths) {
-    manifestFiles.push(await computeFileManifestEntry(p, hostOverride))
+  for (const f of plannedFiles) {
+    const result = await computeFileManifestEntry(f.path, f.relativeName, hostOverride)
+    if (!result.ok) return fail(result.error, excludedSensitivePaths)
+    manifestFiles.push(result.entry)
   }
   const manifest: SnapshotManifestPayload = {
     schemaVersion: 1,
@@ -426,7 +600,8 @@ export async function createExplicitBackupSnapshot(
     'tool_archive_create',
     {
       taskId,
-      inputs: includedPaths.map((p) => ({ path: p })),
+      // 传授权源根路径（而非展开后的单个文件），宿主才会保留 <源名>/<子目录>/<文件> 的层级
+      inputs: archiveSources.map((s) => ({ path: s.root })),
       output: { path: archivePath },
       format: 'zip',
       compressionLevel: 5,
@@ -440,6 +615,15 @@ export async function createExplicitBackupSnapshot(
     hostOverride
   )
   if (!res.ok) {
+    const rawError = typeof res.error === 'string' ? res.error : ''
+    const duplicate = rawError.match(/Duplicate archive entry name:\s*"([^"]*)"/i)
+    if (duplicate) {
+      return fail(t('errDuplicateEntryNameHost', { name: duplicate[1] ?? '' }), excludedSensitivePaths)
+    }
+    const symlink = rawError.match(/Symbolic link input is forbidden[^"]*"([^"]*)"/i)
+    if (symlink) {
+      return fail(t('errSymlinkNotSupported', { name: symlink[1] ?? '' }), excludedSensitivePaths)
+    }
     return fail(resolveErrorMessage(res, t('errCreateSnapshotFailed')), excludedSensitivePaths)
   }
 
@@ -462,14 +646,6 @@ export async function createExplicitBackupSnapshot(
     manifest,
     message: t('toastCreatedMsg', { count, size: formatBytes(outputBytes), path: archivePath })
   }
-}
-
-async function probePathExists(filePath: string, hostOverride?: unknown): Promise<boolean> {
-  const res = await callHostTransport<unknown>('filesystem_file_exists', { path: filePath }, hostOverride)
-  if (!res.ok) return false
-  if (typeof res.data === 'boolean') return res.data
-  const rec = asRecord(res.data)
-  return Boolean(rec?.exists)
 }
 
 /**
@@ -507,18 +683,17 @@ export async function previewRestoreSnapshot(
     return fail(resolveErrorMessage(listRes, t('errListSnapshotFailed')))
   }
   const rec = asRecord(listRes.data)
-  const rawEntries = Array.isArray(rec?.entries)
-    ? rec.entries.map(asRecord).filter((e): e is Record<string, unknown> => Boolean(e))
-    : []
+  if (!Array.isArray(rec?.entries)) return fail(t('errListSnapshotFailed'))
 
   const traversalBlocked: string[] = []
   const privilegedBlocked: string[] = []
-  const validFiles: Array<{ path: string; sizeBytes: number }> = []
+  const files: RestoreDiffItem[] = []
   let manifestEntry: RestoreDiffItem | undefined
 
-  for (const e of rawEntries) {
-    const entryPath = String(e.path ?? '')
-    if (!entryPath) continue
+  for (const raw of rec.entries) {
+    const e = asRecord(raw)
+    if (!e || typeof e.path !== 'string' || !e.path) return fail(t('errListSnapshotFailed'))
+    const entryPath = e.path
     if (isPathTraversalEntry(entryPath)) {
       traversalBlocked.push(entryPath)
       continue
@@ -528,12 +703,21 @@ export async function previewRestoreSnapshot(
       continue
     }
     if (Boolean(e.isDirectory)) continue
-    if (baseNameOf(entryPath).toLowerCase() === SNAPSHOT_MANIFEST_FILENAME) {
-      manifestEntry = { entryPath, targetPath: joinPath(cleanTarget, entryPath), sizeBytes: Number(e.sizeBytes ?? 0), isConflict: false }
-      continue
+    if (entryPath.includes('..')) return fail(t('errUnsafeEntryName', { path: entryPath }), [entryPath])
+    const sizeBytes = e.sizeBytes ?? 0
+    if (typeof sizeBytes !== 'number' || !Number.isSafeInteger(sizeBytes) || sizeBytes < 0) return fail(t('errListSnapshotFailed'))
+    const item: RestoreDiffItem = {
+      entryPath, targetPath: joinPath(cleanTarget, entryPath), sizeBytes, isConflict: false,
+      ...(typeof e.compressedBytes === 'number' ? { compressedBytes: e.compressedBytes } : {}),
+      ...(typeof e.mtimeMs === 'number' ? { mtimeMs: e.mtimeMs } : {}),
+      ...(typeof e.encrypted === 'boolean' ? { encrypted: e.encrypted } : {})
     }
-    const size = Number(e.sizeBytes ?? 0)
-    validFiles.push({ path: entryPath, sizeBytes: Number.isFinite(size) && size >= 0 ? size : 0 })
+    // 根清单也会解压到目标目录，必须参与冲突确认与回滚。子目录中的同名文件仍按普通文件处理。
+    if (normalizeSlash(entryPath).replace(/^\.\//, '').toLowerCase() === SNAPSHOT_MANIFEST_FILENAME) {
+      if (manifestEntry) return fail(t('errListSnapshotFailed'))
+      manifestEntry = item
+    }
+    files.push(item)
   }
 
   if (traversalBlocked.length > 0) {
@@ -543,22 +727,21 @@ export async function previewRestoreSnapshot(
     return fail(t('errPrivilegedEntryBlocked', { entries: privilegedBlocked.join(', ') }), privilegedBlocked)
   }
 
-  const entries: RestoreDiffItem[] = []
+  if (files.length > 0 && !manifestEntry) return fail(t('errManifestMissing'))
+  const entries = files.filter(file => file !== manifestEntry)
+  if (entries.length > MAX_SNAPSHOT_FILES) return fail(t('errTooManyFiles', { max: MAX_SNAPSHOT_FILES }))
   const conflicts: RestoreDiffItem[] = []
   const newFiles: RestoreDiffItem[] = []
 
-  for (const f of validFiles) {
-    const targetPath = joinPath(cleanTarget, f.path)
-    const isConflict = await probePathExists(targetPath, hostOverride)
-    const diffItem: RestoreDiffItem = {
-      entryPath: f.path,
-      targetPath,
-      sizeBytes: f.sizeBytes,
-      isConflict
+  for (const file of files) {
+    const probe = await callHostTransport<unknown>('filesystem_file_exists', { path: file.targetPath }, hostOverride)
+    const exists = typeof probe.data === 'boolean' ? probe.data : asRecord(probe.data)?.exists
+    if (!probe.ok || typeof exists !== 'boolean') {
+      return fail(resolveErrorMessage(probe, t('errRestoreProbeFailed', { path: file.targetPath })))
     }
-    entries.push(diffItem)
-    if (isConflict) conflicts.push(diffItem)
-    else newFiles.push(diffItem)
+    file.isConflict = exists
+    if (exists) conflicts.push(file)
+    else if (file !== manifestEntry) newFiles.push(file)
   }
 
   return {
@@ -573,6 +756,52 @@ export async function previewRestoreSnapshot(
   }
 }
 
+function sameRestoreEntry(a?: RestoreDiffItem, b?: RestoreDiffItem): boolean {
+  return Boolean(a && b && a.entryPath === b.entryPath && a.targetPath === b.targetPath &&
+    a.sizeBytes === b.sizeBytes && a.compressedBytes === b.compressedBytes && a.mtimeMs === b.mtimeMs &&
+    a.encrypted === b.encrypted && a.isConflict === b.isConflict)
+}
+
+function sameRestoreEntries(current: RestoreDiffItem[], approved: RestoreDiffItem[]): boolean {
+  return Array.isArray(approved) && current.length === approved.length &&
+    current.every((item, index) => sameRestoreEntry(item, approved[index]))
+}
+
+// 仅比较宿主两次提供的条目元数据和目标冲突。这里不读取归档内容，也不跨进程锁定文件。
+function matchesApprovedPreview(current: RestorePreviewResult, approved: RestorePreviewResult): boolean {
+  return approved?.ok === true && current.archivePath === approved.archivePath && current.targetDir === approved.targetDir &&
+    current.entries.length > 0 && sameRestoreEntry(current.manifestEntry, approved.manifestEntry) &&
+    sameRestoreEntries(current.entries, approved.entries) && sameRestoreEntries(current.conflicts, approved.conflicts)
+}
+
+/** 清单只能校验本次归档中的文件，逐个匹配，避免漏项、重复项或额外的读取路径。 */
+function verifiedManifestFiles(content: unknown, entries: RestoreDiffItem[]) {
+  if (typeof content !== 'string') return null
+  let manifest: Record<string, unknown> | null
+  try {
+    manifest = asRecord(JSON.parse(new TextDecoder().decode(decodeFileContent(content))))
+  } catch {
+    return null
+  }
+  if (manifest?.schemaVersion !== 1 || !Array.isArray(manifest.files) ||
+      !entries.length || manifest.files.length !== entries.length) return null
+
+  const key = (path: string) => path.replace(/\\/g, '/').replace(/^\.\//, '')
+  const pending = new Map(entries.map(item => [key(item.entryPath), item]))
+  const files: { targetPath: string; sha256: string }[] = []
+  for (const value of manifest.files) {
+    const file = asRecord(value)
+    if (file?.kind !== 'file' || typeof file.relativeName !== 'string' ||
+        typeof file.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(file.sha256)) return null
+    const name = key(file.relativeName)
+    const entry = pending.get(name)
+    if (!entry) return null
+    pending.delete(name)
+    files.push({ targetPath: entry.targetPath, sha256: file.sha256 })
+  }
+  return files
+}
+
 /**
  * 安全恢复快照（带回滚保护）：
  * 1. 先执行 previewRestoreSnapshot 复核路径穿越、特权文件与同名冲突
@@ -582,10 +811,11 @@ export async function previewRestoreSnapshot(
 export async function restoreBackupSnapshot(
   archivePath: string,
   targetDir: string,
+  approvedPreview: RestorePreviewResult,
   hostOverride?: unknown
 ): Promise<RestoreExecutionResult> {
   const preview = await previewRestoreSnapshot(archivePath, targetDir, hostOverride)
-  if (!preview.ok) {
+  if (!preview.ok || !matchesApprovedPreview(preview, approvedPreview)) {
     return {
       ok: false,
       taskId: '',
@@ -594,8 +824,8 @@ export async function restoreBackupSnapshot(
       rollbackDir: '',
       backedUpConflicts: 0,
       rolledBack: false,
-      message: resolveErrorMessage(preview, t('errListSnapshotFailed')),
-      error: preview.error
+      message: preview.ok ? t('errPreviewChanged') : resolveErrorMessage(preview, t('errListSnapshotFailed')),
+      error: preview.ok ? 'RESTORE_PREVIEW_CHANGED' : preview.error
     }
   }
 
@@ -629,21 +859,8 @@ export async function restoreBackupSnapshot(
     backedUpPairs.push({ originalPath: conflict.targetPath, backupPath })
   }
 
-  const taskId = nextMessageId('bak_restore')
-  const extractRes = await callHostTransport<unknown>(
-    'tool_archive_extract',
-    {
-      taskId,
-      archive: { path: preview.archivePath },
-      outputDir: { path: preview.targetDir },
-      entries: [...preview.entries.map((e) => e.entryPath), ...(preview.manifestEntry ? [preview.manifestEntry.entryPath] : [])],
-      overwrite: true
-    },
-    hostOverride
-  )
-
-  if (!extractRes.ok) {
-    const errReason = resolveErrorMessage(extractRes, 'EXTRACT_FAILED')
+  let taskId = nextMessageId('bak_restore')
+  const rollbackAfterFailure = async (errReason: string, errorCode?: string): Promise<RestoreExecutionResult> => {
     let restoredCount = 0
     let failedRollback = 0
     for (const pair of backedUpPairs) {
@@ -671,86 +888,65 @@ export async function restoreBackupSnapshot(
       backedUpConflicts: backedUpPairs.length,
       rolledBack: backedUpPairs.length > 0 && failedRollback === 0,
       message: msg,
-      error: msg
-    }
-  }
-
-  const data = asRecord(extractRes.data)
-  const extractedCount = Number(data?.extractedCount ?? preview.entries.length)
-  const rollbackAfterVerificationFailure = async (errorCode: string): Promise<RestoreExecutionResult> => {
-    let restoredCount = 0
-    let failedRollback = 0
-    for (const pair of backedUpPairs) {
-      const rb = await callHostTransport<unknown>(
-        'filesystem_copy_file',
-        { sourcePath: pair.backupPath, destPath: pair.originalPath },
-        hostOverride
-      )
-      if (rb.ok) restoredCount += 1
-      else failedRollback += 1
-    }
-    return {
-      ok: false,
-      taskId,
-      targetDir: preview.targetDir,
-      extractedCount: 0,
-      rollbackDir,
-      backedUpConflicts: backedUpPairs.length,
-      rolledBack: backedUpPairs.length > 0 && failedRollback === 0,
-      message: t('errExtractFailed', { error: errorCode }),
-      error: errorCode
+      error: errorCode ?? msg
     }
   }
   const manifestEntry = preview.manifestEntry
-  if (!manifestEntry) {
-    return rollbackAfterVerificationFailure('MANIFEST_MISSING')
-  }
-  const manifestRes = await callHostTransport<unknown>(
-    'filesystem_read_file',
-    { path: joinPath(preview.targetDir, SNAPSHOT_MANIFEST_FILENAME), encoding: 'base64' },
-    hostOverride
-  )
-  const manifestContent = typeof asRecord(manifestRes.data)?.content === 'string' ? String(asRecord(manifestRes.data)?.content) : ''
-  let restoredManifest: SnapshotManifestPayload | null = null
-  try {
-      const bytes = decodeFileContent(manifestContent)
-    const parsed = JSON.parse(new TextDecoder().decode(bytes)) as SnapshotManifestPayload
-    if (parsed?.schemaVersion === 1 && Array.isArray(parsed.files)) restoredManifest = parsed
-  } catch {
-    restoredManifest = null
-  }
-  if (!restoredManifest) {
-    return rollbackAfterVerificationFailure('MANIFEST_INVALID')
-  }
-  for (const file of restoredManifest.files) {
-    if (file.kind !== 'file' || !file.relativeName || !file.sha256 || isPathTraversalEntry(file.relativeName)) {
-      return rollbackAfterVerificationFailure('MANIFEST_INVALID')
-    }
-    const fileRes = await callHostTransport<unknown>(
-      'filesystem_read_file',
-      { path: joinPath(preview.targetDir, file.relativeName), encoding: 'base64' },
+  if (!manifestEntry) return rollbackAfterFailure(t('errManifestMissing'), 'MANIFEST_MISSING')
+
+  // 覆盖权限只用于已确认并备份的冲突文件。新文件单独解压，宿主落盘前仍会拒绝同名写入。
+  const filesToRestore = [...preview.entries, manifestEntry]
+  let extractedCount = 0
+  for (const overwrite of [true, false]) {
+    const entries = filesToRestore.filter(file => file.isConflict === overwrite).map(file => file.entryPath)
+    if (entries.length === 0) continue
+    if (extractedCount > 0) taskId = nextMessageId('bak_restore')
+    const result = await callHostTransport<unknown>(
+      'tool_archive_extract',
+      { taskId, archive: { path: preview.archivePath }, outputDir: { path: preview.targetDir }, entries, overwrite },
       hostOverride
     )
-    const encoded = typeof asRecord(fileRes.data)?.content === 'string' ? String(asRecord(fileRes.data)?.content) : ''
-    if (!fileRes.ok || !encoded) {
-      return rollbackAfterVerificationFailure('RESTORE_VERIFY_FAILED')
+    if (!result.ok) return rollbackAfterFailure(resolveErrorMessage(result, 'EXTRACT_FAILED'))
+    if (asRecord(result.data)?.extractedCount !== entries.length) {
+      return rollbackAfterFailure(t('errRestoredContent'), 'RESTORE_VERIFY_FAILED')
+    }
+    extractedCount += entries.length
+  }
+
+  const manifestRes = await callHostTransport<unknown>(
+    'filesystem_read_file',
+    { path: manifestEntry.targetPath, encoding: 'base64' },
+    hostOverride
+  )
+  const files = manifestRes.ok && verifiedManifestFiles(asRecord(manifestRes.data)?.content, preview.entries)
+  if (!files) return rollbackAfterFailure(t('errManifestInvalid'), 'MANIFEST_INVALID')
+  for (const file of files) {
+    const fileRes = await callHostTransport<unknown>(
+      'filesystem_read_file',
+      { path: file.targetPath, encoding: 'base64' },
+      hostOverride
+    )
+    const encoded = asRecord(fileRes.data)?.content
+    // 0 字节文件的 Base64 是空字符串，仍须按清单校验 SHA-256。
+    if (!fileRes.ok || typeof encoded !== 'string') {
+      return rollbackAfterFailure(t('errRestoredContent'), 'RESTORE_VERIFY_FAILED')
     }
     const restoredBytes = decodeFileContent(encoded)
     if (sha256Hex(restoredBytes) !== file.sha256) {
-      return rollbackAfterVerificationFailure('RESTORE_VERIFY_FAILED')
+      return rollbackAfterFailure(t('errRestoredContent'), 'RESTORE_VERIFY_FAILED')
     }
   }
   const rollbackNote = rollbackDir ? t('rollbackNoteSuffix', { dir: rollbackDir }) : ''
   return {
     ok: true,
-    taskId: typeof data?.taskId === 'string' && data.taskId ? data.taskId : taskId,
-    targetDir: typeof data?.outputDir === 'string' && data.outputDir ? data.outputDir : preview.targetDir,
-    extractedCount: Number.isFinite(extractedCount) && extractedCount >= 0 ? extractedCount : preview.entries.length,
+    taskId,
+    targetDir: preview.targetDir,
+    extractedCount,
     rollbackDir,
     backedUpConflicts: backedUpPairs.length,
     rolledBack: false,
     message: t('toastRestoreMsg', {
-      count: Number.isFinite(extractedCount) ? extractedCount : preview.entries.length,
+      count: extractedCount,
       dir: preview.targetDir,
       rollbackNote
     })

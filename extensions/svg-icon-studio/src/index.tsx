@@ -161,9 +161,26 @@ export function SvgIconStudioCommand() {
   const revision = useRef(0)
   const mounted = useRef(true)
 
-  useEffect(() => () => {
-    mounted.current = false
-    revision.current++
+  useEffect(() => {
+    void (async () => {
+      try {
+        const text = await Clipboard.readText()
+        if (!mounted.current || revision.current !== 0) return
+        if (!text || !/<svg/i.test(text)) return
+        // 预先校验是否可安全解析，避免无效剪贴板内容覆盖空态引导
+        optimizeSvgSource(text, { floatPrecision, useCurrentColor })
+        if (!mounted.current || revision.current !== 0) return
+        revision.current++
+        updateSource(text, '', '')
+      } catch {
+        // 首次挂载静默探查剪贴板：读取异常或非合法 SVG 时静默忽略
+      }
+    })()
+
+    return () => {
+      mounted.current = false
+      revision.current++
+    }
   }, [])
 
   const updateSource = (source: string, label: string, nextCompName?: string) => {
@@ -473,8 +490,8 @@ export function SvgIconStudioCommand() {
         <Action title={`${t('actionToggleCurrentColor')} (${useCurrentColor ? t('optStateOn') : t('optStateOff')})`} icon={Icon.Brush} onAction={toggleCurrentColor} />
         <Action title={`${t('actionCyclePngScale')} (${pngScale}x)`} icon={Icon.Image} onAction={cyclePngScale} />
       </ActionPanel.Submenu>
-      <Action title={t('actionPickSvgFile')} icon={Icon.Folder} onAction={() => void handlePickSvgFile()} />
-      <Action title={t('actionLoadFromClipboard')} icon={Icon.Clipboard} onAction={() => void handleLoadClipboard()} />
+      <Action title={t('actionPickSvgFile')} icon={Icon.Folder} onAction={handlePickSvgFile} />
+      <Action title={t('actionLoadFromClipboard')} icon={Icon.Clipboard} onAction={handleLoadClipboard} />
       <Action title={t('actionEditSource')} icon={Icon.Code} onAction={editSource} />
     </ActionPanel.Section>
   )
@@ -621,26 +638,20 @@ export function SvgIconStudioCommand() {
             title: t('actionPickFile'),
             icon: Icon.Folder,
             style: !result ? 'primary' : undefined,
-            onAction: () => void handlePickSvgFile()
+            onAction: handlePickSvgFile
           },
           {
             id: 'load-clipboard',
             title: t('actionLoadClipboard'),
             icon: Icon.Clipboard,
-            onAction: () => void handleLoadClipboard()
-          },
-          {
-            id: 'edit-source',
-            title: t('actionEditSource'),
-            icon: Icon.Code,
-            onAction: editSource
+            onAction: handleLoadClipboard
           }
         ]
       }}
       actions={
         <ActionPanel>
-          <Action title={t('actionPickSvgFile')} icon={Icon.Folder} onAction={() => void handlePickSvgFile()} />
-          <Action title={t('actionLoadFromClipboard')} icon={Icon.Clipboard} onAction={() => void handleLoadClipboard()} />
+          <Action title={t('actionPickSvgFile')} icon={Icon.Folder} onAction={handlePickSvgFile} />
+          <Action title={t('actionLoadFromClipboard')} icon={Icon.Clipboard} onAction={handleLoadClipboard} />
           <Action
             title={t('actionEditSource')}
             icon={Icon.Code}

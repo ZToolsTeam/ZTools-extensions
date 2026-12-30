@@ -22,7 +22,9 @@ import { t } from './i18n.js'
 import {
   type SoftwareItem,
   type AppDataDirItem,
+  LARGE_SOFTWARE_MIN_BYTES,
   getSoftwareSmartCategories,
+  getInstalledDriveOptions,
   getNotInClientMessage,
   PROTECTED_SYSTEM_SOFTWARE_PATTERN,
   FORBIDDEN_SOFTWARE_PATTERN,
@@ -41,12 +43,13 @@ import {
 import { isRealElectronHost } from './host-ipc.js'
 import { resolveErrorMessage } from './error-i18n.js'
 
-export default function SoftwareManagerCommand() {
+export function SoftwareManagerCommand(props?: { featureCode?: string; initialLargeOnly?: boolean }) {
   useLocale()
   const inRealHost = isRealElectronHost()
   const notInClientMsg = getNotInClientMessage()
+  const startLarge = Boolean(props?.initialLargeOnly || props?.featureCode === 'uninstall-large')
   const [searchText, setSearchText] = useState('')
-  const [viewMode, setViewMode] = useState<'all' | 'appdata'>('all')
+  const [viewMode, setViewMode] = useState<'all' | 'large' | 'appdata'>(startLarge ? 'large' : 'all')
   const [smartCatFilter, setSmartCatFilter] = useState<string>('all')
   const [driveFilter, setDriveFilter] = useState<string>('all')
   const [softwareList, setSoftwareList] = useState<SoftwareItem[]>([])
@@ -122,17 +125,48 @@ export default function SoftwareManagerCommand() {
     })
   }
 
-  async function handleLocate(path: string) {
-    const ok = await openSoftwareLocation(path)
-    if (!ok) showToast({ style: Toast.Style.Failure, title: t('locateFailed'), message: path })
+  async function handleLocate(path: string, installPathExists?: boolean) {
+    const res = await openSoftwareLocation(path, undefined, installPathExists)
+    if (!res.ok) {
+      showToast({
+        style: Toast.Style.Failure,
+        title: t('locateFailed'),
+        message: res.error ? `${res.error} (${path})` : path
+      })
+    }
   }
 
   async function handleLaunch(item: SoftwareItem) {
-    const ok = await launchSoftware(item.launchPath || '')
-    if (!ok) showToast({ style: Toast.Style.Failure, title: t('launchFailed'), message: item.launchPath })
+    const target = item.launchPath || ''
+    const res = await launchSoftware(target, undefined, item.installPathExists)
+    if (!res.ok) {
+      showToast({
+        style: Toast.Style.Failure,
+        title: t('launchFailed'),
+        message: res.error ? `${res.error} (${target})` : target
+      })
+    }
   }
 
-  const filtered = filterSoftwareList(softwareList, searchText, smartCatFilter, driveFilter)
+  const driveOptions = getInstalledDriveOptions(softwareList)
+  const effectiveDriveFilter =
+    driveFilter === 'all' || driveOptions.some((opt) => opt.value === driveFilter) ? driveFilter : 'all'
+
+  useEffect(() => {
+    if (driveFilter !== effectiveDriveFilter) {
+      setDriveFilter(effectiveDriveFilter)
+    }
+  }, [driveFilter, effectiveDriveFilter])
+
+  const filtered = filterSoftwareList(
+    softwareList,
+    searchText,
+    smartCatFilter,
+    effectiveDriveFilter,
+    viewMode === 'large' ? LARGE_SOFTWARE_MIN_BYTES : 0
+  )
+  const largeApps = softwareList.filter((s) => (s.estimatedSize || 0) >= LARGE_SOFTWARE_MIN_BYTES)
+  const largeAppsBytes = largeApps.reduce((acc, s) => acc + (s.estimatedSize || 0), 0)
   const summary = summarizeSoftware(softwareList)
   const filteredSummary = summarizeSoftware(filtered)
   const keyword = searchText.trim().toLowerCase()
@@ -195,6 +229,7 @@ export default function SoftwareManagerCommand() {
             subtitle: meta.join(' · '),
             icon: { source: isProtected || isForbidden ? Icon.Lock : Icon.AppWindow },
             accessories: [
+              ...(item.installPathExists === false ? [{ tag: { value: t('tagInstallPathMissing') } }] : []),
               { progress: Math.min(1, (item.estimatedSize || 0) / maxSwBytes) },
               {
                 tag: {
@@ -225,7 +260,7 @@ export default function SoftwareManagerCommand() {
                       Action({
                         title: t('locateInstallDir'),
                         icon: Icon.Folder,
-                        onAction: () => handleLocate(item.installLocation)
+                        onAction: () => handleLocate(item.installLocation, item.installPathExists)
                       })
                     ]
                   : []),
@@ -267,7 +302,13 @@ export default function SoftwareManagerCommand() {
     viewMode === 'appdata'
       ? appDataError || (isLoading ? t('scanningEmpty') : t('noAppDataEmpty'))
       : listError ||
-        (isLoading ? t('readingEmpty') : softwareList.length === 0 ? t('noSoftwareInstalled') : t('noMatchingSoftware'))
+        (isLoading
+          ? t('readingEmpty')
+          : softwareList.length === 0
+            ? t('noSoftwareInstalled')
+            : viewMode === 'large' && largeApps.length === 0
+              ? t('noLargeSoftware')
+              : t('noMatchingSoftware'))
 
   return List({
     searchBarPlaceholder: viewMode === 'appdata' ? t('searchAppDataPlaceholder') : t('searchSoftwarePlaceholder'),
@@ -276,29 +317,37 @@ export default function SoftwareManagerCommand() {
     isLoading,
     searchBarAccessory: List.Dropdown({
       tooltip: t('driveFilterTooltip'),
-      value: driveFilter,
+      value: effectiveDriveFilter,
       onChange: (val) => setDriveFilter(val),
       children: [
         List.Dropdown.Item({ title: t('allDrives', { count: softwareList.length }), value: 'all' }),
-        List.Dropdown.Item({
-          title: `C: (${softwareList.filter((s) => s.installDrive === 'C:').length})`,
-          value: 'C:'
-        }),
-        List.Dropdown.Item({
-          title: `D: (${softwareList.filter((s) => s.installDrive === 'D:').length})`,
-          value: 'D:'
-        }),
-        List.Dropdown.Item({
-          title: t('otherDrives', {
-            count: softwareList.filter((s) => s.installDrive !== 'C:' && s.installDrive !== 'D:').length
-          }),
-          value: 'OTHER'
-        })
+        ...driveOptions.map((opt) =>
+          List.Dropdown.Item({
+            title:
+              opt.value === 'UNKNOWN'
+                ? t('unknownDriveOption', { count: opt.count })
+                : `${opt.value} (${opt.count})`,
+            value: opt.value
+          })
+        )
       ]
     }),
     filterBar: {
       summaryText,
       actions: [
+        ...(viewMode !== 'appdata'
+          ? [
+              {
+                id: 'toggle-large-only',
+                title: viewMode === 'large' ? t('showAllApps') : t('focusLargeApps'),
+                style: 'secondary',
+                onAction: () => {
+                  setViewMode(viewMode === 'large' ? 'all' : 'large')
+                  setSmartCatFilter('all')
+                }
+              }
+            ]
+          : []),
         {
           id: 'rescan-all',
           title: t('rescan'),
@@ -308,7 +357,12 @@ export default function SoftwareManagerCommand() {
       ]
     },
     subList: {
-      title: viewMode === 'appdata' ? t('subListAppDataTitle') : t('subListSoftwareTitle'),
+      title:
+        viewMode === 'appdata'
+          ? t('subListAppDataTitle')
+          : viewMode === 'large'
+            ? t('subListLargeSoftwareTitle')
+            : t('subListSoftwareTitle'),
       subtitle:
         viewMode === 'appdata'
           ? t('subListAppDataCount', { count: visibleDirs.length })
@@ -328,6 +382,17 @@ export default function SoftwareManagerCommand() {
             accessories: [{ text: formatBytes(summary.totalSizeBytes) }],
             onSelect: () => {
               setViewMode('all')
+              setSmartCatFilter('all')
+            }
+          }),
+          List.Item({
+            id: 'sw-nav-large',
+            title: t('largeAppsTitle'),
+            subtitle: t('subListSoftwareCount', { count: largeApps.length }),
+            icon: { source: Icon.HardDrive },
+            accessories: [{ text: formatBytes(largeAppsBytes) }],
+            onSelect: () => {
+              setViewMode('large')
               setSmartCatFilter('all')
             }
           }),
@@ -364,3 +429,10 @@ export default function SoftwareManagerCommand() {
     ]
   })
 }
+
+export const commands = {
+  'uninstall-all': () => SoftwareManagerCommand({ initialLargeOnly: false }),
+  'uninstall-large': () => SoftwareManagerCommand({ initialLargeOnly: true })
+}
+
+export default SoftwareManagerCommand

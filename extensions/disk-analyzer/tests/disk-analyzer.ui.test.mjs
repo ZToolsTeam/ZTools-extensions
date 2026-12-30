@@ -102,6 +102,7 @@ async function mountLoaded() {
 const subList = (view) => view.tree().props.subList
 const subRows = (view) => subList(view).items
 const rescanAction = (view) => view.tree().props.filterBar.actions.find((a) => a.id === 'act-rescan')
+const cancelScanAction = (view) => view.tree().props.filterBar.actions.find((a) => a.id === 'act-cancel-scan')
 const findRow = (view, filePath) => subRows(view).find((it) => it.props.subtitle.startsWith(filePath.slice(0, filePath.lastIndexOf('/'))) && it.props.title === filePath.split('/').pop())
 const actionTitles = (view, node) => view.actions(node).map((a) => a.props.title)
 
@@ -113,6 +114,7 @@ test.beforeEach(() => {
 test('分类名称：左栏 10 大分类、右侧行标签、范围标题与分类动作都显示完整名称（不再被前缀正则整段删掉）', async () => {
   installMacHost({ userCount: 12 })
   const view = await mountLoaded()
+  assert.equal(view.tree().props.searchBarAccessory, undefined, '不再重复渲染顶部盘符下拉框')
   const groupItems = view.items().filter((it) => String(it.props.id).startsWith('group-'))
   assert.ok(groupItems.length >= 4, '至少识别出视频 / 压缩包 / 其他 / 系统等分类')
   for (const it of groupItems) {
@@ -243,7 +245,7 @@ test('右侧列表完整渲染全部匹配项（不再截断到 60 行），表�
   view.unmount()
 })
 
-test('重新扫描：进行中提示结束后被 hide，连点 3 次只扫描一轮，扫描中按钮禁用', async () => {
+test('重新扫描：进行中提示结束后被 hide，连点 3 次只扫描一轮，扫描中可点击取消扫描', async () => {
   const gate = deferred()
   const calls = installMacHost({ userCount: 3 })
   const view = await mountLoaded()
@@ -257,10 +259,11 @@ test('重新扫描：进行中提示结束后被 hide，连点 3 次只扫描一
   await tick(10)
   const animated = toastLog.filter((t) => t.style === 'ANIMATED')
   assert.equal(animated.length, 1, '连点只出现一个进行中提示')
-  assert.equal(rescanAction(view).disabled, true)
-  assert.equal(rescanAction(view).label, '正在扫描...')
-  // 扫描中再从最新闭包触发：仍被互斥拦截
-  rescanAction(view).onAction()
+  assert.equal(rescanAction(view), undefined)
+  assert.equal(cancelScanAction(view).disabled, false)
+  assert.equal(cancelScanAction(view).label, '取消扫描')
+  // 扫描中再从旧闭包触发：仍被互斥拦截
+  fire()
   await tick(5)
   assert.equal(toastLog.filter((t) => t.style === 'ANIMATED').length, 1)
 
@@ -278,6 +281,59 @@ test('重新扫描：进行中提示结束后被 hide，连点 3 次只扫描一
   await tick(40)
   assert.equal(toastLog.filter((t) => t.style === 'ANIMATED').length, 1)
   assert.ok(toastLog.every((t) => t.style !== 'ANIMATED' || t.hidden))
+  view.unmount()
+})
+
+test('取消扫描：点击取消立即恢复状态并隐藏进行中提示，迟到的扫描结果不再应用', async () => {
+  installMacHost({ userCount: 2 })
+  const view = await mountLoaded()
+  assert.equal(Boolean(findRow(view, `${HOME}/Downloads/user-004.mp4`)), false)
+  toastLog.length = 0
+
+  // 下一轮扫描返回 5 个文件与新的容量信息，但被 gate 卡住
+  const gate = deferred()
+  installMacHost({ userCount: 5, scanGate: gate })
+  const baseListVolumes = host.ipc.system_list_volumes
+  host.ipc.system_list_volumes = async () => {
+    await gate.promise
+    return {
+      volumes: [{ path: '/', label: 'Macintosh HD', fileSystem: 'APFS', totalBytes: 999 * 1024 ** 3, usedBytes: 111 * 1024 ** 3, availableBytes: 888 * 1024 ** 3, capacityGroup: 'disk3' }],
+      partial: false,
+      errors: []
+    }
+  }
+
+  rescanAction(view).onAction()
+  await tick(10)
+  const animated = toastLog.filter((t) => t.style === 'ANIMATED')
+  assert.equal(animated.length, 1)
+  assert.equal(cancelScanAction(view).disabled, false)
+
+  // 点击取消扫描
+  cancelScanAction(view).onAction()
+  await tick(10)
+  assert.equal(animated[0].hidden, true, '取消后立即隐藏进行中提示')
+  assert.equal(rescanAction(view).disabled, false)
+  assert.equal(view.tree().props.isLoading, false)
+  assert.equal(toastLog.at(-1).style, 'SUCCESS')
+  assert.equal(toastLog.at(-1).title, '已取消扫描')
+
+  // 迟到的旧扫描返回：不能污染列表或覆盖容量或弹完成提示
+  const toastCountAfterCancel = toastLog.length
+  gate.resolve()
+  await tick(40)
+  assert.equal(Boolean(findRow(view, `${HOME}/Downloads/user-004.mp4`)), false, '已取消扫描的迟到文件不能写入列表')
+  assert.doesNotMatch(view.tree().props.filterBar.summaryText, /999/)
+  assert.equal(toastLog.length, toastCountAfterCancel, '已取消扫描结束后不再弹出成功/失败提示')
+
+  // 取消后可正常发起新一轮扫描
+  host.ipc.system_list_volumes = baseListVolumes
+  installMacHost({ userCount: 5 })
+  toastLog.length = 0
+  rescanAction(view).onAction()
+  await tick(40)
+  assert.equal(Boolean(findRow(view, `${HOME}/Downloads/user-004.mp4`)), true, '取消后重新扫描应正常应用新结果')
+  assert.equal(toastLog.at(-1).style, 'SUCCESS')
   view.unmount()
 })
 

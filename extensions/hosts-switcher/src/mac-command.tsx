@@ -117,6 +117,15 @@ export default function MacHostsCommand({ featureCode = 'hosts-all' }: { feature
         <Action title={t('macActionViewBackups')} onAction={backups} />
         {featureCode === 'hosts-flush-dns' ? <Action title={t('macActionCopySystem')} onAction={() => copyText(snapshot.content)} /> : <Action title={t('macActionFlushDns')} onAction={dns} />}
       </ActionPanel>} />
+      {matches.length === 0 && !query.trim() && (
+        <List.Item
+          id="empty-new-profile"
+          title={t('emptyNewProfileTitle')}
+          subtitle={t('emptyNewProfileSub')}
+          icon={Icon.Plus}
+          actions={<ActionPanel><Action title={t('macNewBtn')} icon={Icon.Plus} onAction={newProfile} /></ActionPanel>}
+        />
+      )}
       {matches.map(profile => {
         const enabled = parsed.active.find(p => p.id === profile.id), changed = enabled && enabled.content !== profile.content, local = profiles.find(p => p.id === profile.id)
         return <List.Item key={profile.id} id={profile.id} title={profile.name} subtitle={t('macRulesSubtitle', { count: rules(profile.content).length })} icon={enabled ? Icon.CheckCircle : Icon.Circle} accessories={[{ text: changed ? t('macTagOutdated') : enabled ? t('macTagActive') : t('macTagInactive') }]} detail={<List.Item.Detail markdown={code(profile.content)} />} actions={<ActionPanel>

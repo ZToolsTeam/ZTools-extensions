@@ -381,18 +381,32 @@ export async function readRealDirectory(
   return [...dirEntries, ...tree.files]
 }
 
-/** 在资源管理器 / 访达中定位目标文件或目录 */
-export async function showRealItemInFolder(fullPath: string, hostOverride?: unknown): Promise<boolean> {
-  if (!fullPath) return false
-  const res = await callHostTransport('shell_show_item_in_folder', { fullPath }, hostOverride)
-  return res.ok
+/** 在资源管理器 / 访达中定位目标文件或目录（保留完整错误详情） */
+export async function showRealItemInFolder(
+  fullPath: string,
+  hostOverride?: unknown
+): Promise<HostIpcResult<{ success?: boolean }>> {
+  const target = String(fullPath || '').trim()
+  if (!target) return { ok: false, error: 'EMPTY_PATH', errorCode: 'EMPTY_PATH' }
+  const res = await callHostTransport<{ success?: boolean }>('shell_show_item_in_folder', { fullPath: target }, hostOverride)
+  if (res.ok && res.data?.success === false) {
+    return { ok: false, error: res.error || 'REVEAL_FAILED', errorCode: res.errorCode || 'REVEAL_FAILED', errorDetails: res.errorDetails }
+  }
+  return res
 }
 
-/** 使用系统默认应用打开目标路径 */
-export async function openRealPath(fullPath: string, hostOverride?: unknown): Promise<boolean> {
-  if (!fullPath) return false
-  const res = await callHostTransport('shell_open_path', { fullPath }, hostOverride)
-  return res.ok
+/** 使用系统默认应用打开目标路径（保留完整错误详情） */
+export async function openRealPath(
+  fullPath: string,
+  hostOverride?: unknown
+): Promise<HostIpcResult<{ success?: boolean }>> {
+  const target = String(fullPath || '').trim()
+  if (!target) return { ok: false, error: 'EMPTY_PATH', errorCode: 'EMPTY_PATH' }
+  const res = await callHostTransport<{ success?: boolean }>('shell_open_path', { fullPath: target }, hostOverride)
+  if (res.ok && res.data?.success === false) {
+    return { ok: false, error: res.error || 'OPEN_FAILED', errorCode: res.errorCode || 'OPEN_FAILED', errorDetails: res.errorDetails }
+  }
+  return res
 }
 
 /** 拼接 Windows 风格路径片段 */

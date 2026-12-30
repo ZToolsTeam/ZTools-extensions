@@ -128,12 +128,15 @@ test('UI 集成：networkConnections 子命令、focusPid 进程聚焦、复制�
   // 聚焦单个进程连接（focusPid）
   await view.run(chromeGroupItem, '仅看该进程全部连接 (3)')
   await tick(15)
+  assert.ok(view.tree().props.filterBar.actions.length <= 2, 'focusPid 时 filterBar.actions 应收敛至 <= 2 个按钮')
   assert.ok(view.tree().props.filterBar.actions.some((a) => a.id === 'clear-focus-pid'))
+  assert.ok(view.tree().props.filterBar.actions.some((a) => a.id === 'refresh-list'))
   assert.ok(view.items().every((it) => it.props.id.startsWith('net-ep-')))
   assert.equal(view.items().length, 3)
 
-  // 复制单条连接四元组
+  // 复制单条连接四元组与 ActionPanel 暂停刷新入口
   const firstEp = view.items()[0]
+  assert.ok(view.actions(firstEp).some((a) => a.props.title === '暂停刷新'))
   await view.run(firstEp, '复制单条连接四元组')
   await tick(10)
   assert.match(host.clipboard.text, /chrome\.exe \(PID:2048\) TCP/)
@@ -145,6 +148,27 @@ test('UI 集成：networkConnections 子命令、focusPid 进程聚焦、复制�
   assert.ok(view.items().some((it) => it.props.id === 'net-proc-2048'))
 
   view.unmount()
+})
+
+test('联网视图异常与空状态：关闭右栏、#net-load-error 支持重试恢复', async () => {
+  host.ipc.process_list_ports = async () => { throw new Error('端口快照读取失败') }
+  const errView = await mount(networkConnections, host)
+  await tick(25)
+  assert.equal(errView.tree().props.isShowingDetail, false)
+  const netErr = errView.item('net-load-error')
+  assert.ok(errView.actions(netErr).some((a) => a.props.title === '刷新列表'))
+
+  host.ipc.process_list_ports = async () => ({ success: true, data: NET_PORTS })
+  await errView.run(netErr, '刷新列表')
+  await tick(25)
+  assert.equal(errView.tree().props.isShowingDetail, true)
+  assert.ok(errView.items().some((it) => it.props.id === 'net-proc-2048'))
+
+  await errView.search('NO_NET_MATCH_XYZ')
+  await tick(15)
+  assert.equal(errView.tree().props.isShowingDetail, false)
+  assert.ok(errView.emptyView())
+  errView.unmount()
 })
 
 test('清单收敛校验：flow-guard 已标记 revoked，process-monitor 新增 network-connections 且无虚假网速词', () => {

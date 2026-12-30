@@ -1,7 +1,7 @@
 {
   "id": "font-manager",
   "name": "字体预览",
-  "version": "1.0.11",
+  "version": "1.0.12",
   "description": "检索本机已安装字体，输入文字查看真实字形，查看字体文件附带的许可与版权说明。",
   "author": "ZTools Team",
   "category": [

@@ -132,3 +132,31 @@ test('界面集成：filterBar 点击读取剪贴板可解析 SVG 并展示 UTF-
   assert.match(host.clipboard.text, /^data:image\/svg\+xml;utf8,/)
   assert.match(svgUtf8Item.props.detail.props.markdown, /SVG UTF-8 体积：/)
 })
+
+test('界面集成：载入图片后在搜索框输入短过滤词（如 css）只筛选导出项而不清空已载入图片', async () => {
+  const view = await openView()
+  // 通过示例入口载入图片（loaded 状态）
+  await view.run(view.item('start-sample'), '载入示例')
+  assert.equal(view.tree().props.isShowingDetail, true)
+  assert.ok(view.items().length >= 7)
+
+  // 输入短关键词 css，应仅保留 export-css，不清空图片也不报错
+  await view.search('css')
+  assert.equal(view.tree().props.isShowingDetail, true)
+  assert.deepEqual(
+    view.items().map((i) => i.props.id),
+    ['export-css']
+  )
+
+  // 清空搜索词后恢复全部导出项
+  await view.search('')
+  assert.ok(view.items().length >= 7)
+
+  // 通过粘贴 Data URL 载入后输入 html 同样只筛选导出项
+  await view.search(SAMPLE_PNG_DATA_URI)
+  await view.search('html')
+  assert.deepEqual(
+    view.items().map((i) => i.props.id),
+    ['export-html']
+  )
+})

@@ -587,13 +587,45 @@ export async function trashDownloadItem(
   }
 }
 
-async function fileAction(method: string, params: Record<string, string>, hostOverride?: unknown): Promise<{ ok: boolean; error?: string }> {
-  if (!Object.values(params).every(value => value && !value.includes('\0'))) return { ok: false, error: t('errInvalidFilePath') }
-  const response = await callHostTransport<{ success?: boolean }>(method, params, hostOverride)
-  return response.ok && response.data?.success === true ? { ok: true } : { ok: false, error: resolveErrorMessage(response, t('errActionUnconfirmed')) }
+function isFileNotFoundResult(res: {
+  error?: string
+  errorCode?: string
+  errorDetails?: Record<string, unknown>
+}): boolean {
+  const code = extractErrorCode(res).toUpperCase()
+  const hostCode = extractHostCode(res).toUpperCase()
+  if (code === 'FILE_NOT_FOUND' || code === 'ENOENT' || hostCode === 'FILE_NOT_FOUND' || hostCode === 'ENOENT') {
+    return true
+  }
+  const raw = String(res.error || '')
+  // i18n-allow: legacy host fallback
+  return /\b(?:FILE_NOT_FOUND|ENOENT)\b|no such file|not found|does not exist|cannot find the (?:file|path)/i.test(raw) || /不存在|找不到指定/.test(raw)
 }
 
-export async function copyDownloadFileEntity(filePath: string, hostOverride?: unknown): Promise<{ ok: boolean; error?: string }> {
+async function fileAction(
+  method: string,
+  params: Record<string, string>,
+  hostOverride?: unknown
+): Promise<{ ok: boolean; error?: string; errorCode?: string }> {
+  if (!Object.values(params).every(value => value && !value.includes('\0'))) {
+    return { ok: false, error: t('errInvalidFilePath'), errorCode: 'INVALID_PATH' }
+  }
+  const response = await callHostTransport<{ success?: boolean }>(method, params, hostOverride)
+  if (response.ok && response.data?.success !== false) {
+    return { ok: true }
+  }
+  if (isFileNotFoundResult(response)) {
+    return { ok: false, error: t('errFileMissingOrMoved'), errorCode: 'FILE_NOT_FOUND' }
+  }
+  const code = extractErrorCode(response) || extractHostCode(response) || undefined
+  return {
+    ok: false,
+    error: resolveErrorMessage(response, t('errActionUnconfirmed')),
+    ...(code ? { errorCode: code } : {})
+  }
+}
+
+export async function copyDownloadFileEntity(filePath: string, hostOverride?: unknown): Promise<{ ok: boolean; error?: string; errorCode?: string }> {
   return fileAction('clipboard_copy_file', { filePath }, hostOverride)
 }
 
@@ -601,10 +633,16 @@ export async function copyDownloadFilePath(filePath: string, hostOverride?: unkn
   return (await fileAction('clipboard_copy_text', { text: filePath }, hostOverride)).ok
 }
 
-export async function openDownloadItem(filePath: string, hostOverride?: unknown): Promise<boolean> {
-  return (await fileAction('shell_open_path', { fullPath: filePath }, hostOverride)).ok
+export async function openDownloadItem(
+  filePath: string,
+  hostOverride?: unknown
+): Promise<{ ok: boolean; error?: string; errorCode?: string }> {
+  return fileAction('shell_open_path', { fullPath: filePath }, hostOverride)
 }
 
-export async function revealDownloadItem(filePath: string, hostOverride?: unknown): Promise<boolean> {
-  return (await fileAction('shell_show_item_in_folder', { fullPath: filePath }, hostOverride)).ok
+export async function revealDownloadItem(
+  filePath: string,
+  hostOverride?: unknown
+): Promise<{ ok: boolean; error?: string; errorCode?: string }> {
+  return fileAction('shell_show_item_in_folder', { fullPath: filePath }, hostOverride)
 }

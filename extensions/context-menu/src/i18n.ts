@@ -83,7 +83,10 @@ const rawT = createTranslator({
     'filter.disabled': '已禁用',
     'filterBar.scanning': '正在扫描...',
     'section.entries': '右键菜单条目 ({count})',
-    'section.entriesSubtitle': '覆盖静态 shell 动词、shellex 外壳扩展与 Win11 打包菜单；通过 LegacyDisable 与 Shell Extensions\\Blocked 无损启停'
+    'section.entriesSubtitle': '覆盖静态 shell 动词、shellex 外壳扩展与 Win11 打包菜单；通过 LegacyDisable 与 Shell Extensions\\Blocked 无损启停',
+    'confirm.restartExplorerTitle': '确认重启 Windows 资源管理器？',
+    'confirm.restartExplorerMsg': '重启 explorer.exe 会关闭所有已打开的文件夹窗口，并可能中断正在进行的文件复制。',
+    'confirm.restartExplorerBtn': '确认重启'
   },
   'en-US': {
     'forbidden.reason': 'Deleting or modifying root HKCR / SAM security registry hives is forbidden',
@@ -167,7 +170,10 @@ const rawT = createTranslator({
     'filter.disabled': 'Disabled',
     'filterBar.scanning': 'Scanning...',
     'section.entries': 'Context Menu Entries ({count})',
-    'section.entriesSubtitle': 'Covers static shell verbs, shellex handlers, and Win11 packaged menus via lossless LegacyDisable & Shell Extensions\\Blocked'
+    'section.entriesSubtitle': 'Covers static shell verbs, shellex handlers, and Win11 packaged menus via lossless LegacyDisable & Shell Extensions\\Blocked',
+    'confirm.restartExplorerTitle': 'Restart Windows Explorer?',
+    'confirm.restartExplorerMsg': 'Restarting explorer.exe will close all open folder windows and may interrupt active file transfers.',
+    'confirm.restartExplorerBtn': 'Restart Explorer'
   }
 })
 export const t: typeof rawT = (key, params) => {

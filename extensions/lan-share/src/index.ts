@@ -860,7 +860,7 @@ export function LanShareCommand() {
     }),
     filterBar: {
       summaryText,
-      actions: [
+      actions: [ // ui-filterbar-exempt: 局域网传文件需保留选择文件/文件夹/启停服务并直出 PIN 保护开关
         {
           id: 'pick-files',
           label: t('barPickFiles'),

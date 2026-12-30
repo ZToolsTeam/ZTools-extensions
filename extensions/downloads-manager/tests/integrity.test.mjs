@@ -74,11 +74,18 @@ test('读取保护设置期间退出，不能再发起回收',async()=>{
 })
 
 test('定位失败不能改成打开文件并声称定位成功，复制失败不得自动重试',async()=>{
- const {revealDownloadItem,copyDownloadFilePath}=await import('../dist/downloads-service.js')
+ const {revealDownloadItem,openDownloadItem,copyDownloadFilePath}=await import('../dist/downloads-service.js')
  const requests=[]
  const bridge={transport:{call:async(method)=>{requests.push(method);return method==='shell_open_path'?{success:true}:{success:false,error:'失败'}}}}
- assert.equal(await revealDownloadItem(installer.path,bridge),false)
+ const revealRes=await revealDownloadItem(installer.path,bridge)
+ assert.equal(revealRes.ok,false)
+ assert.equal(revealRes.error,'失败')
  assert.deepEqual(requests,['shell_show_item_in_folder'])
+ const missingBridge={transport:{call:async()=>({success:false,errorCode:'FILE_NOT_FOUND',error:'ENOENT: no such file'})}}
+ const openMissing=await openDownloadItem(installer.path,missingBridge)
+ assert.equal(openMissing.ok,false)
+ assert.equal(openMissing.errorCode,'FILE_NOT_FOUND')
+ assert.match(openMissing.error||'',/不存在|not found/i)
  requests.length=0
  assert.equal(await copyDownloadFilePath(installer.path,bridge),false)
  assert.deepEqual(requests,['clipboard_copy_text'])
