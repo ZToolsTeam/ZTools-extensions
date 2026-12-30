@@ -80,7 +80,7 @@ const rawT = createTranslator(
       errRuleConflict: '{domain} 与现有映射冲突，请先编辑方案；原系统规则不会被覆盖',
       errCombinedTooLarge: '合并后的 Hosts 超过 1 MiB',
       // mac-service.ts
-      errUpgradeForMacHosts: '请升级客户端后使用 Mac Hosts 切换',
+      errUpgradeForMacHosts: '请升级客户端后使用 Hosts 切换',
       errHostsOpUnconfirmed: 'Hosts 操作未确认成功',
       errHostsReadIncomplete: '系统 Hosts 读取结果不完整',
       errHostsPreviewIncomplete: 'Hosts 修改预览不完整',
@@ -116,7 +116,7 @@ const rawT = createTranslator(
       macBackAndRereadAction: '返回并重新读取',
       toastActionIncomplete: '操作未完成',
       confirmFlushDnsTitle: '刷新系统 DNS 缓存？',
-      confirmFlushDnsMsg: 'macOS 将请求管理员授权；取消授权不会报告成功。',
+      confirmFlushDnsMsg: '系统将请求管理员授权；取消授权不会报告成功。',
       confirmFlushDnsBtn: '刷新 DNS',
       toastDnsFlushed: 'DNS 刷新命令已成功执行',
       errLoadHostsFirst: '请先成功读取系统 Hosts 和本地方案',
@@ -149,7 +149,9 @@ const rawT = createTranslator(
       macActionDisableActive: '预览并停用当前系统方案',
       macActionEditLocal: '编辑本地方案',
       macActionDeleteLocal: '删除本地方案',
-      macActionSaveLocal: '保存为本地方案'
+      macActionSaveLocal: '保存为本地方案',
+      emptyNewProfileTitle: '新建第一个 Hosts 方案',
+      emptyNewProfileSub: '按 Enter 创建开发/测试/去广告等环境映射，支持一键切换与自动备份'
     },
     'en-US': {
       errPlatformUnsupported: 'Hosts management is not supported on this platform',
@@ -224,7 +226,7 @@ const rawT = createTranslator(
       errManagedSectionUnrecognized: 'System hosts managed section contains unrecognized data',
       errRuleConflict: '{domain} conflicts with an existing mapping; edit your profile first (system rules will not be overwritten)',
       errCombinedTooLarge: 'Combined hosts file exceeds 1 MiB',
-      errUpgradeForMacHosts: 'Please update ZTools to use Mac Hosts Switcher',
+      errUpgradeForMacHosts: 'Please update ZTools to use Hosts Switcher',
       errHostsOpUnconfirmed: 'Hosts operation was not confirmed',
       errHostsReadIncomplete: 'System hosts read result is incomplete',
       errHostsPreviewIncomplete: 'Hosts change preview is incomplete',
@@ -259,7 +261,7 @@ const rawT = createTranslator(
       macBackAndRereadAction: 'Back & Reload',
       toastActionIncomplete: 'Operation Failed',
       confirmFlushDnsTitle: 'Flush system DNS cache?',
-      confirmFlushDnsMsg: 'macOS will prompt for administrator authorization; cancelling will not report success.',
+      confirmFlushDnsMsg: 'The system will prompt for administrator authorization; cancelling will not report success.',
       confirmFlushDnsBtn: 'Flush DNS',
       toastDnsFlushed: 'DNS flush command succeeded',
       errLoadHostsFirst: 'Load system hosts and local profiles first',
@@ -292,7 +294,9 @@ const rawT = createTranslator(
       macActionDisableActive: 'Preview & Disable Active Version',
       macActionEditLocal: 'Edit Local Profile',
       macActionDeleteLocal: 'Delete Local Profile',
-      macActionSaveLocal: 'Save as Local Profile'
+      macActionSaveLocal: 'Save as Local Profile',
+      emptyNewProfileTitle: 'Create Your First Hosts Profile',
+      emptyNewProfileSub: 'Press Enter to create dev/staging mappings with one-click switching and auto-backup'
     }
   },
   { defaultLocale: 'en-US' }

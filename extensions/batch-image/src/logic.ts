@@ -70,6 +70,7 @@ export interface ImageWorkshopPreset {
   defaultResize: ResizePreset
   stripExif: boolean
   sizeLimitBytes?: number
+  outputMode?: 'image' | 'pdf'
 }
 
 export interface ImageProcessDone {
@@ -259,6 +260,17 @@ export function getImageWorkshopPresets(): ImageWorkshopPreset[] {
       defaultQuality: 'q95',
       defaultResize: 'source',
       stripExif: true
+    },
+    {
+      id: 'preset-merge-pdf',
+      title: t('presetMergePdfTitle'),
+      subtitle: t('presetMergePdfSub'),
+      tag: t('presetMergePdfTag'),
+      defaultFormat: 'keep',
+      defaultQuality: 'q95',
+      defaultResize: 'source',
+      stripExif: true,
+      outputMode: 'pdf'
     }
   ]
 }
@@ -439,7 +451,7 @@ export async function inspectImageMetadata(
     return { ok: false, error: t('errInspectFailed') }
   }
   const exifRecord: Record<string, string | number | boolean> = {}
-  const rawExif = asRecord(first.exif)
+  const rawExif = asRecord(first.exif) || asRecord(first.exifTags)
   if (rawExif) {
     for (const [k, v] of Object.entries(rawExif)) {
       if (typeof v === 'string' || typeof v === 'number' || typeof v === 'boolean') {

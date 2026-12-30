@@ -390,7 +390,7 @@ test('输入为空或非法时不提供复制动作；合法时复制内容正�
   for (const COPY of COPY_TITLES) assert.ok(!actionTitles(view).includes(COPY), `空输入不应有「${COPY}」`)
 
   await typeInput(view, '{"a":1,')
-  assert.deepEqual(actionTitles(view), ['格式化并查看详情', '从剪贴板粘贴并校验'])
+  assert.deepEqual(actionTitles(view), ['格式化并查看详情', '从剪贴板粘贴并校验', '选择 JSON 文件…', '填入示例 JSON'])
 
   // 非法时提交：失败提示，不进入详情
   await view.run(undefined, '格式化并查看详情')
@@ -539,4 +539,42 @@ test('json-codegen 命令主动作是“生成类型代码”，直接进入只�
     assert.equal(actionTitles(beautify)[0], '格式化并查看详情')
     assert.ok(!actionTitles(beautify).some((t) => t.startsWith('切换为')), '缩进只由下拉切换，不再有重复动作')
   } finally { beautify.unmount() }
+})
+
+test('空输入直接提交不报红色语法错误，而是给出友好引导提示；支持填入示例与选择文件', async () => {
+  const view = await mount(JsonFormatCommand)
+  try {
+    // 空输入直接提交
+    await view.run(undefined, '格式化并查看详情')
+    assert.notEqual(String(host.lastToast().style), 'FAILURE')
+    assert.equal(host.lastToast().title, '请先输入 JSON 内容')
+    assert.equal(host.pushed.length, 0)
+
+    // 填入示例 JSON
+    await view.run(undefined, '填入示例 JSON')
+    assert.equal(host.lastToast().title, '已填入示例 JSON')
+    const sample = textarea(view).props.value
+    assert.equal(validateJson(sample).valid, true)
+    assert.ok(actionTitles(view).includes('复制 2 格格式化结果'))
+
+    // 选择 JSON 文件（取消时不报错误、不覆盖内容）
+    host.ipc.window_show_open_dialog = async () => ({ canceled: true })
+    await view.run(undefined, '选择 JSON 文件…')
+    assert.equal(textarea(view).props.value, sample)
+
+    // 选择 JSON 文件（选中有效文件）
+    host.ipc.window_show_open_dialog = async (params) => {
+      assert.deepEqual(params.properties, ['openFile'])
+      return { canceled: false, filePaths: ['/tmp/demo.json'] }
+    }
+    host.ipc.filesystem_read_file = async (params) => {
+      assert.equal(params.path, '/tmp/demo.json')
+      return { content: '{"picked":true}' }
+    }
+    await view.run(undefined, '选择 JSON 文件…')
+    assert.equal(textarea(view).props.value, '{"picked":true}')
+    assert.equal(host.lastToast().title, '已读取文件并成功校验')
+  } finally {
+    view.unmount()
+  }
 })

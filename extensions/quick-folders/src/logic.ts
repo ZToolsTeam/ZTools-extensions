@@ -10,6 +10,7 @@ export interface FolderItem {
   keywords?: string[]
   shortcut?: string
   pinned?: boolean
+  exists?: boolean
 }
 
 export interface CustomFolderEntry {
@@ -132,13 +133,14 @@ export function removeCustomFolder(list: CustomFolderEntry[], id: string): Custo
   return list.filter(item => item.id !== id)
 }
 
-export function toCustomFolderItem(entry: CustomFolderEntry): FolderItem {
+export function toCustomFolderItem(entry: CustomFolderEntry, exists?: boolean): FolderItem {
   return {
     id: entry.id,
     name: entry.name,
     path: entry.path,
     category: 'custom',
     pinned: entry.pinned,
+    ...(typeof exists === 'boolean' ? { exists } : {}),
     get description() {
       return t('customFolderDesc')
     }

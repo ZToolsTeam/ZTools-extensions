@@ -7,11 +7,13 @@
  */
 import {
   List,
+  Detail,
   ActionPanel,
   Action,
   Icon,
   Clipboard,
   useLocale,
+  useNavigation,
   useState,
   useEffect,
   useRef,
@@ -67,6 +69,13 @@ function sizeText(bytes: number | null): string {
   return bytes === null ? t('sizeUnknown') : formatBytes(bytes)
 }
 
+function fencedTextBlock(content: string): string {
+  const runs = String(content).match(/`+/g) || []
+  const longest = runs.reduce((max, run) => Math.max(max, run.length), 0)
+  const fence = '`'.repeat(Math.max(3, longest + 1))
+  return `${fence}text\n${content}\n${fence}`
+}
+
 interface ImportProgress {
   visitedDirs: number
   matchedFiles: number
@@ -85,6 +94,7 @@ const SHORTCUT_TOGGLE_ALL: KeyboardShortcut = { modifiers: ['ctrl'], key: 'a' }
 
 export function PdfCommand() {
   useLocale()
+  const { push } = useNavigation()
   const tools = getAvailableTools()
   const transport = createPdfImportTransport()
 
@@ -115,6 +125,8 @@ export function PdfCommand() {
   const importAbortRef = useRef<AbortController | null>(null)
   const filesRef = useRef<RealPdfDocItem[]>([])
   filesRef.current = files
+  const activeToolIdRef = useRef<PdfOperationId>(activeToolId)
+  activeToolIdRef.current = activeToolId
 
   async function refreshCapabilities() {
     const res = await queryRuntimeCapabilities()
@@ -166,12 +178,50 @@ export function PdfCommand() {
       setFiles(merged)
       setCheckedIds((prev) => Array.from(new Set([...prev, ...added.map((f) => f.id)])))
     }
+
+    const currentToolId = activeToolIdRef.current
+    const currentTool = tools.find((item) => item.id === currentToolId) ?? tools[0]!
+    const batchForSwitch = added.length > 0 ? added : incoming
+    const imageCount = batchForSwitch.filter((f) => f.docType === 'image').length
+    const pdfCount = batchForSwitch.filter((f) => f.docType === 'pdf').length
+
+    let switchedTo: PdfOperationId | null = null
+    if (currentTool.inputKind === 'pdf' && imageCount > 0 && pdfCount === 0) {
+      switchedTo = 'images-to-pdf'
+    } else if (currentToolId === 'images-to-pdf' && pdfCount > 0 && imageCount === 0) {
+      switchedTo = 'pdf-inspect'
+    }
+
+    if (switchedTo) {
+      activeToolIdRef.current = switchedTo
+      setActiveToolId(switchedTo)
+    }
+
     const summary = summarizeImport(result, { added: added.length, duplicates }, PDF_IMPORT_SUPPORTED_TEXT)
+    if (added.length > 0 && switchedTo) {
+      showToast({
+        style: Toast.Style.Success,
+        title:
+          switchedTo === 'images-to-pdf'
+            ? t('toastAutoSwitchImagesToPdf', { count: imageCount })
+            : t('toastAutoSwitchPdfInspect', { count: pdfCount }),
+        ...(summary?.message ? { message: summary.message } : {})
+      })
+      return
+    }
+
     if (summary) {
+      const switchNote =
+        switchedTo === 'images-to-pdf'
+          ? t('toastSwitchedImagesToPdfNote')
+          : switchedTo === 'pdf-inspect'
+            ? t('toastSwitchedPdfInspectNote')
+            : ''
+      const message = [summary.message, switchNote].filter(Boolean).join(' · ') || undefined
       showToast({
         style: summary.ok ? Toast.Style.Success : Toast.Style.Failure,
         title: summary.title,
-        message: summary.message
+        ...(message ? { message } : {})
       })
     }
   }
@@ -332,6 +382,64 @@ export function PdfCommand() {
         title: result.ok ? t('toastRunOk', { tag: activeTool.tag }) : t('toastRunFail', { tag: activeTool.tag }),
         message: result.message
       })
+      if (activeTool.id === 'pdf-inspect' && result.ok) {
+        const targetFile = targets[0]
+        const targetPath = targetFile?.path || ''
+        const displayName = result.fileName || targetFile?.name || result.title || 'PDF'
+        const extractedText = result.extractedText ?? ''
+        const hasText = extractedText.trim().length > 0
+        const markdown = hasText
+          ? `# ${displayName}\n\n${fencedTextBlock(extractedText)}`
+          : `# ${displayName}\n\n> ${t('inspectEmptyTextNotice', { pages: result.pageCount ?? 0 })}`
+
+        const metadata = Detail.Metadata(
+          {},
+          Detail.Metadata.Label({ title: t('detailMetaFile'), text: displayName, icon: Icon.Document }),
+          ...(result.title ? [Detail.Metadata.Label({ title: t('detailMetaTitle'), text: result.title })] : []),
+          ...(result.author ? [Detail.Metadata.Label({ title: t('detailMetaAuthor'), text: result.author })] : []),
+          Detail.Metadata.Label({ title: t('detailMetaPages'), text: String(result.pageCount ?? 0) }),
+          Detail.Metadata.Label({
+            title: t('detailMetaSize'),
+            text: typeof result.outputBytes === 'number' ? formatBytes(result.outputBytes) : t('sizeUnknown')
+          }),
+          Detail.Metadata.Label({ title: t('detailMetaChars'), text: String(extractedText.length) }),
+          Detail.Metadata.TagList(
+            { title: t('detailMetaEncrypted') },
+            Detail.Metadata.TagList.Item({
+              text: result.encrypted ? t('encryptedYes') : t('encryptedNo'),
+              icon: result.encrypted ? Icon.Lock : Icon.CheckCircle
+            })
+          )
+        )
+
+        const detailActions = ActionPanel(
+          { title: displayName },
+          ...(hasText
+            ? [
+                Action.CopyToClipboard({
+                  title: t('actionCopyExtractedText'),
+                  content: extractedText,
+                  icon: Icon.CopyClipboard
+                })
+              ]
+            : []),
+          ...(targetPath
+            ? [
+                Action({ title: t('actionOpenFile'), icon: Icon.Eye, onAction: () => handleOpen(targetPath, 'open') }),
+                Action({ title: t('actionRevealFile'), icon: Icon.Folder, onAction: () => handleOpen(targetPath, 'reveal') })
+              ]
+            : [])
+        )
+
+        push(
+          Detail({
+            navigationTitle: t('inspectDetailTitle', { name: displayName }),
+            markdown,
+            metadata,
+            actions: detailActions
+          })
+        )
+      }
     } finally {
       busyRef.current = false
       if (mountedRef.current) {
@@ -375,6 +483,17 @@ export function PdfCommand() {
     dropSubtitle: t('dropSubtitle')
   })
 
+  const isInspectTool = activeTool.id === 'pdf-inspect'
+  const getRunActionTitle = (count: number) =>
+    isInspectTool ? (isRunning ? t('btnExtracting') : t('btnExtractText', { count })) : t('actionRunTool', { tag: activeTool.tag })
+  const primaryRunLabel = isInspectTool
+    ? isRunning
+      ? t('btnExtracting')
+      : t('btnExtractText', { count: selectedFiles.length })
+    : isRunning
+      ? t('btnExporting')
+      : t('btnRunExport', { count: selectedFiles.length })
+
   const queueItems = visibleFiles.map((f) => {
     const isChecked = checkedIds.includes(f.id)
     const isProcessing = isRunning && runningIds.includes(f.id)
@@ -390,14 +509,14 @@ export function PdfCommand() {
         setCheckedIds((prev) => (prev.includes(f.id) ? prev.filter((id) => id !== f.id) : [...prev, f.id]))
       },
       accessories: [
-        ...(isProcessing ? [{ tag: { value: t('tagExporting') } }] : []),
+        ...(isProcessing ? [{ tag: { value: isInspectTool ? t('tagExtracting') : t('tagExporting') } }] : []),
         { tag: f.extension.replace('.', '').toUpperCase() },
         { text: sizeText(f.sizeBytes) }
       ],
       actions: ActionPanel({
         title: f.name,
         children: [
-          Action({ title: t('actionRunTool', { tag: activeTool.tag }), icon: Icon.Play, onAction: () => handleRun(targets) }),
+          Action({ title: getRunActionTitle(targets.length), icon: Icon.Play, onAction: () => handleRun(targets) }),
           ...(lastResult?.extractedText
             ? [Action({ title: t('actionCopyExtractedText'), icon: Icon.CopyClipboard, onAction: handleCopyExtractedText })]
             : []),
@@ -580,8 +699,8 @@ export function PdfCommand() {
               },
               {
                 id: 'run-export',
-                label: isRunning ? t('btnExporting') : t('btnRunExport', { count: selectedFiles.length }),
-                title: isRunning ? t('btnExporting') : t('btnRunExport', { count: selectedFiles.length }),
+                label: primaryRunLabel,
+                title: primaryRunLabel,
                 style: 'primary',
                 disabled: isRunning,
                 onAction: () => {
@@ -634,14 +753,21 @@ export function PdfCommand() {
     },
     actions: ActionPanel({
       title: t('panelTitle'),
-      children: [
-        Action({ title: t('actionRunTool', { tag: activeTool.tag }), icon: Icon.Play, onAction: () => handleRun(selectedFiles) }),
-        Action({ title: t('actionEnsureEngine'), icon: Icon.Download, onAction: handleEnsureEngine }),
-        Action({ title: t('actionCancelTask'), icon: Icon.XMarkCircle, onAction: handleCancel }),
-        Action({ title: t('actionPickFiles'), icon: Icon.Plus, shortcut: SHORTCUT_PICK_FILES, onAction: handlePickFiles }),
-        Action({ title: t('actionPickFolder'), icon: Icon.Folder, shortcut: SHORTCUT_PICK_FOLDER, onAction: handlePickFolder }),
-        Action({ title: t('actionClearList'), icon: Icon.Trash, shortcut: SHORTCUT_CLEAR, onAction: handleClear })
-      ]
+      children:
+        selectedFiles.length > 0
+          ? [
+              Action({ title: getRunActionTitle(selectedFiles.length), icon: Icon.Play, onAction: () => handleRun(selectedFiles) }),
+              Action({ title: t('actionEnsureEngine'), icon: Icon.Download, onAction: handleEnsureEngine }),
+              Action({ title: t('actionCancelTask'), icon: Icon.XMarkCircle, onAction: handleCancel }),
+              Action({ title: t('actionPickFiles'), icon: Icon.Plus, shortcut: SHORTCUT_PICK_FILES, onAction: handlePickFiles }),
+              Action({ title: t('actionPickFolder'), icon: Icon.Folder, shortcut: SHORTCUT_PICK_FOLDER, onAction: handlePickFolder }),
+              Action({ title: t('actionClearList'), icon: Icon.Trash, shortcut: SHORTCUT_CLEAR, onAction: handleClear })
+            ]
+          : [
+              Action({ title: t('actionPickFiles'), icon: Icon.Plus, shortcut: SHORTCUT_PICK_FILES, onAction: handlePickFiles }),
+              Action({ title: t('actionPickFolder'), icon: Icon.Folder, shortcut: SHORTCUT_PICK_FOLDER, onAction: handlePickFolder }),
+              Action({ title: t('actionEnsureEngine'), icon: Icon.Download, onAction: handleEnsureEngine })
+            ]
     }),
     children: [
       List.Section({

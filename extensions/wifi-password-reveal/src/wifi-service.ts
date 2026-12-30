@@ -11,7 +11,7 @@ import {
 import { callHostTransport, isRealElectronHost } from './native-ipc.js'
 import { encodeQr } from './qr-encoder.js'
 import { t } from './i18n.js'
-import { resolveErrorMessage } from './error-i18n.js'
+import { extractErrorCode, extractRawErrorText, resolveErrorMessage } from './error-i18n.js'
 import {
   NETSH_ZH_PROFILE_LINE_REGEX,
   NETSH_ZH_OPEN_AUTH_VALUES,
@@ -28,6 +28,18 @@ import {
 
 /** 不在 ZTools 客户端里运行时的稳定错误码 */
 export const NOT_IN_CLIENT_ERROR_CODE = 'NOT_IN_CLIENT'
+/** 未检测到无线网卡或 WLAN 服务未开启时的稳定错误码 */
+export const WIFI_UNAVAILABLE_ERROR_CODE = 'WIFI_ADAPTER_OR_SERVICE_UNAVAILABLE'
+
+const NO_WIFI_ADAPTER_OR_SERVICE_PATTERN =
+  /wlan\s*autoconfig|wlansvc|无线自动配置服务|wlan\s*服务(?:未开启|未启动|已停止)|未检测到无线网卡|没有无线网卡|没有无线接口|no wireless (?:network )?interface|there is no wireless interface|wireless adapter is available/i
+
+export function isNoWirelessAdapterOrWlanServiceError(rawText: string, code?: string): boolean {
+  if (code === WIFI_UNAVAILABLE_ERROR_CODE || code === 'NO_WIRELESS_ADAPTER' || code === 'WLAN_SERVICE_STOPPED') {
+    return true
+  }
+  return typeof rawText === 'string' && NO_WIFI_ADAPTER_OR_SERVICE_PATTERN.test(rawText)
+}
 
 /** 不在 ZTools 客户端里运行（拿不到宿主通道）时的提示；此时不显示任何示例网络 */
 export function getNotInClientMessage(): string {
@@ -387,7 +399,13 @@ export async function fetchSavedWifiProfiles(options: FetchWifiProfilesOptions =
     const execute = async (command: string, args: string[]) => {
       const result = await options.executor!(command, args)
       if (typeof result === 'string') return result
-      if (result.exitCode) throw new Error(result.stderr || t('errReadProfilesFailed'))
+      if (result.exitCode) {
+        const rawErr = (result.stderr || result.stdout || '').trim()
+        if (isNoWirelessAdapterOrWlanServiceError(rawErr)) {
+          throw Object.assign(new Error(t('errNoWifiAdapterTitle')), { code: WIFI_UNAVAILABLE_ERROR_CODE })
+        }
+        throw new Error(result.stderr || t('errReadProfilesFailed'))
+      }
       return result.stdout
     }
     let ssids: string[]
@@ -408,7 +426,14 @@ export async function fetchSavedWifiProfiles(options: FetchWifiProfilesOptions =
     throw Object.assign(new Error(t('notInClient')), { code: NOT_IN_CLIENT_ERROR_CODE })
   }
   const result = await callHostTransport<unknown>('wifi_get_profiles', {}, options.hostOverride)
-  if (!result.ok) throw new Error(resolveErrorMessage(result, t('errReadProfilesFailed')))
+  if (!result.ok) {
+    const rawErr = extractRawErrorText(result)
+    const rawCode = extractErrorCode(result)
+    if (isNoWirelessAdapterOrWlanServiceError(rawErr, rawCode)) {
+      throw Object.assign(new Error(t('errNoWifiAdapterTitle')), { code: WIFI_UNAVAILABLE_ERROR_CODE })
+    }
+    throw new Error(resolveErrorMessage(result, t('errReadProfilesFailed')))
+  }
   const data = result.data
   const records = Array.isArray(data) ? data : data && typeof data === 'object' ? (data as Record<string, unknown>).profiles : undefined
   if (!Array.isArray(records)) throw new Error(t('errInvalidHostProfiles'))

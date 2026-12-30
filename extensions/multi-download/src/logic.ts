@@ -9,7 +9,7 @@
 
 import { LocalStorage } from '@ztools/declarative-ui'
 import { t } from './i18n.js'
-import { resolveErrorMessage } from './error-i18n.js'
+import { extractErrorCode, extractHostCode, resolveErrorMessage } from './error-i18n.js'
 import {
   callHostTransport,
   ensureRuntimeCapability,
@@ -610,24 +610,55 @@ export async function saveOutputDirPreference(dir: string): Promise<void> {
   await LocalStorage.setItem(OUTPUT_DIR_STORAGE_KEY, dir.trim())
 }
 
+function isFileNotFoundResult(res: {
+  error?: string
+  errorCode?: string
+  errorDetails?: Record<string, unknown>
+}): boolean {
+  const code = extractErrorCode(res).toUpperCase()
+  const hostCode = extractHostCode(res).toUpperCase()
+  if (code === 'FILE_NOT_FOUND' || code === 'ENOENT' || hostCode === 'FILE_NOT_FOUND' || hostCode === 'ENOENT') {
+    return true
+  }
+  const raw = String(res.error || '')
+  // i18n-allow: legacy host fallback
+  return /\b(?:FILE_NOT_FOUND|ENOENT)\b|no such file|not found|does not exist|cannot find the (?:file|path)/i.test(raw) || /不存在|找不到指定/.test(raw)
+}
+
 export async function openDownloadItem(targetPath: string, hostBridge?: unknown): Promise<ActionOutcome> {
-  if (!targetPath.trim()) {
+  const clean = String(targetPath || '').trim()
+  if (!clean) {
     return { ok: false, errorCode: 'EMPTY_PATH', error: t('errEmptyPath'), message: t('errEmptyPath') }
   }
-  const ok = await openRealPath(targetPath, hostBridge)
-  return ok
-    ? { ok: true, message: t('msgOpened', { path: targetPath }) }
-    : { ok: false, errorCode: 'OPEN_FAILED', error: t('errOpenFailed', { path: targetPath }), message: t('errOpenFailed', { path: targetPath }) }
+  const res = await callHostTransport<{ success?: boolean }>('shell_open_path', { fullPath: clean }, hostBridge)
+  if (res.ok && res.data?.success !== false) {
+    return { ok: true, message: t('msgOpened', { path: clean }) }
+  }
+  if (isFileNotFoundResult(res)) {
+    const msg = t('errFileMissingOrMoved', { path: clean })
+    return { ok: false, errorCode: 'FILE_NOT_FOUND', error: msg, message: msg }
+  }
+  const reason = resolveErrorMessage(res, '')
+  const msg = reason ? t('errOpenFailedReason', { reason }) : t('errOpenFailed', { path: clean })
+  return { ok: false, errorCode: res.errorCode || 'OPEN_FAILED', error: msg, message: msg }
 }
 
 export async function revealDownloadItem(targetPath: string, hostBridge?: unknown): Promise<ActionOutcome> {
-  if (!targetPath.trim()) {
+  const clean = String(targetPath || '').trim()
+  if (!clean) {
     return { ok: false, errorCode: 'EMPTY_PATH', error: t('errEmptyPath'), message: t('errEmptyPath') }
   }
-  const ok = await showRealItemInFolder(targetPath, hostBridge)
-  return ok
-    ? { ok: true, message: t('msgRevealed', { path: targetPath }) }
-    : { ok: false, errorCode: 'REVEAL_FAILED', error: t('errRevealFailed', { path: targetPath }), message: t('errRevealFailed', { path: targetPath }) }
+  const res = await callHostTransport<{ success?: boolean }>('shell_show_item_in_folder', { fullPath: clean }, hostBridge)
+  if (res.ok && res.data?.success !== false) {
+    return { ok: true, message: t('msgRevealed', { path: clean }) }
+  }
+  if (isFileNotFoundResult(res)) {
+    const msg = t('errFileMissingOrMoved', { path: clean })
+    return { ok: false, errorCode: 'FILE_NOT_FOUND', error: msg, message: msg }
+  }
+  const reason = resolveErrorMessage(res, '')
+  const msg = reason ? t('errRevealFailedReason', { reason }) : t('errRevealFailed', { path: clean })
+  return { ok: false, errorCode: res.errorCode || 'REVEAL_FAILED', error: msg, message: msg }
 }
 
 export async function copyDownloadUrl(url: string, hostBridge?: unknown): Promise<ActionOutcome> {

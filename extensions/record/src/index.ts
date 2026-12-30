@@ -3,6 +3,7 @@
  *
  * - 支持全屏 / 指定窗口 / 自定义区域三模式，通过宿主交互式遮罩与独立悬浮控制条完成框选、待命、倒计时、暂停/继续与保存
  * - 支持系统音频回采与麦克风开关、录制时隐藏窗口开关、0/3/5 秒倒计时、MP4 / WebM / GIF 导出
+ * - 宿主声明 media.capture 的 cursor-effects 扩展时，提供录制画面鼠标特效三档设置（关闭 / 仅点击 / 光圈 + 点击）
  * - 支持录制后媒体探测（tool_media_probe）、二次转码/裁切（tool_media_transcode_run）、任务取消与引擎按需准备
  */
 import {
@@ -35,22 +36,28 @@ import {
   formatRecordTime,
   getRecordAudioSummary,
   getRecordCountdownOptions,
+  getRecordCursorFxOptions,
+  getCursorFxInactiveMessage,
   getRecordErrorCodeMap,
   getRecordFormatOptions,
   getRecordLimitationNote,
   getRecordModeLabel,
   getRecordModeOptions,
   isActiveRecordState,
+  isCursorEffectsSupported,
   isPermissionDeniedResult,
   loadCountdownSetting,
+  loadCursorFxSetting,
   loadHideWindowSetting,
   loadSavedRecordDir,
   normalizeCountdownSec,
+  normalizeCursorFx,
   openRecordFileLocation,
   openRecordedVideo,
   parseRecordProgressEvent,
   pauseScreenRecording,
   persistCountdownSetting,
+  persistCursorFxSetting,
   persistHideWindowSetting,
   persistRecordDir,
   pickOutputDirectoryDialog,
@@ -62,6 +69,7 @@ import {
   transcodeRecording,
   type CaptureSourceItem,
   type RecordCountdownSec,
+  type RecordCursorFx,
   type RecordFormat,
   type RecordFps,
   type RecordMode,
@@ -81,14 +89,24 @@ function errorText(err: unknown): string {
 }
 
 async function handleOpenPath(filePath: string) {
-  if (!(await openRecordedVideo(filePath))) {
-    showToast({ style: Toast.Style.Failure, title: t('openFailedTitle'), message: filePath })
+  const res = await openRecordedVideo(filePath)
+  if (!res.ok) {
+    showToast({
+      style: Toast.Style.Failure,
+      title: t('openFailedTitle'),
+      message: res.error ? `${res.error} (${filePath})` : filePath
+    })
   }
 }
 
 async function handleRevealPath(filePath: string) {
-  if (!(await openRecordFileLocation(filePath))) {
-    showToast({ style: Toast.Style.Failure, title: t('revealFailedTitle'), message: filePath })
+  const res = await openRecordFileLocation(filePath)
+  if (!res.ok) {
+    showToast({
+      style: Toast.Style.Failure,
+      title: t('revealFailedTitle'),
+      message: res.error ? `${res.error} (${filePath})` : filePath
+    })
   }
 }
 
@@ -167,8 +185,10 @@ export function RecordCommand() {
   const [includeMicrophone, setIncludeMicrophone] = useState(false)
   const [hideCallerWindow, setHideCallerWindow] = useState(true)
   const [countdownSec, setCountdownSec] = useState<RecordCountdownSec>(0)
+  const [cursorFx, setCursorFx] = useState<RecordCursorFx>('all')
   const [trimStartText, setTrimStartText] = useState('')
   const [trimDurationText, setTrimDurationText] = useState('')
+  const [showAdvanced, setShowAdvanced] = useState(false)
   const [customSaveDir, setCustomSaveDir] = useState('')
   const [workspace, setWorkspace] = useState<RecordWorkspaceSnapshot | null>(null)
   const [lastProbe, setLastProbe] = useState<RecordProbeSummary | null>(null)
@@ -188,6 +208,8 @@ export function RecordCommand() {
   const activeTaskIdRef = useRef(liveTaskId)
   const liveOutputPathRef = useRef(liveOutputPath)
   const terminalToastTaskRef = useRef('')
+  // 鼠标特效未生效提示去重：记录已提示过的 taskId，同一录制任务只提示一次
+  const cursorFxWarnedTaskRef = useRef('')
 
   modeRef.current = mode
   customSaveDirRef.current = customSaveDir
@@ -201,6 +223,14 @@ export function RecordCommand() {
     setLiveOutputPath('')
     activeTaskIdRef.current = ''
     liveOutputPathRef.current = ''
+  }
+
+  /** 宿主告知鼠标特效未生效时仅提示一次（按 taskId 去重），不打断录制 */
+  function warnCursorFxInactive(taskId: string, active: boolean | undefined, errorCode: string | undefined) {
+    if (active !== false || !errorCode || !taskId) return
+    if (cursorFxWarnedTaskRef.current === taskId) return
+    cursorFxWarnedTaskRef.current = taskId
+    showToast({ style: Toast.Style.Failure, title: getCursorFxInactiveMessage(errorCode) })
   }
 
   async function refreshWorkspace(announce = false, overrideDir?: string) {
@@ -228,6 +258,7 @@ export function RecordCommand() {
         if (typeof firstSession.includeMicrophone === 'boolean') {
           setIncludeMicrophone(firstSession.includeMicrophone)
         }
+        warnCursorFxInactive(firstSession.taskId, firstSession.cursorEffectsActive, firstSession.cursorEffectsError)
       } else if (ws.isRecording === false) {
         clearLiveCaptureState()
       }
@@ -309,10 +340,11 @@ export function RecordCommand() {
   useEffect(() => {
     isMountedRef.current = true
     void (async () => {
-      const [savedDir, savedHideWindow, savedCountdown] = await Promise.all([
+      const [savedDir, savedHideWindow, savedCountdown, savedCursorFx] = await Promise.all([
         loadSavedRecordDir(),
         loadHideWindowSetting(),
-        loadCountdownSetting()
+        loadCountdownSetting(),
+        loadCursorFxSetting()
       ])
       if (!isMountedRef.current) return
       if (savedDir) {
@@ -321,6 +353,7 @@ export function RecordCommand() {
       }
       setHideCallerWindow(savedHideWindow)
       setCountdownSec(savedCountdown)
+      setCursorFx(savedCursorFx)
       await refreshWorkspace(false, savedDir)
     })()
 
@@ -347,6 +380,7 @@ export function RecordCommand() {
         setLiveOutputPath(evt.outputPath)
         liveOutputPathRef.current = evt.outputPath
       }
+      warnCursorFxInactive(evt.taskId, evt.cursorEffectsActive, evt.cursorEffectsError)
 
       const terminalState =
         evt.phase === 'completed' || evt.captureState === 'completed'
@@ -450,6 +484,9 @@ export function RecordCommand() {
   const needsProvisioning =
     workspace?.captureStatus === 'needs_provisioning' || workspace?.transcodeStatus === 'needs_provisioning'
   const isUnsupported = workspace?.captureStatus === 'unsupported'
+  const needsSaveDirAuth = customSaveDir.trim() === ''
+  // 能力探测：复用工作区已查询的宿主能力快照，宿主未声明 cursor-effects 时不渲染该设置且不传参
+  const cursorFxSupported = isCursorEffectsSupported(workspace?.capabilities ?? null)
 
   function handleModeChange(nextVal: string) {
     if (!RECORD_MODE_VALUES.includes(nextVal as RecordMode)) return
@@ -477,6 +514,12 @@ export function RecordCommand() {
     const next = normalizeCountdownSec(nextVal)
     setCountdownSec(next)
     void persistCountdownSetting(next)
+  }
+
+  function handleCursorFxChange(nextVal: string) {
+    const next = normalizeCursorFx(nextVal)
+    setCursorFx(next)
+    void persistCursorFxSetting(next)
   }
 
   async function handleEnsureEngines(): Promise<void> {
@@ -558,7 +601,9 @@ export function RecordCommand() {
         interactive: true,
         hideCallerWindow,
         countdownSec
-      }
+      },
+      cursorFx,
+      cursorEffectsSupported: cursorFxSupported
     }
 
     let res = await startScreenRecording(config)
@@ -809,7 +854,8 @@ export function RecordCommand() {
             : t('badgeUnknown')
 
   const cardMetrics: Array<{ label: string; value: string }> = [
-    { label: t('metricSourcesCount'), value: String(availableSources.length) }
+    { label: t('metricSourcesCount'), value: String(availableSources.length) },
+    { label: t('metricSaveDir'), value: customSaveDir.trim() || t('saveDirAuthPending') }
   ]
   if (hasActiveSession) {
     const effectiveDuration = liveDurationMs ?? currentSession?.durationMs ?? null
@@ -895,45 +941,68 @@ export function RecordCommand() {
       ]
     },
     {
-      id: 'wb-rec-mic',
-      label: t('wbMicLabel'),
-      type: 'select' as const,
-      value: includeMicrophone ? 'on' : 'off',
-      onChange: (val: string) => setIncludeMicrophone(val === 'on'),
-      options: [
-        { label: t('toggleOff'), value: 'off' },
-        { label: t('toggleOn'), value: 'on' }
-      ]
-    },
-    {
-      id: 'wb-rec-hide-window',
-      label: t('wbHideWindowLabel'),
+      id: 'wb-advanced',
+      label: t('wbAdvancedLabel'),
       type: 'toggle' as const,
-      value: hideCallerWindow,
-      onChange: handleHideWindowChange
+      value: showAdvanced,
+      onChange: (val: boolean) => setShowAdvanced(Boolean(val))
     },
-    {
-      id: 'wb-rec-countdown',
-      label: t('wbCountdownLabel'),
-      type: 'select' as const,
-      value: String(countdownSec),
-      onChange: handleCountdownChange,
-      options: getRecordCountdownOptions().map((o) => ({ label: o.label, value: o.value }))
-    },
-    {
-      id: 'wb-rec-trim-start',
-      label: t('wbTrimStartLabel'),
-      type: 'text' as const,
-      value: trimStartText,
-      onChange: setTrimStartText
-    },
-    {
-      id: 'wb-rec-trim-duration',
-      label: t('wbTrimDurationLabel'),
-      type: 'text' as const,
-      value: trimDurationText,
-      onChange: setTrimDurationText
-    }
+    ...(showAdvanced
+      ? [
+          {
+            id: 'wb-rec-mic',
+            label: t('wbMicLabel'),
+            type: 'select' as const,
+            value: includeMicrophone ? 'on' : 'off',
+            onChange: (val: string) => setIncludeMicrophone(val === 'on'),
+            options: [
+              { label: t('toggleOff'), value: 'off' },
+              { label: t('toggleOn'), value: 'on' }
+            ]
+          },
+          {
+            id: 'wb-rec-hide-window',
+            label: t('wbHideWindowLabel'),
+            type: 'toggle' as const,
+            value: hideCallerWindow,
+            onChange: handleHideWindowChange
+          },
+          {
+            id: 'wb-rec-countdown',
+            label: t('wbCountdownLabel'),
+            type: 'select' as const,
+            value: String(countdownSec),
+            onChange: handleCountdownChange,
+            options: getRecordCountdownOptions().map((o) => ({ label: o.label, value: o.value }))
+          },
+          ...(cursorFxSupported
+            ? [
+                {
+                  id: 'wb-rec-cursor-fx',
+                  label: t('wbCursorFxLabel'),
+                  type: 'select' as const,
+                  value: cursorFx,
+                  onChange: handleCursorFxChange,
+                  options: getRecordCursorFxOptions().map((o) => ({ label: o.label, value: o.value }))
+                }
+              ]
+            : []),
+          {
+            id: 'wb-rec-trim-start',
+            label: t('wbTrimStartLabel'),
+            type: 'text' as const,
+            value: trimStartText,
+            onChange: setTrimStartText
+          },
+          {
+            id: 'wb-rec-trim-duration',
+            label: t('wbTrimDurationLabel'),
+            type: 'text' as const,
+            value: trimDurationText,
+            onChange: setTrimDurationText
+          }
+        ]
+      : [])
   ]
 
   // FilterBar 严格保证任意状态下 actions.length <= 2
@@ -1055,13 +1124,17 @@ export function RecordCommand() {
       previewCard: {
         title: t('wbCardTitle'),
         badge: cardBadge,
-        subtitle: needsProvisioning ? t('provisionPromptNote') : getRecordLimitationNote(),
+        subtitle: needsProvisioning
+          ? t('provisionPromptNote')
+          : needsSaveDirAuth
+            ? t('saveDirAuthNote')
+            : getRecordLimitationNote(),
         metrics: cardMetrics
       }
     },
     subList: {
       title: t('subListTitle'),
-      subtitle: t('subListSubtitle', {
+      subtitle: t(needsSaveDirAuth ? 'subListSubtitleAuthPending' : 'subListSubtitle', {
         count: filteredRecordings.length,
         size: formatBytes(knownBytes),
         dir: saveDir || t('unknownValue')

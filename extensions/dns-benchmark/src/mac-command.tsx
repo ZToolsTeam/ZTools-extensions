@@ -1,4 +1,4 @@
-import React, { Action, ActionPanel, Icon, List, Toast, showToast, useEffect, useLocale, useMemo, useRef, useState, getLocale } from '@ztools/declarative-ui'
+import React, { Action, ActionPanel, Icon, List, Toast, confirmAlert, showToast, useEffect, useLocale, useMemo, useRef, useState, getLocale } from '@ztools/declarative-ui'
 import { getPublicDnsPresets } from './dns-service.js'
 import { t } from './i18n.js'
 import { cancelDns, changeDns, flushDns, listServices, operationId, probeServers, type NetworkService, type ProbeResult } from './mac-dns-service.js'
@@ -91,6 +91,22 @@ export function MacDnsCommand({ featureCode = 'dns-benchmark-run' }: { featureCo
       await showToast(Toast.Style.Success, t('macAppliedToast'), next.servers.join(', ') || t('macAutoDnsLabel'))
     }
   })
+  /** 改系统 DNS 前必须确认：写清网络服务、当前与目标 DNS；确认框默认聚焦「取消」。前置校验不通过时直接走 change 报错，不弹确认 */
+  const confirmChange = async (action: 'apply' | 'reset' | 'restore', server?: string) => {
+    if (job.current) { await showToast(Toast.Style.Failure, t('macBusyTitle'), t('macBusyMsg')); return }
+    const service = current
+    if (!service || (action === 'restore' && !service.backup) || (action === 'apply' && !results.some(v => v.server === server && v.milliseconds !== null))) { await change(action, server); return }
+    const currentDns = service.servers.join(', ') || t('macAutoShort')
+    const options = action === 'apply'
+      ? { title: t('confirmApplyTitle', { nic: service.name, name: endpoints.find(v => v.server === server)?.name || server || '' }),
+          message: t('confirmApplyMsgMac', { nic: service.name, current: currentDns, server: server || '' }), primary: t('confirmApplyBtn') }
+      : action === 'reset'
+        ? { title: t('confirmResetDhcpTitle', { nic: service.name }), message: t('confirmResetDhcpMsg', { nic: service.name, dns: currentDns }), primary: t('confirmResetDhcpBtn') }
+        : { title: t('confirmRestoreTitle', { nic: service.name }),
+            message: t('confirmRestoreMsg', { current: currentDns, backup: service.backup!.servers.join(', ') || t('macAutoShort'), time: new Date(service.backup!.createdAt).toLocaleString(getLocale()) }), primary: t('confirmRestoreBtn') }
+    const confirmed = await confirmAlert({ title: options.title, message: options.message, primaryAction: { title: options.primary, style: 'destructive' }, dismissAction: { title: t('cancelBtn') } })
+    if (confirmed && alive.current) await change(action, server)
+  }
   const sorted = useMemo(() => endpoints.map(v => ({ ...v, probe: results.find(p => p.server === v.server) }))
     .sort((a, b) => (a.probe?.milliseconds ?? Infinity) - (b.probe?.milliseconds ?? Infinity))
     .filter(v => !query || `${v.name} ${v.server}`.toLowerCase().includes(query.toLowerCase())), [endpoints, results, query])
@@ -113,16 +129,16 @@ export function MacDnsCommand({ featureCode = 'dns-benchmark-run' }: { featureCo
     <List.Section title={t('macSectionPublic')}>
       {sorted.map(v => <List.Item key={v.server} id={v.server} title={v.name} subtitle={v.server} icon={Icon.Globe}
         accessories={[v.probe?.milliseconds === null ? { text: t('macProbeFailed'), tooltip: formatProbeFailureTooltip(v.probe) } : { text: v.probe ? `${v.probe.milliseconds} ms` : t('macProbePending') }, ...(current?.servers.includes(v.server) ? [{ text: t('macInUse') }] : [])]}
-        actions={<ActionPanel><Action title={t('macApplyAction')} onAction={() => change('apply', v.server)} /><Action.CopyToClipboard title={t('macCopyAddress')} content={v.server} /></ActionPanel>} />)}
+        actions={<ActionPanel><Action title={t('macApplyAction')} onAction={() => confirmChange('apply', v.server)} /><Action.CopyToClipboard title={t('macCopyAddress')} content={v.server} /></ActionPanel>} />)}
     </List.Section>
     {!query && <List.Section title={t('macSectionConfig')}>
       {isAutomatic
         ? <List.Item id="automatic" title={t('macAlreadyAutoTitle')} subtitle={t('macAlreadyAutoSub')} icon={Icon.RotateAntiClockwise} />
         : <List.Item id="automatic" title={t('macResetAutoTitle')} subtitle={t('macResetAutoSub')} icon={Icon.RotateAntiClockwise}
-          actions={<ActionPanel><Action title={t('macResetAutoTitle')} onAction={() => change('reset')} /></ActionPanel>} />}
+          actions={<ActionPanel><Action title={t('macResetAutoTitle')} onAction={() => confirmChange('reset')} /></ActionPanel>} />}
       {current?.backup
         ? <List.Item id="restore" title={t('macRestoreBackupTitle')} subtitle={`${current.backup.servers.join(', ') || t('macAutoShort')} · ${new Date(current.backup.createdAt).toLocaleString(getLocale())}`} icon={Icon.Clock}
-          actions={<ActionPanel><Action title={t('macRestoreAction')} onAction={() => change('restore')} /></ActionPanel>} />
+          actions={<ActionPanel><Action title={t('macRestoreAction')} onAction={() => confirmChange('restore')} /></ActionPanel>} />
         : <List.Item id="restore" title={t('macRestoreBackupTitle')} subtitle={t('macRestoreBackupEmptySub')} icon={Icon.Clock} />}
       <List.Item id="flush" title={t('macFlushTitle')} subtitle={t('macFlushSub')} icon={Icon.ArrowClockwise}
         actions={<ActionPanel><Action title={t('macFlushTitle')} onAction={() => work(async active => { await flushDns(active.id); if (alive.current) await showToast(Toast.Style.Success, t('macFlushDoneToast')) })} /></ActionPanel>} />

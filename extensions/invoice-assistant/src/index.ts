@@ -13,6 +13,7 @@ import {
   Icon,
   Clipboard,
   useState,
+  useEffect,
   useLocale,
   useRef,
   useNavigation,
@@ -31,6 +32,7 @@ import {
   defaultCheckedInvoiceIds,
   describeInvoiceIssues,
   detectInvoiceAnomalies,
+  ensureInvoiceEngines,
   exportInvoicesCsv,
   formatCurrency,
   getInvoiceCategoryGroups,
@@ -42,12 +44,14 @@ import {
   mergeInvoicesToPdf,
   openInvoiceLocation,
   parseInvoiceFiles,
+  probeInvoiceCapabilities,
   translateCategory,
   trashInvoiceFile,
   validateInvoiceEdits,
   type InvoiceEditValues,
   type InvoiceFieldKey,
-  type InvoiceRecordItem
+  type InvoiceRecordItem,
+  type ToolCapabilityStatus
 } from './logic.js'
 import { t } from './i18n.js'
 import {
@@ -132,9 +136,42 @@ export function InvoiceAssistantCommand() {
   const [invoices, setInvoices] = useState<InvoiceRecordItem[]>([])
   const [checkedIds, setCheckedIds] = useState<string[]>([])
   const [isBusy, setIsBusy] = useState(false)
+  const [engineStatus, setEngineStatus] = useState<ToolCapabilityStatus>('ready')
 
+  const mountedRef = useRef(true)
   const invoicesRef = useRef<InvoiceRecordItem[]>(invoices)
   invoicesRef.current = invoices
+
+  async function refreshCapabilities() {
+    const cap = await probeInvoiceCapabilities()
+    if (!mountedRef.current) return
+    setEngineStatus(cap.status)
+  }
+
+  useEffect(() => {
+    mountedRef.current = true
+    void refreshCapabilities()
+    return () => {
+      mountedRef.current = false
+    }
+  }, [])
+
+  async function handleEnsureEngines(): Promise<boolean> {
+    setIsBusy(true)
+    try {
+      const res = await ensureInvoiceEngines()
+      if (!mountedRef.current) return false
+      showToast({
+        style: res.ok ? Toast.Style.Success : Toast.Style.Failure,
+        title: res.ok ? t('toastEnsureEnginesOk') : t('toastEnsureEnginesFail'),
+        message: res.ok ? undefined : res.error
+      })
+      await refreshCapabilities()
+      return res.ok
+    } finally {
+      if (mountedRef.current) setIsBusy(false)
+    }
+  }
 
   async function runImport(task: () => Promise<FileImportResult>) {
     setIsBusy(true)
@@ -195,6 +232,7 @@ export function InvoiceAssistantCommand() {
   }
 
   const selectedInvoices = invoices.filter((i) => checkedIds.includes(i.id))
+  const mergeableSelectedInvoices = selectedInvoices.filter((i) => i.sourceKind === 'pdf' || i.sourceKind === 'image')
   const selectedSum = selectedInvoices.reduce((acc, i) => acc + (i.totalAmount ?? 0), 0)
   const incompleteCount = invoices.filter((i) => !isInvoiceComplete(i)).length
   const duplicateCount = invoices.filter((i) => i.isDuplicate).length
@@ -220,6 +258,10 @@ export function InvoiceAssistantCommand() {
   }
 
   async function handleMergePdf(targets: InvoiceRecordItem[]) {
+    if (engineStatus === 'needs_provisioning') {
+      const ready = await handleEnsureEngines()
+      if (!ready) return
+    }
     setIsBusy(true)
     try {
       const res = await mergeInvoicesToPdf(targets)
@@ -359,24 +401,81 @@ export function InvoiceAssistantCommand() {
     ...fileInputProps,
     filterBar: FilterBar({
       summaryText: t('subListSubtitle', { selected: selectedInvoices.length, sum: formatCurrency(selectedSum) }),
-      actions: [
-        {
-          id: 'inv-merge-pdf',
-          label: t('actionMergePdf', { count: selectedInvoices.length }),
-          title: t('actionMergePdf', { count: selectedInvoices.length }),
-          style: 'primary',
-          onAction: () => {
-            void handleMergePdf(selectedInvoices)
-          }
-        },
-        {
-          id: 'inv-pick-files',
-          label: t('actionPickFiles'),
-          title: t('actionPickFiles'),
-          style: 'secondary',
-          onAction: handlePickFiles
-        }
-      ]
+      actions:
+        engineStatus === 'needs_provisioning'
+          ? [
+              {
+                id: 'inv-ensure-engines',
+                label: t('actionEnsureEngines'),
+                title: t('actionEnsureEngines'),
+                style: 'primary',
+                onAction: () => {
+                  void handleEnsureEngines()
+                }
+              },
+              {
+                id: 'inv-pick-files',
+                label: t('actionPickFiles'),
+                title: t('actionPickFiles'),
+                style: 'secondary',
+                onAction: handlePickFiles
+              }
+            ]
+          : invoices.length === 0
+          ? [
+              {
+                id: 'inv-pick-files',
+                label: t('actionPickFiles'),
+                title: t('actionPickFiles'),
+                style: 'primary',
+                onAction: handlePickFiles
+              },
+              {
+                id: 'inv-pick-folder',
+                label: t('actionPickFolder'),
+                title: t('actionPickFolder'),
+                style: 'secondary',
+                onAction: handlePickFolder
+              }
+            ]
+          : mergeableSelectedInvoices.length > 0
+            ? [
+                {
+                  id: 'inv-merge-pdf',
+                  label: t('actionMergePdf', { count: mergeableSelectedInvoices.length }),
+                  title: t('actionMergePdf', { count: mergeableSelectedInvoices.length }),
+                  style: 'primary',
+                  onAction: () => {
+                    void handleMergePdf(mergeableSelectedInvoices)
+                  }
+                },
+                {
+                  id: 'inv-pick-files',
+                  label: t('actionPickFiles'),
+                  title: t('actionPickFiles'),
+                  style: 'secondary',
+                  onAction: handlePickFiles
+                }
+              ]
+            : [
+                {
+                  id: 'inv-pick-files',
+                  label: t('actionPickFiles'),
+                  title: t('actionPickFiles'),
+                  style: 'primary',
+                  onAction: handlePickFiles
+                },
+                {
+                  id: 'inv-merge-pdf',
+                  label: t('actionMergePdf', { count: 0 }),
+                  title: t('actionMergePdf', { count: 0 }),
+                  style: 'secondary',
+                  disabled: true,
+                  onAction: () => {
+                    void handleMergePdf([])
+                  }
+                }
+              ]
     }),
     workbenchPanel: {
       title: t('wbTitle'),
@@ -401,6 +500,11 @@ export function InvoiceAssistantCommand() {
       ],
       previewCard: {
         title: t('wbCardTitle'),
+        ...(engineStatus === 'needs_provisioning'
+          ? { badge: t('badgeEngineProvision') }
+          : engineStatus === 'unsupported'
+            ? { badge: t('badgeEngineUnsupported') }
+            : {}),
         subtitle: t('cardNote'),
         metrics: [
           { label: t('metricTotalCount'), value: String(invoices.length) },
@@ -422,6 +526,9 @@ export function InvoiceAssistantCommand() {
     actions: ActionPanel({
       title: t('panelTitle'),
       children: [
+        ...(engineStatus === 'needs_provisioning'
+          ? [Action({ title: t('actionEnsureEngines'), icon: Icon.Download, onAction: () => { void handleEnsureEngines() } })]
+          : []),
         Action({ title: t('actionPickFiles'), icon: Icon.Plus, onAction: handlePickFiles }),
         Action({ title: t('actionPickFolder'), icon: Icon.Folder, onAction: handlePickFolder }),
         Action({ title: t('actionMergePdf', { count: selectedInvoices.length }), icon: Icon.Document, onAction: () => handleMergePdf(selectedInvoices) }),

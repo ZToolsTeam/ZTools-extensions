@@ -204,11 +204,17 @@ export function FolderSyncCommand({ featureCode = 'folder-sync-workbench' }: { f
       <List.Dropdown.Item title={t('filterModified')} value="modified" />{mirror && <List.Dropdown.Item title={t('filterOrphan')} value="orphan" />}<List.Dropdown.Item title={t('filterConflict')} value="conflict" />
     </List.Dropdown>}
     actions={emptyActions}
-    filterBar={{ summaryText: status || t('statusInit'), actions: busy ? [{ id: 'cancel', title: t('btnStop'), onAction: () => controller.current?.abort() }] : [
-      { id: 'pick-source', title: t('btnPickSource'), onAction: pickSource },
-      { id: 'pick-target', title: t('btnPickTarget'), onAction: pickTarget },
-      ...(ready ? [{ id: 'swap', title: t('btnSwapDirs'), onAction: swapDirs }, { id: 'compare', title: t('btnRecompare'), onAction: compare }] : [])
-    ] }}
+    filterBar={{ summaryText: status || t('statusInit'), actions: busy
+      ? [{ id: 'cancel', title: t('btnStop'), onAction: () => controller.current?.abort() }]
+      : ready
+        ? [
+            { id: 'compare', title: t('btnRecompare'), style: 'primary', onAction: compare },
+            { id: 'repick', title: t('actionRepickDirs'), onAction: pick }
+          ]
+        : [
+            { id: 'pick-source', title: t('btnPickSource'), style: 'primary', onAction: pickSource },
+            { id: 'pick-target', title: t('btnPickTarget'), onAction: pickTarget }
+          ] }}
     workbenchPanel={{ title: t('wbTitle'), subtitle: t('wbSubtitle'), fields: [
       { id: 'mode', label: t('fieldModeLabel'), type: 'select', value: syncMode, options: [{ label: t('modeIncremental'), value: 'incremental' }, { label: t('modeTwoWay'), value: 'two-way' }, ...(mirror ? [{ label: t('modeMirror'), value: 'mirror' }] : [])], onChange: value => { if (!busy) { setSyncMode(value as SyncMode); invalidate() } } },
       { id: 'ignore', label: t('fieldIgnoreLabel'), type: 'toggle', value: ignoreDevJunk, onChange: value => { if (!busy) { setIgnoreDevJunk(Boolean(value)); invalidate() } } },

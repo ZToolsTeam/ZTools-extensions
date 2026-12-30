@@ -74,14 +74,17 @@ function getCategoryIcon(category: SnippetCategory): Icon {
 
 export interface SnippetEditFormProps {
   initialData?: SnippetItem
+  defaultCategory?: SnippetCategory
   onSave: (input: SnippetFormInput, expected?: SnippetItem) => Promise<void>
 }
 
-export function SnippetEditForm({ initialData, onSave }: SnippetEditFormProps) {
+export function SnippetEditForm({ initialData, defaultCategory, onSave }: SnippetEditFormProps) {
   useLocale()
   const { pop } = useNavigation()
   const [title, setTitle] = useState(initialData?.title || '')
-  const [category, setCategory] = useState<SnippetCategory>(initialData?.category || 'general')
+  const [category, setCategory] = useState<SnippetCategory>(
+    initialData?.category || defaultCategory || 'general'
+  )
   const [keyword, setKeyword] = useState(initialData?.keyword || '')
   const [content, setContent] = useState(initialData?.content || '')
 
@@ -401,13 +404,18 @@ export function Snippets({ featureCode = 'snippets-all', initialSnippets }: Snip
     return <List isLoading={isLoading}><List.Item id="load-state" title={loadError ? t('loadErrorTitle') : t('loadingTitle')} subtitle={loadError || undefined} /></List>
   }
 
+  const newSnippetDefaultCategory: SnippetCategory =
+    categoryFilter === 'all' ? 'general' : (categoryFilter as SnippetCategory)
+  const openNewSnippetForm = () =>
+    push(<SnippetEditForm defaultCategory={newSnippetDefaultCategory} onSave={handleSaveSnippet} />)
+
   const globalActions = (
     <>
       <Action
         title={t('newSnippetAction')}
         icon={Icon.Plus}
         shortcut={{ modifiers: ['ctrl'], key: 'n' }}
-        onAction={() => push(<SnippetEditForm onSave={handleSaveSnippet} />)}
+        onAction={openNewSnippetForm}
       />
       <Action
         title={t('importJsonAction')}
@@ -461,7 +469,7 @@ export function Snippets({ featureCode = 'snippets-all', initialSnippets }: Snip
           {
             id: 'new-snippet',
             title: t('newSnippetAction'),
-            onAction: () => push(<SnippetEditForm onSave={handleSaveSnippet} />)
+            onAction: openNewSnippetForm
           }
         ]
       }}
@@ -478,7 +486,7 @@ export function Snippets({ featureCode = 'snippets-all', initialSnippets }: Snip
                 title={t('newSnippetAction')}
                 icon={Icon.Plus}
                 shortcut={{ modifiers: ['ctrl'], key: 'n' }}
-                onAction={() => push(<SnippetEditForm onSave={handleSaveSnippet} />)}
+                onAction={openNewSnippetForm}
               />
               <Action
                 title={t('importJsonAction')}

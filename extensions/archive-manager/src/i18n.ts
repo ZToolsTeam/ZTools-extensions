@@ -19,6 +19,7 @@ const MESSAGES = {
     errArchivePathEmpty: '请先选择有效的归档文件',
     errInspectFailed: '读取归档目录失败',
     errExtractFailed: '解压归档失败',
+    errExtractAlreadyExists: '目标文件夹中已存在同名文件，请更换目标目录或开启左侧「覆盖同名文件」',
     errCreateFailed: '创建归档失败',
     errNoPackSources: '请先添加至少 1 个待打包文件或目录',
     err7zNotSupported: '当前宿主尚未启用 7z-family 扩展，请先准备归档扩展引擎或改选 ZIP 格式',
@@ -30,6 +31,8 @@ const MESSAGES = {
     modePack: '压缩打包',
     wbTitle: '归档工作台',
     wbModeLabel: '工作模式',
+    wbExtractSubdirLabel: '解压到同名文件夹',
+    wbOverwriteLabel: '覆盖同名文件',
     wbPasswordLabel: '解压 / 打包密码 (可选)',
     wbFormatLabel: '打包格式',
     wbLevelLabel: '压缩级别',
@@ -44,6 +47,9 @@ const MESSAGES = {
     levelNormal: '标准压缩 (5)',
     levelMax: '极限压缩 (9)',
     actionPickArchive: '打开归档文件...',
+    actionCloseArchive: '关闭归档',
+    actionCloseArchiveMenu: '关闭当前归档',
+    authorizeTrashFolderTitle: '授权压缩包所在文件夹以移入回收站',
     actionAddPackFiles: '添加待打包文件...',
     actionAddPackFolder: '添加待打包目录...',
     actionExtractAll: '整包解压',
@@ -100,7 +106,12 @@ const MESSAGES = {
     metricExtReady: '已支持',
     metricExtHidden: '未启用 (仅 ZIP)',
     metricTotalSize: '归档总原始大小',
-    metricPackSources: '待打包项'
+    metricPackSources: '待打包项',
+    confirmTrashArchiveTitle: '将此压缩包移入回收站？',
+    confirmTrashArchiveMsg: '文件「{path}」将被移入系统回收站（可在回收站中恢复）。',
+    confirmTrashArchiveBtn: '移入回收站',
+    toastTrashedOk: '已将压缩包移入回收站',
+    toastTrashedFail: '移入回收站失败'
   },
   'en-US': {
     sizeUnknown: 'Unknown size',
@@ -120,6 +131,7 @@ const MESSAGES = {
     errArchivePathEmpty: 'Select a valid archive file first',
     errInspectFailed: 'Failed to inspect archive',
     errExtractFailed: 'Failed to extract archive',
+    errExtractAlreadyExists: 'Target file already exists in destination. Choose another folder or enable "Overwrite Existing".',
     errCreateFailed: 'Failed to create archive',
     errNoPackSources: 'Add at least 1 file or folder to pack first',
     err7zNotSupported: 'Host 7z-family extension is unavailable; provision 7zz or use ZIP format',
@@ -131,6 +143,8 @@ const MESSAGES = {
     modePack: 'Create Archive',
     wbTitle: 'Archive Workbench',
     wbModeLabel: 'Workflow',
+    wbExtractSubdirLabel: 'Extract to Subfolder',
+    wbOverwriteLabel: 'Overwrite Existing',
     wbPasswordLabel: 'Password (optional)',
     wbFormatLabel: 'Archive Format',
     wbLevelLabel: 'Compression Level',
@@ -145,6 +159,9 @@ const MESSAGES = {
     levelNormal: 'Normal (5)',
     levelMax: 'Maximum (9)',
     actionPickArchive: 'Open Archive...',
+    actionCloseArchive: 'Close Archive',
+    actionCloseArchiveMenu: 'Close Current Archive',
+    authorizeTrashFolderTitle: 'Authorize Archive Folder to Move to Trash',
     actionAddPackFiles: 'Add Files to Pack...',
     actionAddPackFolder: 'Add Folders to Pack...',
     actionExtractAll: 'Extract All',
@@ -201,7 +218,12 @@ const MESSAGES = {
     metricExtReady: 'Enabled',
     metricExtHidden: 'ZIP Only',
     metricTotalSize: 'Uncompressed Size',
-    metricPackSources: 'Sources to Pack'
+    metricPackSources: 'Sources to Pack',
+    confirmTrashArchiveTitle: 'Move this archive to Recycle Bin?',
+    confirmTrashArchiveMsg: '"{path}" will be moved to the system Recycle Bin / Trash.',
+    confirmTrashArchiveBtn: 'Move to Trash',
+    toastTrashedOk: 'Archive moved to Recycle Bin',
+    toastTrashedFail: 'Failed to move archive to Recycle Bin'
   }
 }
 

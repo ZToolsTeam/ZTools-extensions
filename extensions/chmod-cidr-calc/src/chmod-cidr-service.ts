@@ -199,6 +199,7 @@ export function splitIpv4Cidr(rawInput: string, parts: SubnetSplitCount = 4): Ci
       cidr: `${subCalc.networkAddress}/${subCalc.prefixLength}`,
       networkAddress: subCalc.networkAddress,
       prefixLength: subCalc.prefixLength,
+      netmask: subCalc.netmask,
       broadcastAddress: subCalc.broadcastAddress,
       firstUsableIp: subCalc.firstUsableIp,
       lastUsableIp: subCalc.lastUsableIp,

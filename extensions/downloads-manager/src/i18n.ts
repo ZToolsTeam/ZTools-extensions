@@ -54,6 +54,7 @@ const rawT = createTranslator(
       errItemNotFound: "未找到这个下载项，请刷新列表",
       errItemBusyOrMissing: "文件可能正在被占用或已不存在，请刷新列表后重试",
       errInvalidFilePath: "文件路径无效",
+      errFileMissingOrMoved: "文件不存在，可能已被移动或删除",
       errActionUnconfirmed: "未收到成功回执，请核对后重试。",
 
       // index.tsx
@@ -96,10 +97,10 @@ const rawT = createTranslator(
       actionOpenFile: "打开文件",
       toastOpened: "已打开: {name}",
       toastOpenFailed: "无法打开文件",
-      actionRevealFolder: "打开所在文件夹并选中",
+      actionRevealFolder: "定位文件",
       toastRevealed: "已在文件管理器中定位文件",
       toastRevealFailed: "无法定位文件",
-      actionCopyEntity: "复制文件实体（可直接粘贴到微信/桌面）",
+      actionCopyEntity: "复制文件",
       toastCopiedEntity: "已复制文件实体: {name}",
       toastCopyEntityFailed: "复制文件实体失败",
       toastCopiedEntityHint: "可粘贴到支持文件粘贴的应用或文件夹",
@@ -207,6 +208,7 @@ const rawT = createTranslator(
       errItemNotFound: "Download item not found; please refresh",
       errItemBusyOrMissing: "File may be in use or missing; refresh and retry",
       errInvalidFilePath: "Invalid file path",
+      errFileMissingOrMoved: "File not found; it may have been moved or deleted",
       errActionUnconfirmed: "Action unconfirmed; please verify and retry.",
 
       // index.tsx

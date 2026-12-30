@@ -185,3 +185,70 @@ test('新建保险箱强制二次确认主密码：两次不一致直接阻断�
     assert.equal(host.lastToast().title, '加密保险箱初始化完成')
   } finally { view.unmount() }
 })
+
+test('初始化表单显式提示主密码不可找回警告（中英双语且 en-US 零中文）', async () => {
+  const zhView = await mount(Vault)
+  try {
+    assert.match(zhView.text(), /无法找回|永久无法恢复/)
+  } finally { zhView.unmount() }
+
+  host.setLocale('en-US')
+  const enView = await mount(Vault)
+  try {
+    const enText = enView.text()
+    assert.match(enText, /cannot be recovered or reset/i)
+    assert.match(enText, /permanently unrecoverable/i)
+    assert.doesNotMatch(enText, /[\u4e00-\u9fa5]/)
+  } finally {
+    enView.unmount()
+    host.setLocale('zh-CN')
+  }
+})
+
+test('60 万次 PBKDF2 解锁与列表变更期间设置 isLoading=true，完成后在 finally 恢复 false', async () => {
+  const entry = createVaultEntry({ title: '加载态测试凭据', category: 'login', secretPlain: 'loading-secret' })
+  const envelope = await encryptVaultEntries(password, [entry])
+  seed(JSON.stringify(envelope))
+
+  const subtle = globalThis.crypto.subtle
+  const origDeriveKey = subtle.deriveKey.bind(subtle)
+  let resolveDerive
+  let markDeriveStarted
+  const resetGate = () => new Promise(resolve => { markDeriveStarted = resolve })
+
+  let deriveGate = resetGate()
+  subtle.deriveKey = async (...args) => {
+    markDeriveStarted()
+    await new Promise(resolve => { resolveDerive = resolve })
+    return origDeriveKey(...args)
+  }
+
+  const view = await mount(Vault)
+  try {
+    await fillPassword(view)
+    const unlockPromise = view.run(null, '解锁保险箱')
+    await deriveGate
+    await tick()
+    assert.equal(view.tree().props.isLoading, true, '解锁 PBKDF2 期间表单应处于 isLoading=true')
+    assert.ok(findField(view, 'masterPassword'), '解锁 PBKDF2 期间应保留解锁表单而非切回读取页')
+    resolveDerive()
+    await unlockPromise
+    await tick()
+    assert.equal(view.tree().props.isLoading, false)
+    assert.ok(view.item(entry.id))
+
+    // 列表删除变更 PBKDF2 期间也应置 isLoading=true，完成后恢复 false
+    deriveGate = resetGate()
+    const deletePromise = view.run(view.item(entry.id), '删除此凭据')
+    await deriveGate
+    await tick()
+    assert.equal(view.tree().props.isLoading, true, '列表变更 PBKDF2 期间应处于 isLoading=true')
+    resolveDerive()
+    await deletePromise
+    await tick()
+    assert.equal(view.tree().props.isLoading, false)
+  } finally {
+    subtle.deriveKey = origDeriveKey
+    view.unmount()
+  }
+})

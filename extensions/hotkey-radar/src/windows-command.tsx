@@ -114,6 +114,14 @@ export function HotkeyRadarCommand(props: HotkeyRadarCommandProps = {}) {
   }
 
   const isConflictMode = modeFilter.startsWith('conflict')
+  const hasQuery = searchText.trim().length > 0
+  const isConflictEmpty =
+    isConflictMode &&
+    !isLoading &&
+    !probeError &&
+    filteredConflictItems.length === 0 &&
+    !parsedCustomCombo?.valid
+  const isSheetEmpty = !isConflictMode && filteredSheetItems.length === 0
   const summaryText = isConflictMode
     ? t('winSummaryConflict', { total: probedKeys.length, occupied: occupiedCount })
     : t('winSummarySheet', { count: filteredSheetItems.length })
@@ -192,8 +200,67 @@ export function HotkeyRadarCommand(props: HotkeyRadarCommandProps = {}) {
           }
         ]
       }}
+      actions={
+        isConflictEmpty ? (
+          <ActionPanel>
+            {hasQuery && (
+              <Action
+                title={t('winActionClearSearch')}
+                icon={Icon.XMarkCircle}
+                onAction={() => setSearchText('')}
+              />
+            )}
+            <Action
+              title={t('winBtnRescan')}
+              icon={Icon.ArrowClockwise}
+              onAction={() => {
+                void reloadConflictScan()
+              }}
+            />
+            {modeFilter === 'conflict:occupied' && (
+              <Action
+                title={t('winDdAllConflict')}
+                icon={Icon.Terminal}
+                onAction={() => setModeFilter('conflict')}
+              />
+            )}
+          </ActionPanel>
+        ) : isSheetEmpty ? (
+          <ActionPanel>
+            {hasQuery && (
+              <Action
+                title={t('winActionClearSearch')}
+                icon={Icon.XMarkCircle}
+                onAction={() => setSearchText('')}
+              />
+            )}
+            {modeFilter !== 'sheet:all' && (
+              <Action
+                title={t('winDdAllSheet')}
+                icon={Icon.Document}
+                onAction={() => setModeFilter('sheet:all')}
+              />
+            )}
+          </ActionPanel>
+        ) : undefined
+      }
     >
       {isConflictMode ? (
+        isConflictEmpty ? (
+          <List.EmptyView
+            icon={modeFilter === 'conflict:occupied' ? Icon.CheckCircle : Icon.MagnifyingGlass}
+            title={
+              modeFilter === 'conflict:occupied'
+                ? t('winEmptyNoOccupiedTitle')
+                : t('winEmptyConflictSearchTitle')
+            }
+            description={
+              modeFilter === 'conflict:occupied'
+                ? t('winEmptyNoOccupiedSubtitle')
+                : t('winEmptyConflictSearchSubtitle')
+            }
+          />
+        ) : (
         <List.Section
           title={t('winSecConflict')}
           subtitle={t('winSecConflictSub')}
@@ -264,6 +331,13 @@ export function HotkeyRadarCommand(props: HotkeyRadarCommandProps = {}) {
             />
           ))}
         </List.Section>
+        )
+      ) : isSheetEmpty ? (
+        <List.EmptyView
+          icon={Icon.MagnifyingGlass}
+          title={t('winEmptySheetTitle')}
+          description={t('winEmptySheetSubtitle')}
+        />
       ) : (
         <List.Section
           title={t('winSecSheet')}

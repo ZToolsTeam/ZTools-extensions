@@ -2,7 +2,7 @@
   "id": "invoice-assistant",
   "name": "发票助手",
   "description": "支持导入 XML、OFD、PDF 与扫描图片四类电子发票：自动解析结构化字段、识别扫描件内容并合并报销单 PDF；未识别字段自动标记以便人工补录，支持发票号查重、0 元票据校验与导出报销明细 CSV",
-  "version": "2.0.1",
+  "version": "2.0.3",
   "minAppVersion": "1.3.0.4",
   "author": "ZTools Team",
   "entry": "dist/index.js",

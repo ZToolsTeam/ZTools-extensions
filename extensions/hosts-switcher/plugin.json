@@ -1,7 +1,7 @@
 {
   "id": "hosts-switcher",
   "name": "Hosts 切换",
-  "version": "1.0.13",
+  "version": "1.0.14",
   "description": "保存并切换多套 Hosts 方案；写入前预览、校验与备份，经受控提权写应用并支持读回核验与恢复",
   "author": "ZTools Team",
   "category": [

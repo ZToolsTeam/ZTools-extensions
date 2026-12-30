@@ -133,10 +133,10 @@ test('取色历史持久化并在界面展示，支持清空历史二次确认',
     const histItem = view.items().find((i) => String(i.props.id).startsWith('hist-'))
     assert.ok(histItem, '左栏应展示取色历史')
     assert.equal(histItem.props.title, '#30D158')
-    assert.ok(
-      (view.tree().props.filterBar?.actions || []).some((a) => a.id === 'clear-history'),
-      '有取色历史时顶栏显示清空历史按钮'
-    )
+    const filterActions = view.tree().props.filterBar?.actions || []
+    assert.equal(filterActions.length, 2, '顶栏只应保留屏幕取色与读剪贴板两个按钮')
+    assert.ok(!filterActions.some((a) => a.id === 'clear-history'), '清空历史不应出现在顶栏')
+    assert.ok(view.actions(histItem).some((a) => a.props.title === '清空历史'), '清空历史保留在历史条目动作面板')
 
     host.setConfirm(false)
     await view.run(histItem, '清空历史')
@@ -189,4 +189,80 @@ test('从调色板移除单个颜色需要确认：取消不删，确认后才�
   await view.run(view.item('c1'), '从调色板移除')
   assert.deepEqual(JSON.parse(host.storage.get('color_picker_palette')).map((c) => c.id), ['c2'])
   assert.equal(host.lastToast().title, '已移除 #111111')
+})
+
+test('对比度检测支持从顶栏与动作面板直接屏幕取色填入前景色和背景色', async () => {
+  const pickedQueue = [
+    { ok: true, hex: '#112233', rgb: { r: 17, g: 34, b: 51 }, x: 10, y: 20 },
+    { ok: true, hex: '#FFFFFF', rgb: { r: 255, g: 255, b: 255 }, x: 30, y: 40 },
+    { ok: true, hex: '#445566', rgb: { r: 68, g: 85, b: 102 }, x: 50, y: 60 }
+  ]
+  host.ipc.screen_pick_color = async () => pickedQueue.shift()
+
+  const view = await mount(commands['contrast-check'])
+  try {
+    // 初始空态：顶栏 1 个屏幕取色按钮，hint 动作面板也有屏幕取色
+    let barActions = view.tree().props.filterBar?.actions || []
+    assert.equal(barActions.length, 1)
+    assert.equal(barActions[0].id, 'pick-screen-color')
+    assert.ok(view.actions(view.item('hint')).some((a) => a.props.title === '屏幕取色'))
+
+    // 第一次从顶栏取色：填入前景色，展示白底/黑底对比度
+    await barActions[0].onAction()
+    await tick(10)
+    assert.equal(view.tree().props.searchText, '#112233')
+    assert.ok(view.item('on-white'))
+    barActions = view.tree().props.filterBar?.actions || []
+    assert.equal(barActions.length, 1)
+
+    // 第二次从动作面板取色：自动追加背景色，形成双色对比，顶栏出现交换按钮（共 2 个）
+    await view.run(view.item('on-white'), '屏幕取色')
+    await tick(10)
+    assert.equal(view.tree().props.searchText, '#112233 #FFFFFF')
+    assert.equal(view.item('pair').props.title, '#112233 在 #FFFFFF 上')
+    barActions = view.tree().props.filterBar?.actions || []
+    assert.equal(barActions.length, 2)
+    assert.deepEqual(barActions.map((a) => a.id), ['pick-screen-color', 'swap-colors'])
+    assert.ok(view.actions(view.item('pair')).some((a) => a.props.title === '屏幕取色'))
+
+    // 第三次取色：开启新一轮比较
+    await barActions[0].onAction()
+    await tick(10)
+    assert.equal(view.tree().props.searchText, '#445566')
+  } finally {
+    view.unmount()
+  }
+})
+
+test('屏幕取色：宿主 IPC 失败信封按结构化错误码识别录屏权限，其他失败如实透传原因', async () => {
+  // 宿主（screen_pick_color 权限预检）返回 PERMISSION_DENIED + 细分 hostCode，消息语言与插件无关
+  for (const message of ['Screen Recording permission is required', '缺少系统屏幕录制权限', 'opaque']) {
+    await assert.rejects(
+      () => pickScreenColor({
+        screen_pick_color: async () => ({ success: false, error: { code: 'PERMISSION_DENIED', message, details: { hostCode: 'SCREEN_RECORDING_PERMISSION_DENIED' } } })
+      }),
+      (err) => err?.code === 'SCREEN_RECORDING_PERMISSION_DENIED' && /屏幕录制|Screen Recording/.test(err.message)
+    )
+  }
+  // 仅有细分 hostCode（标准码不是 PERMISSION_DENIED）同样识别
+  await assert.rejects(
+    () => pickScreenColor({
+      screen_pick_color: async () => ({ success: false, error: { code: 'SCREEN_ERROR', message: 'x', details: { hostCode: 'SCREEN_RECORDING_PERMISSION_DENIED' } } })
+    }),
+    (err) => err?.code === 'SCREEN_RECORDING_PERMISSION_DENIED'
+  )
+  // 已授权但捕获失败（SCREEN_ERROR）不能误报为缺权限，原因原样透传
+  await assert.rejects(
+    () => pickScreenColor({
+      screen_pick_color: async () => ({ success: false, error: { code: 'SCREEN_ERROR', message: '无法捕获屏幕画面', details: { hostCode: 'SCREEN_PICK_CAPTURE_FAILED' } } })
+    }),
+    (err) => err?.code !== 'SCREEN_RECORDING_PERMISSION_DENIED' && err?.message === '无法捕获屏幕画面'
+  )
+  const enCapture = 'Unable to capture screen; please check system Screen Recording permission'
+  await assert.rejects(
+    () => pickScreenColor({
+      screen_pick_color: async () => ({ success: false, error: { code: 'SCREEN_ERROR', message: enCapture, details: { hostCode: 'SCREEN_PICK_CAPTURE_FAILED' } } })
+    }),
+    (err) => err?.code !== 'SCREEN_RECORDING_PERMISSION_DENIED' && err?.message === enCapture
+  )
 })

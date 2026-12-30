@@ -681,3 +681,33 @@ test('中英文 i18n 词典键集合与占位符 100% 一致，无空字符串�
     assert.equal(emojiRe.test(en[key]), false, `en-US.${key} 不得包含彩色 Emoji`)
   }
 })
+
+test('大白话检索：带空格、中英混输与口语同义词按分词 AND 命中，拼音与首字母保持可用', async () => {
+  const { tokenizeEmergencyQuery, pinyinInitials } = await import('../dist/git-helper-service.js')
+  const firstId = (q) => searchGitEmergencies(q)[0]?.id
+  const ids = (q) => searchGitEmergencies(q).map((item) => item.id)
+  // 报告中的口语查询全部能命中最相关的场景，并排在第一位
+  assert.equal(firstId('撤销 commit'), 'undo-last-commit-keep-changes')
+  assert.equal(firstId('撤销commit'), 'undo-last-commit-keep-changes')
+  assert.equal(firstId('撤回提交'), 'undo-last-commit-keep-changes')
+  assert.equal(firstId('reset --hard 找回'), 'recover-deleted-branch-or-hard-reset')
+  assert.equal(firstId('误提交到 main'), 'committed-to-wrong-branch')
+  assert.equal(firstId('push 错了'), 'revert-pushed-public-commit')
+  assert.ok(ids('删除了分支').includes('recover-deleted-branch-or-hard-reset'))
+  assert.equal(firstId('wrong branch'), 'committed-to-wrong-branch')
+  // 多词 AND：任一词无法命中则无结果，不退化成 OR
+  assert.deepEqual(ids('提交 不存在的词汇'), [])
+  assert.deepEqual(ids('xyzabc'), [])
+  // 空白查询返回全部
+  assert.equal(searchGitEmergencies('   ').length, GIT_EMERGENCY_DATABASE.length)
+  // 全拼与首字母
+  assert.ok(ids('chexiao').includes('undo-last-commit-keep-changes'))
+  assert.equal(firstId('cxtj'), 'undo-last-commit-keep-changes')
+  assert.equal(pinyinInitials('chexiaotijiao'), 'cxtj')
+  assert.equal(pinyinInitials('amend'), '')
+  // 分词：中英边界、标点、虚词
+  assert.deepEqual(tokenizeEmergencyQuery('撤销commit，了').map((tk) => tk.literal), ['撤销', 'commit', '了'])
+  assert.deepEqual(tokenizeEmergencyQuery('误提交到').map((tk) => tk.parts.map((g) => g[0])), [['误', '提交']])
+  assert.deepEqual(tokenizeEmergencyQuery('reset --hard').map((tk) => tk.literal), ['reset', 'hard'])
+  assert.deepEqual(tokenizeEmergencyQuery(''), [])
+})

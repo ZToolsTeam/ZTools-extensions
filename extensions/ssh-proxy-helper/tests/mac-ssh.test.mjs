@@ -124,6 +124,7 @@ test('主机右栏 Detail 完整呈现 HostName/User/Port/IdentityFile/ProxyJump
   state.ssh.hosts = [hostEntry]
   const v = await open()
   const item = v.item('ssh:fixture')
+  assert.equal(item.props.detail.props.metadata, undefined, '主机 Detail 不应再堆叠重复 Metadata')
   const detailText = JSON.stringify(item.props.detail)
   assert.match(detailText, /10\.20\.30\.40/)
   assert.match(detailText, /ops/)
@@ -132,6 +133,9 @@ test('主机右栏 Detail 完整呈现 HostName/User/Port/IdentityFile/ProxyJump
   assert.match(detailText, /bastion/)
   assert.match(detailText, /127\.0\.0\.1:13306 127\.0\.0\.1:3306/)
   assert.match(detailText, /ssh 'fixture'/)
+  assert.equal(v.item('proxy:git').props.detail.props.metadata, undefined)
+  assert.equal(v.item('proxy:batch').props.detail.props.metadata, undefined)
+  assert.equal(v.item('terminal-proxy').props.detail.props.metadata, undefined)
 
   await v.run(item, '在终端连接')
   assert.equal(calls('connect').length, 1)
@@ -151,9 +155,14 @@ test('主机右栏 Detail 完整呈现 HostName/User/Port/IdentityFile/ProxyJump
 test('新建与编辑 SSH 主机表单严格校验并诚实复制配置块，不伪造写入 ~/.ssh/config', async () => {
   state.ssh.hosts = [hostEntry]
   const v = await open()
-  await findFilterAction(v, 'new-host').onAction()
+  const newHostAct = findFilterAction(v, 'new-host')
+  assert.equal(newHostAct.title, '生成并复制 Host 配置')
+  await newHostAct.onAction()
   await tick()
   const f = await form()
+  const firstField = f.tree().children.find(Boolean)
+  assert.equal(firstField?.type, 'Form.Description', 'SshHostForm 顶部应前置只读生成说明')
+  assert.match(firstField?.props?.text || '', /只读解析/)
 
   // 非法别名与非法端口拦截
   await f.fill('alias', '-bad alias')
@@ -232,6 +241,7 @@ test('代理表单校验端口，预览、确认、写入核验和恢复位置�
   await v.dropdown('backups')
   await v.run(v.item('retained-original'), '复制原文件位置')
   assert.equal(host.clipboard.text, '/fixture/.ztools-env-recovery-test/original')
+  assert.equal(v.item(`backup:${id}`).props.detail.props.metadata, undefined)
   await v.run(v.item(`backup:${id}`), '预览恢复原配置')
   assert.equal(calls('prepare')[1][1].change.kind, 'restore')
 })
@@ -307,11 +317,14 @@ test('隧道表单支持本地转发与动态 SOCKS5 命令复制及预设保存
   await f.run(null, '在终端建立隧道')
   assert.deepEqual(calls('tunnel')[0][1].tunnel, { localPort: 15432, remoteHost: 'db.internal', remotePort: 5432 })
 
-  // 切换到隧道预设视图可看到刚保存的预设和配置内转发
+  // 切换到隧道预设视图可看到刚保存的预设和配置内转发，且均不重复 Detail.Metadata
   await v.dropdown('tunnels')
   await tick()
   assert.match(v.text(), /测试库转发/)
   assert.match(v.text(), /127\.0\.0\.1:13306 127\.0\.0\.1:3306/)
+  for (const tunnelItem of v.items()) {
+    assert.equal(tunnelItem.props.detail.props.metadata, undefined)
+  }
 
   // 切回代理测试终端代理
   await v.dropdown('proxy')

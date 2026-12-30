@@ -120,6 +120,37 @@ test('解析失败提示区分空原因、已知错误码、未知英文与中�
     setRuntimeLocale('zh-CN')
   }
 })
+// 下列确认用例必须排在「旧客户端」用例之前：该用例会清空模拟桥接方法
+test('Mac：应用 / 恢复自动 / 恢复备份都必须先确认，确认前与取消后不调用宿主写接口', async () => {
+  host.ipc.dns_benchmark = (orig => async p => p.action === 'list' ? { success: true, services: [{ ...service, backup }] } : orig(p))(host.ipc.dns_benchmark)
+  const v = await open()
+  const writes = () => host.ipcCalls.filter(([m, p]) => m === 'dns_benchmark' && ['apply', 'reset', 'restore'].includes(p.action))
+  host.setConfirm(false)
+  await v.item('223.5.5.5').props.actions.children[0].props.onAction(); await settled()
+  const apply = host.confirms.at(-1)
+  assert.match(apply.title, /Wi-Fi/); assert.match(apply.message, /223\.5\.5\.5/); assert.match(apply.message, /192\.0\.2\.1/)
+  assert.equal(apply.primaryAction.style, 'destructive')
+  await v.item('automatic').props.actions.children[0].props.onAction(); await settled()
+  await v.item('restore').props.actions.children[0].props.onAction(); await settled()
+  assert.match(host.confirms.at(-1).message, /192\.0\.2\.1/)
+  assert.equal(host.confirms.length, 3); assert.equal(writes().length, 0, '取消后不得修改系统 DNS')
+  assert.ok(!host.toasts.some(t => String(t.style).toUpperCase() === 'SUCCESS'))
+  host.setConfirm(true)
+  await v.item('223.5.5.5').props.actions.children[0].props.onAction(); await settled()
+  assert.equal(writes().length, 1); assert.deepEqual(writes()[0][1].servers, ['223.5.5.5'])
+})
+test('Mac：未测速成功的地址直接报错，不弹确认也不写入；英文确认文案同步', async () => {
+  host.ipc.dns_benchmark = async p => p.action === 'list' ? { success: true, services: [service] } : { success: true, domain: 'example.com', results: p.servers.map(server => ({ server, milliseconds: null, answers: [], error: 'ETIMEOUT' })) }
+  const v = await open()
+  await v.item('223.5.5.5').props.actions.children[0].props.onAction(); await settled()
+  assert.equal(host.confirms.length, 0); assert.ok(!host.ipcCalls.some(([, p]) => p.action === 'apply'))
+  host.setLocale('en-US'); host.ipc.dns_benchmark = async p => p.action === 'list' ? { success: true, services: [service] } : probes(p.servers)
+  const en = await open(); host.setConfirm(false)
+  await en.item('223.5.5.5').props.actions.children[0].props.onAction(); await settled()
+  assert.match(host.confirms.at(-1).title, /^Change DNS of "Wi-Fi"/); assert.equal(host.confirms.at(-1).dismissAction.title, 'Cancel')
+  assert.ok(!host.ipcCalls.some(([, p]) => p.action === 'apply'))
+  host.setLocale('zh-CN')
+})
 test('空网络、旧客户端、无效协议均明确报错，不生成 WLAN 或默认地址', async () => {
   host.ipc.dns_benchmark = async () => ({ success: true, services: [] })
   const v = await open(); assert.match(v.text(), /未找到已连接/); assert.doesNotMatch(v.text(), /WLAN|192\.168\.1\.100/)

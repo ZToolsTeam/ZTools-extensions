@@ -30,6 +30,24 @@ async function readImagePath(path: string, signal: AbortSignal): Promise<ImageMe
   const result = await loadImage(bytes, path.split(/[\\/]/).pop() || t('defaultImageName'), path)
   signal.throwIfAborted(); return result
 }
+/**
+ * 解析 window_show_open_dialog 的选择结果：
+ * 单选 { filePath }；多选 { filePaths: [{ path, fileUrl? }] }；兼容旧宿主的字符串数组。去重、去空白。
+ */
+export function extractOpenDialogPaths(data: Record<string, unknown>): string[] {
+  const out: string[] = []
+  const push = (value: unknown) => {
+    if (typeof value === 'string' && value.trim()) out.push(value.trim())
+  }
+  push(data.filePath)
+  if (Array.isArray(data.filePaths)) {
+    for (const item of data.filePaths) {
+      if (typeof item === 'string') push(item)
+      else if (item && typeof item === 'object' && !Array.isArray(item)) push((item as Record<string, unknown>).path)
+    }
+  }
+  return Array.from(new Set(out))
+}
 export async function pickImage(signal: AbortSignal): Promise<ImageMetadata | null> {
   const data = await request('window_show_open_dialog', { title: t('dialogOpenTitle'), properties: ['openFile'], filters: t('dialogOpenFilter') }, signal)
   if (data.canceled === true) return null
@@ -40,11 +58,7 @@ export async function pickImages(signal: AbortSignal): Promise<ImageMetadata[] |
   const data = await request('window_show_open_dialog', { title: t('dialogOpenTitle'), properties: ['openFile', 'multiSelections'], filters: t('dialogOpenFilter') }, signal)
   if (data.canceled === true) return null
   if (data.canceled !== false) throw new Error(t('errInvalidFilePick'))
-  const rawPaths: string[] = Array.isArray(data.filePaths)
-    ? data.filePaths.filter((p): p is string => typeof p === 'string' && p.trim().length > 0).map(p => p.trim())
-    : typeof data.filePath === 'string' && data.filePath.trim()
-      ? [data.filePath.trim()]
-      : []
+  const rawPaths = extractOpenDialogPaths(data)
   if (!rawPaths.length) throw new Error(t('errInvalidFilePick'))
   const results: ImageMetadata[] = []
   for (const filePath of rawPaths) {
@@ -70,7 +84,9 @@ export async function readDroppedImages(envelopeOrPayload: unknown, signal: Abor
   }
   return results
 }
-export async function readClipboardImage(signal: AbortSignal): Promise<ImageMetadata> {
+export function readClipboardImage(signal: AbortSignal): Promise<ImageMetadata>
+export function readClipboardImage(signal: AbortSignal, options: { allowEmpty: true }): Promise<ImageMetadata | null>
+export async function readClipboardImage(signal: AbortSignal, options?: { allowEmpty?: boolean }): Promise<ImageMetadata | null> {
   const data = await request('clipboard_read_image', {}, signal)
   if (data.success !== true) throw new Error(t('errClipboardReadFailed'))
   if (data.useTempFile === true) {
@@ -79,7 +95,10 @@ export async function readClipboardImage(signal: AbortSignal): Promise<ImageMeta
     return { ...result, fileName: t('clipboardImageFileName') }
   }
   if (data.useTempFile !== false) throw new Error(t('errClipboardReceiptInvalid'))
-  if (!data.image) throw new Error(t('errClipboardNoImage'))
+  if (!data.image) {
+    if (options?.allowEmpty) return null
+    throw new Error(t('errClipboardNoImage'))
+  }
   const result = await loadImage(decodeBase64(data.image), t('clipboardImageFileName'))
   signal.throwIfAborted(); return result
 }

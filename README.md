@@ -7,12 +7,18 @@
 <p align="center">Plugin source code and developer tooling for ZTools</p>
 
 <p align="center">
+  <a href="https://github.com/ZToolsTeam/ZTools-extensions/actions/workflows/plugins-pr-verify.yml"><img src="https://github.com/ZToolsTeam/ZTools-extensions/actions/workflows/plugins-pr-verify.yml/badge.svg" alt="CI Status"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-green.svg" alt="License: MIT"></a>
+</p>
+
+<p align="center">
   <strong>English</strong> | <a href="README.zh-CN.md">简体中文</a>
 </p>
 
 <p align="center">
   <a href="https://www.ztools.cn/en/">Website</a> ·
-  <a href="https://github.com/ZToolsTeam/ZTools/releases">Download ZTools</a> ·
+  <a href="https://www.ztools.cn/en/plugins.html">Plugin Marketplace</a> ·
+  <a href="https://www.ztools.cn/en/download.html">Download ZTools</a> ·
   <a href="https://github.com/ZToolsTeam/ZTools">Client Source</a> ·
   <a href="https://github.com/ZToolsTeam/ZTools-extensions/issues">Plugin Issues</a>
 </p>
@@ -22,11 +28,11 @@ This repository hosts:
 - Source code for ZTools plugins (with built-in English & Simplified Chinese localization support)
 - The SDK, scaffolding, build, and security verification scripts for developing plugins
 
-Plugins declare their UI with `List`, `Detail`, `Form`, `ActionPanel`, and related primitives, while the ZTools desktop client handles rendering, theming, and system capabilities.
+Plugins declare their UI with `List`, `Detail`, `Form`, `ActionPanel`, and related primitives, while the ZTools desktop client handles rendering, theming, and system capabilities. This repository hosts pure declarative plugin source code (MIT); extensions that depend on native system dynamic libraries are distributed separately through the official signed release channel.
 
 > **Just want to install plugins?**
 >
-> Download the desktop client from [ZTools Releases](https://github.com/ZToolsTeam/ZTools/releases) and install plugins directly from the in-app marketplace.
+> Download the desktop client from the [Official Download Page](https://www.ztools.cn/en/download.html) (or [GitHub Releases](https://github.com/ZToolsTeam/ZTools/releases)), and install plugins from the [Plugin Marketplace](https://www.ztools.cn/en/plugins.html) or directly inside the app.
 >
 > Presence of plugin source code in this repository does not mean it is published in the marketplace yet; the in-app marketplace catalog is the source of truth.
 
@@ -42,9 +48,10 @@ npm ci --ignore-scripts
 # Scaffold extensions/my-tool/ (a runnable starter plugin)
 npm run create-plugin -- my-tool "My Tool" "One-line description of what the plugin does" --author "your-github-handle"
 
-# Build, scan, and test
+# Build, scan, check i18n, and test
 node scripts/build-declarative.mjs my-tool
 node scripts/scan-plugin-security.mjs extensions/my-tool
+node scripts/check-i18n-public.mjs --plugin extensions/my-tool
 node --test extensions/my-tool/tests/*.test.mjs
 ```
 

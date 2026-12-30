@@ -4,6 +4,7 @@ import React, {
   Icon,
   List,
   Toast,
+  confirmAlert,
   showToast,
   useEffect,
   useLocale,
@@ -170,6 +171,12 @@ export function FileInspectorCommand(props: FileInspectorCommandProps = {}) {
 
   const handleFixExtension = () => runOperation(async () => {
     if (!fileInfo?.extensionMismatch) return
+    const confirmed = await confirmAlert({
+      title: t('confirmFixExtTitle', { cur: fileInfo.currentExtension, real: fileInfo.realExtension }),
+      message: t('confirmFixExtMessage', { cur: fileInfo.currentExtension, real: fileInfo.realExtension }),
+      primaryAction: { title: t('confirmFixExtAction'), style: 'default' }
+    })
+    if (!confirmed || !alive.current) return
     const res = await fixFileExtension(fileInfo.filePath, fileInfo.realExtension, props.hostOverride)
     if (!alive.current || res.canceled) return
     if (!res.ok || !res.newPath) throw new Error(resolveErrorMessage(res, t('errFixExtensionFailed')))
@@ -220,9 +227,7 @@ export function FileInspectorCommand(props: FileInspectorCommandProps = {}) {
             id: 'pick-file',
             title: t('btnSelectFile'),
             style: 'secondary',
-            onAction: () => {
-              void handlePickFile()
-            }
+            onAction: handlePickFile
           },
           ...(fileInfo
             ? mode === 'file-fix-extension'
@@ -232,7 +237,7 @@ export function FileInspectorCommand(props: FileInspectorCommandProps = {}) {
                     title: t('actionFixExt', { ext: fileInfo.realExtension }),
                     style: 'primary',
                     disabled: isLoading,
-                    onAction: () => { void handleFixExtension() }
+                    onAction: handleFixExtension
                   }]
                 : fileInfo.isText
                   ? [{
@@ -240,7 +245,7 @@ export function FileInspectorCommand(props: FileInspectorCommandProps = {}) {
                       title: t('actionSaveUtf8Bom'),
                       style: 'primary',
                       disabled: isLoading,
-                      onAction: () => { void handleConvertToUtf8Bom() }
+                      onAction: handleConvertToUtf8Bom
                     }]
                   : []
               : fileInfo.isText
@@ -249,7 +254,7 @@ export function FileInspectorCommand(props: FileInspectorCommandProps = {}) {
                     title: t('actionSaveUtf8Bom'),
                     style: 'primary',
                     disabled: isLoading,
-                    onAction: () => { void handleConvertToUtf8Bom() }
+                    onAction: handleConvertToUtf8Bom
                   }]
                 : fileInfo.extensionMismatch
                   ? [{
@@ -257,7 +262,7 @@ export function FileInspectorCommand(props: FileInspectorCommandProps = {}) {
                       title: t('actionFixExt', { ext: fileInfo.realExtension }),
                       style: 'primary',
                       disabled: isLoading,
-                      onAction: () => { void handleFixExtension() }
+                      onAction: handleFixExtension
                     }]
                   : []
             : [])

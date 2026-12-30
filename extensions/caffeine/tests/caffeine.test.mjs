@@ -24,14 +24,16 @@ test('真实声明式操作走跨平台入口；非法时长不调用宿主', as
     await view.dropdown('system')
     await view.run(view.item('caffeine-15'), '开启防休眠')
     assert.match(view.text(), /系统保活/)
-    assert.deepEqual(host.ipcCalls.at(-1), ['system_power_session', { action: 'start', durationMinutes: 15, mode: 'system' }])
+    assert.deepEqual(host.ipcCalls.at(-1), ['system_power_session', { action: 'start', scope: 'global', durationMinutes: 15, mode: 'system' }])
     await view.run(view.item('caffeine-15'), '停止防休眠')
     await tick()
+    assert.deepEqual(host.ipcCalls.at(-1), ['system_power_session', { action: 'stop', scope: 'global' }])
     assert.match(view.text(), /未开启/)
     const calls = host.ipcCalls.length
     for (const minutes of [-1, 0.5, 10081, NaN]) assert.equal((await startCaffeineSession(minutes)).ok, false)
     assert.equal(host.ipcCalls.length, calls)
     assert.ok(host.ipcCalls.every(([method]) => method !== 'dllplugin_call'))
+    assert.ok(host.ipcCalls.filter(([method]) => method === 'system_power_session').every(([, params]) => params.scope === 'global'))
   } finally { view.unmount() }
 })
 
@@ -234,7 +236,7 @@ test('搜索框输入 5~720 纯数字分钟数动态生成自定义常亮项并�
     assert.equal(custom.props.title, '保持屏幕常亮 45 分钟')
     await view.run(custom, '开启防休眠')
     await waitUntil(() => /已开启/.test(view.tree().props.filterBar.summaryText))
-    assert.deepEqual(host.ipcCalls.at(-1), ['system_power_session', { action: 'start', durationMinutes: 45, mode: 'display' }])
+    assert.deepEqual(host.ipcCalls.at(-1), ['system_power_session', { action: 'start', scope: 'global', durationMinutes: 45, mode: 'display' }])
     assert.deepEqual(view.item('caffeine-custom-45').props.accessories, [{ tag: '生效中' }])
 
     // 已有预设（如 15）不重复生成自定义项
@@ -290,7 +292,7 @@ test('自然时长与截止时刻解析（1.5h / 2h30m / 90m / 18:30 / 跨日顺
     assert.match(item90.props.title, /1 小时 30 分钟/)
     await view.run(item90, '开启防休眠')
     await waitUntil(() => /已开启/.test(view.tree().props.filterBar.summaryText))
-    assert.deepEqual(host.ipcCalls.at(-1), ['system_power_session', { action: 'start', durationMinutes: 90, mode: 'display' }])
+    assert.deepEqual(host.ipcCalls.at(-1), ['system_power_session', { action: 'start', scope: 'global', durationMinutes: 90, mode: 'display' }])
 
     // 清空搜索框后，90 分钟自定义生效会话仍置顶可见，且可直接续时 +15 分钟或回车停止
     await view.search('')
@@ -320,9 +322,9 @@ test('LocalStorage 记忆上次选择的模式，重新进入面板与 caffeine-
     assert.equal(host.storage.get(CAFFEINE_MODE_STORAGE_KEY), JSON.stringify('system'))
   } finally { view1.unmount() }
 
-  // 无界面切换命令应自动读取记忆的 system 模式
+  // 无界面切换命令应自动读取记忆的 system 模式并走全局共享会话
   await CaffeineToggleCommand()
-  assert.deepEqual(host.ipcCalls.at(-1), ['system_power_session', { action: 'toggle', mode: 'system' }])
+  assert.deepEqual(host.ipcCalls.at(-1), ['system_power_session', { action: 'toggle', scope: 'global', mode: 'system' }])
   await CaffeineToggleCommand()
 
   // 重新挂载面板，空闲态下拉框应恢复为 system
@@ -330,6 +332,43 @@ test('LocalStorage 记忆上次选择的模式，重新进入面板与 caffeine-
   try {
     await waitUntil(() => !view2.tree().props.isLoading)
     await view2.run(view2.item('caffeine-15'), '开启防休眠')
-    assert.deepEqual(host.ipcCalls.at(-1), ['system_power_session', { action: 'start', durationMinutes: 15, mode: 'system' }])
+    assert.deepEqual(host.ipcCalls.at(-1), ['system_power_session', { action: 'start', scope: 'global', durationMinutes: 15, mode: 'system' }])
   } finally { view2.unmount() }
+})
+
+test('搜索 30m / 2h / 0.5h 命中对应预设档位，不匹配时渲染 EmptyView 提示语法并支持清空搜索', async () => {
+  let current = state(false)
+  host.ipc.system_power_session = p => {
+    if (p.action === 'start') current = { ...state(true), mode: p.mode, durationMinutes: p.durationMinutes }
+    if (p.action === 'stop') current = state(false)
+    return current
+  }
+  const view = await mount(CaffeineCommand)
+  try {
+    await waitUntil(() => !view.tree().props.isLoading)
+
+    await view.search('30m')
+    assert.deepEqual(view.items().map(i => i.props.id), ['caffeine-30'])
+    assert.equal(view.emptyView(), null)
+
+    await view.search('2h')
+    assert.deepEqual(view.items().map(i => i.props.id), ['caffeine-120'])
+    await view.run(view.item('caffeine-120'), '开启防休眠')
+    assert.deepEqual(host.ipcCalls.at(-1), ['system_power_session', { action: 'start', scope: 'global', durationMinutes: 120, mode: 'display' }])
+
+    await view.search('0.5h')
+    assert.deepEqual(view.items().map(i => i.props.id), ['caffeine-30'])
+
+    await view.search('NO_SUCH_DURATION_XYZ')
+    assert.equal(view.items().length, 0)
+    assert.ok(view.emptyView(), '无匹配时应渲染 List.EmptyView')
+    assert.equal(view.emptyView().props.title, '未找到匹配的防休眠时长')
+    assert.match(view.emptyView().props.description, /45.*1\.5h.*2h30m.*18:30/)
+    assert.deepEqual(view.actions().map(a => a.props.title), ['清空搜索词'])
+
+    await view.run(undefined, '清空搜索词')
+    assert.equal(view.tree().props.searchText, '')
+    assert.equal(view.items().length, 6)
+    assert.equal(view.emptyView(), null)
+  } finally { view.unmount() }
 })

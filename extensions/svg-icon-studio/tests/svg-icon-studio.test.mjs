@@ -372,7 +372,7 @@ test('renderSvgToPng：无 Canvas 环境诚实抛错；有 Canvas 时按 1x/2x/3
   ])
 })
 
-test('声明式 UI 完整链路：常驻三按钮、背景切换、压缩参数、PNG 导出与文件另存为', async () => {
+test('声明式 UI 完整链路：常驻两按钮、动作面板编辑源码、背景切换、压缩参数、PNG 导出与文件另存为', async () => {
   const hostCalls = []
   globalThis.__ztoolsElectron = {
     transport: {
@@ -413,10 +413,13 @@ test('声明式 UI 完整链路：常驻三按钮、背景切换、压缩参数�
   const view = await mount(Command)
   views.push(view)
 
-  // 1. 空态：零假数据，顶栏常驻 3 按钮 + 右上角背景切换 Dropdown
+  // 1. 空态：零假数据，顶栏收敛为 2 按钮 + 右上角背景切换 Dropdown，编辑源码保留在 List.actions
   assert.equal(view.items().length, 0)
   const emptyActions = view.tree().props.filterBar.actions.map(a => a.id)
-  assert.deepEqual(emptyActions, ['pick-file', 'load-clipboard', 'edit-source'])
+  assert.deepEqual(emptyActions, ['pick-file', 'load-clipboard'])
+  const listEditAction = view.actions(null).find(a => a.props.title === '编辑源码')
+  assert.ok(listEditAction)
+  assert.deepEqual(listEditAction.props.shortcut, { modifiers: ['ctrl'], key: 'enter' })
   assert.ok(view.tree().props.searchBarAccessory)
 
   // 2. 读取剪贴板载入真实 SVG
@@ -425,8 +428,8 @@ test('声明式 UI 完整链路：常驻三按钮、背景切换、压缩参数�
   await tick()
   assert.match(host.lastToast().title, /已载入并完成压缩/)
 
-  // 载入后顶栏仍保留 3 个按钮（解决原“加载后选文件按钮消失”的 P1 问题）
-  assert.deepEqual(view.tree().props.filterBar.actions.map(a => a.id), ['pick-file', 'load-clipboard', 'edit-source'])
+  // 载入后顶栏仍保留 2 个按钮（解决原“加载后选文件按钮消失”的 P1 问题）
+  assert.deepEqual(view.tree().props.filterBar.actions.map(a => a.id), ['pick-file', 'load-clipboard'])
   assert.match(view.tree().props.filterBar.summaryText, /->.*-/)
 
   // 列表应含 5 个导出产物 + 3 个压缩参数
@@ -456,9 +459,8 @@ test('声明式 UI 完整链路：常驻三按钮、背景切换、压缩参数�
   await view.run(view.item('png'), '另存为 PNG 文件 (2x)…')
   assert.ok(hostCalls.some(c => c.method === 'filesystem_write_file' && c.params.encoding === 'base64' && c.params.path.endsWith('@2x.png')))
 
-  // 7. 编辑源码表单：非法输入不覆盖旧结果，合法输入可修改组件名
-  await view.tree().props.filterBar.actions[2].onAction()
-  await tick()
+  // 7. 编辑源码表单（经 List.actions 触发）：非法输入不覆盖旧结果，合法输入可修改组件名
+  await view.run(null, '编辑源码')
   const form = await mountPushed(host)
   views.push(form)
   await form.fill('source', '<svg><bad></svg>')
@@ -479,7 +481,7 @@ test('延迟剪贴板读取不能覆盖新编辑；卸载丢弃回包', async ()
     const view = await mount(Command)
     views.push(view)
     void view.tree().props.filterBar.actions[1].onAction()
-    await view.tree().props.filterBar.actions[2].onAction()
+    await view.run(null, '编辑源码')
     const form = await mountPushed(host)
     views.push(form)
     await form.fill('source', '<svg xmlns="http://www.w3.org/2000/svg"><text>新的编辑</text></svg>')
@@ -488,6 +490,60 @@ test('延迟剪贴板读取不能覆盖新编辑；卸载丢弃回包', async ()
     await tick()
     assert.match(view.item('svg').props.detail.props.markdown, /新的编辑/)
     assert.doesNotMatch(view.item('svg').props.detail.props.markdown, /过期剪贴板/)
+  } finally {
+    bridge.readClipboardText = originalRead
+  }
+})
+
+test('挂载静默探测剪贴板 SVG：合法自动载入、异常/非 SVG 静默忽略、revision 守卫防迟到覆盖', async () => {
+  // 1. 合法 SVG 在挂载时静默自动载入
+  host.clipboard.text = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><circle cx="8" cy="8" r="6"/></svg>'
+  const autoView = await mount(Command)
+  views.push(autoView)
+  await tick()
+  assert.equal(autoView.items().length, 8)
+  assert.match(autoView.item('svg').props.detail.props.markdown, /<circle cx="8" cy="8" r="6"\/>/)
+  assert.equal(host.toasts.length, 0)
+
+  // 2. 非 SVG / 畸形 SVG / 读取失败均静默吞错，保持空态且不弹失败 Toast
+  host.clipboard.text = 'plain text without svg'
+  const textView = await mount(Command)
+  views.push(textView)
+  await tick()
+  assert.equal(textView.items().length, 0)
+  assert.equal(host.toasts.length, 0)
+
+  host.clipboard.text = '<svg><broken></svg>'
+  const brokenView = await mount(Command)
+  views.push(brokenView)
+  await tick()
+  assert.equal(brokenView.items().length, 0)
+  assert.equal(host.toasts.length, 0)
+
+  const bridge = getDeclarativeBridge()
+  const originalRead = bridge.readClipboardText
+  try {
+    bridge.readClipboardText = async () => { throw new Error('clipboard denied') }
+    const errView = await mount(Command)
+    views.push(errView)
+    await tick()
+    assert.equal(errView.items().length, 0)
+    assert.equal(host.toasts.length, 0)
+
+    // 3. revision 守卫：挂载探查未返回前用户已手动编辑保存，迟到的剪贴板结果不得覆盖
+    let resolveMountClip
+    bridge.readClipboardText = () => new Promise(done => { resolveMountClip = done })
+    const guardedView = await mount(Command)
+    views.push(guardedView)
+    await guardedView.run(null, '编辑源码')
+    const form = await mountPushed(host)
+    views.push(form)
+    await form.fill('source', '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><text>用户优先</text></svg>')
+    await form.run(null, '校验并压缩')
+    resolveMountClip('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 20 20"><text>迟到挂载剪贴板</text></svg>')
+    await tick()
+    assert.match(guardedView.item('svg').props.detail.props.markdown, /用户优先/)
+    assert.doesNotMatch(guardedView.item('svg').props.detail.props.markdown, /迟到挂载剪贴板/)
   } finally {
     bridge.readClipboardText = originalRead
   }

@@ -13,7 +13,11 @@ test('空状态提示行主动作是「从剪贴板粘贴」，不挂 AES / HMAC
     const view = await mount(CryptoToolCommand)
     try {
       await view.dropdown(mode)
-      assert.deepEqual(titles(view, view.item('empty')), ['从剪贴板粘贴'], mode)
+      assert.deepEqual(
+        titles(view, view.item('empty')),
+        mode === 'hash' ? ['从剪贴板粘贴', '选择本地文件计算哈希'] : ['从剪贴板粘贴'],
+        mode
+      )
       assert.ok(titles(view, null).includes('AES 加解密…'), mode)
     } finally { view.unmount() }
   }

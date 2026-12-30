@@ -30,6 +30,7 @@ import {
   type HostFolderPaths
 } from './logic.js'
 import { callHostTransport, getRealSystemPath } from './native-ipc.js'
+import { extractErrorCode, extractHostCode, resolveErrorMessage } from './error-i18n.js'
 import { t } from './i18n.js'
 
 /**
@@ -88,11 +89,53 @@ async function copyWithToast(text: string, successTitle: string, successMessage?
 }
 
 /** 判断宿主调用失败是否属于路径未授权 / 权限不足 */
-function isPermissionDeniedResult(res: { errorCode?: string; error?: string }): boolean {
-  const code = String(res.errorCode || '').trim().toUpperCase()
-  if (code === 'PERMISSION_DENIED') return true
+function isPermissionDeniedResult(res: { errorCode?: string; error?: string; errorDetails?: Record<string, unknown> }): boolean {
+  const code = (extractErrorCode(res) || extractHostCode(res)).toUpperCase()
+  if (code === 'PERMISSION_DENIED' || code === 'EACCES' || code === 'EPERM') return true
   const msg = String(res.error || '')
-  return /\bPERMISSION_DENIED\b|not authorized|permission denied/i.test(msg)
+  return /\b(?:PERMISSION_DENIED|EACCES|EPERM)\b|not authorized|permission denied|access denied/i.test(msg)
+}
+
+/** 判断宿主调用失败是否属于目标目录不存在 */
+function isFolderNotFoundResult(res: { errorCode?: string; error?: string; errorDetails?: Record<string, unknown> }): boolean {
+  const code = (extractErrorCode(res) || extractHostCode(res)).toUpperCase()
+  if (code === 'FILE_NOT_FOUND' || code === 'ENOENT' || code === 'ENOTDIR') return true
+  const msg = String(res.error || '')
+  // i18n-allow: legacy host fallback
+  return /\b(?:FILE_NOT_FOUND|ENOENT|ENOTDIR)\b|no such file|not found|does not exist|cannot find the (?:file|path)/i.test(msg) || /不存在|找不到指定/.test(msg)
+}
+
+/** 将常见宿主错误映射为当前语言的友好提示，避免直接裸抛英文技术错误 */
+function formatFolderHostError(
+  res: { errorCode?: string; error?: string; errorDetails?: Record<string, unknown> },
+  fallback: string
+): string {
+  if (isFolderNotFoundResult(res)) {
+    return t('errFolderMissingOrMoved')
+  }
+  return resolveErrorMessage(res, fallback)
+}
+
+/** 通过宿主 filesystem_directory_exists 批量探测自定义收藏目录是否存在 */
+async function probeCustomFoldersExistence(entries: readonly CustomFolderEntry[]): Promise<Record<string, boolean>> {
+  if (entries.length === 0) return {}
+  const results = await Promise.all(
+    entries.map(async (entry) => {
+      const res = await callHostTransport<{ exists?: boolean }>('filesystem_directory_exists', { path: entry.path })
+      if (res.ok && typeof res.data?.exists === 'boolean') {
+        return [entry.path, res.data.exists] as const
+      }
+      if (isFolderNotFoundResult(res)) {
+        return [entry.path, false] as const
+      }
+      return null
+    })
+  )
+  const map: Record<string, boolean> = {}
+  for (const item of results) {
+    if (item) map[item[0]] = item[1]
+  }
+  return map
 }
 
 function CustomFolderForm(props: {
@@ -183,6 +226,7 @@ export default function QuickFoldersCommand() {
   const [categoryFilter, setCategoryFilter] = useState<CategoryFilter>('all')
   const [folders, setFolders] = useState<FolderItem[]>([])
   const [customFolders, setCustomFolders] = useState<CustomFolderEntry[]>([])
+  const [customExistenceMap, setCustomExistenceMap] = useState<Record<string, boolean>>({})
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
@@ -194,10 +238,13 @@ export default function QuickFoldersCommand() {
         (err: unknown) => ({ list: [] as FolderItem[], error: err instanceof Error ? err.message : String(err) })
       ),
       loadCustomFolders()
-    ]).then(([sysResult, customResult]) => {
+    ]).then(async ([sysResult, customResult]) => {
       if (!alive) return
       setFolders(sysResult.list)
       setCustomFolders(customResult.list)
+      const existsMap = await probeCustomFoldersExistence(customResult.list)
+      if (!alive) return
+      setCustomExistenceMap(existsMap)
       setLoading(false)
       if (sysResult.error) void showToast({ style: Toast.Style.Failure, title: t('loadFailedTitle'), message: sysResult.error })
       if (customResult.error) void showToast({ style: Toast.Style.Failure, title: t('loadCustomFailedTitle'), message: customResult.error })
@@ -224,6 +271,7 @@ export default function QuickFoldersCommand() {
         return msg
       }
       setCustomFolders(next)
+      void probeCustomFoldersExistence(next).then(setCustomExistenceMap)
       await showToast({ style: Toast.Style.Success, title: t('toastFolderAdded'), message: addedPath })
       return null
     } catch (err) {
@@ -252,6 +300,7 @@ export default function QuickFoldersCommand() {
         return msg
       }
       setCustomFolders(next)
+      void probeCustomFoldersExistence(next).then(setCustomExistenceMap)
       await showToast({ style: Toast.Style.Success, title: t('toastFolderUpdated'), message: updatedPath })
       return null
     } catch (err) {
@@ -382,7 +431,11 @@ export default function QuickFoldersCommand() {
           await showToast(
             retry.ok
               ? { style: Toast.Style.Success, title: t('openedTitle'), message: nextPath }
-              : { style: Toast.Style.Failure, title: t('openFailedTitle'), message: retry.error ? `${nextPath}：${retry.error}` : nextPath }
+              : {
+                  style: Toast.Style.Failure,
+                  title: t('openFailedTitle'),
+                  message: `${nextPath}：${formatFolderHostError(retry, t('errOpenFolderGeneric'))}`
+                }
           )
         }
         return
@@ -394,10 +447,13 @@ export default function QuickFoldersCommand() {
       })
       return
     }
+    if (isFolderNotFoundResult(res) && folder.category === 'custom') {
+      setCustomExistenceMap((prev) => ({ ...prev, [folder.path]: false }))
+    }
     await showToast({
       style: Toast.Style.Failure,
       title: t('openFailedTitle'),
-      message: res.error ? `${folder.path}：${res.error}` : folder.path
+      message: `${folder.path}：${formatFolderHostError(res, t('errOpenFolderGeneric'))}`
     })
   }
 
@@ -433,7 +489,7 @@ export default function QuickFoldersCommand() {
             await showToast({
               style: Toast.Style.Failure,
               title: t('openTerminalFailedTitle'),
-              message: retry.error ? `${nextPath}：${retry.error}` : nextPath
+              message: `${nextPath}：${formatFolderHostError(retry, t('errOpenTerminalGeneric'))}`
             })
           }
         }
@@ -446,14 +502,17 @@ export default function QuickFoldersCommand() {
       })
       return
     }
+    if (isFolderNotFoundResult(res) && folder.category === 'custom') {
+      setCustomExistenceMap((prev) => ({ ...prev, [folder.path]: false }))
+    }
     await showToast({
       style: Toast.Style.Failure,
       title: t('openTerminalFailedTitle'),
-      message: res.error ? `${folder.path}：${res.error}` : folder.path
+      message: `${folder.path}：${formatFolderHostError(res, t('errOpenTerminalGeneric'))}`
     })
   }
 
-  const allFolders = [...customFolders.map(toCustomFolderItem), ...folders]
+  const allFolders = [...customFolders.map((entry) => toCustomFolderItem(entry, customExistenceMap[entry.path])), ...folders]
   const query = searchText.trim().toLowerCase()
   const filtered = allFolders.filter(f => {
     if (categoryFilter !== 'all' && f.category !== categoryFilter) return false
@@ -481,6 +540,7 @@ export default function QuickFoldersCommand() {
       icon: isCustom && f.pinned ? Icon.Pin : Icon.Folder,
       keywords: f.keywords,
       accessories: [
+        ...(f.exists === false ? [{ tag: t('invalidFolderTag') }] : []),
         ...(isCustom && f.pinned ? [{ tag: t('pinnedTag') }] : []),
         {
           text: f.description

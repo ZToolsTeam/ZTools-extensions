@@ -63,8 +63,34 @@ export default function MacStartupCommand({ featureCode, platform = 'macos' }: {
   }
   const remove = async (item: MacStartupItem) => {
     if (occupied.current) return
-    const confirmed = await confirmAlert({ title: t('macConfirmRemoveTitle', { label: item.label }), message: t('macConfirmRemoveMsg', { program: item.program }) })
+    const confirmed = await confirmAlert({ title: t('macConfirmRemoveTitle', { label: item.label }), message: t('macConfirmRemoveMsg', { program: item.program }), primaryAction: { title: t('macActionRemoveBroken'), style: 'destructive' }, dismissAction: { title: t('macConfirmCancelBtn') } })
     if (confirmed && alive.current) await perform('remove', { id: item.id })
+  }
+  /** 切换自启会写入系统（launchd 覆盖 / StartupApproved），必须先确认；确认框默认聚焦「取消」 */
+  const toggle = async (item: MacStartupItem) => {
+    if (occupied.current) { await showToast({ style: Toast.Style.Failure, title: t('macToastBusyTitle'), message: t('macToastBusyMsg') }); return }
+    const enabled = !item.enabled
+    const state = enabled ? t('macTagAllowed') : t('macTagBlocked')
+    const body = platform === 'windows'
+      ? t('macConfirmToggleWinMsg', { label: item.label, program: item.program, state })
+      : t('macConfirmToggleMacMsg', { label: item.label, domain: item.domain, file: item.file, program: item.program, state })
+    const confirmed = await confirmAlert({
+      title: t(enabled ? 'macConfirmAllowTitle' : 'macConfirmBlockTitle', { label: item.label }),
+      message: item.requiresAdmin ? `${body}${t('macConfirmAdminNote')}` : body,
+      primaryAction: { title: t(enabled ? 'macConfirmAllowBtn' : 'macConfirmBlockBtn'), style: 'destructive' },
+      dismissAction: { title: t('macConfirmCancelBtn') }
+    })
+    if (confirmed && alive.current) await perform('set-enabled', { id: item.id, enabled })
+  }
+  const restore = async (backup: StartupReport['backups'][number]) => {
+    if (occupied.current) { await showToast({ style: Toast.Style.Failure, title: t('macToastBusyTitle'), message: t('macToastBusyMsg') }); return }
+    const confirmed = await confirmAlert({
+      title: t('macConfirmRestoreTitle', { label: backup.label }),
+      message: backup.kind === 'remove' ? t('macConfirmRestoreConfigMsg') : t('macConfirmRestoreToggleMsg', { state: backup.beforeEnabled ? t('macTagAllowed') : t('macTagBlocked') }),
+      primaryAction: { title: t('macConfirmRestoreBtn'), style: 'destructive' },
+      dismissAction: { title: t('macConfirmCancelBtn') }
+    })
+    if (confirmed && alive.current) await perform('restore', { id: backup.id })
   }
   useEffect(() => {
     alive.current = true; void perform()
@@ -72,7 +98,8 @@ export default function MacStartupCommand({ featureCode, platform = 'macos' }: {
   }, [])
   const rows = filterStartup(report?.items || [], query, filter)
   const backups = (report?.backups || []).filter(b => b.label.toLocaleLowerCase().includes(query.toLocaleLowerCase()))
-  const summaryCountText = platform === 'windows'
+  const isWin = platform === 'windows'
+  const summaryCountText = isWin
     ? t('winSummaryText', {
         total: rows.length,
         enabled: rows.filter(i => i.enabled).length,
@@ -81,14 +108,19 @@ export default function MacStartupCommand({ featureCode, platform = 'macos' }: {
       })
     : t('macSummaryItems', { count: rows.length })
 
-  return <List navigationTitle={t('winNavTitle')} isShowingDetail={false} isLoading={busy} searchText={query} onSearchTextChange={setQuery} searchBarPlaceholder={t('macSearchPlaceholder')}
-    searchBarAccessory={<List.Dropdown value={filter} onChange={setFilter} tooltip={t('macFilterTooltip')}>
-      <List.Dropdown.Item value="all" title={t('macFilterAll')} /><List.Dropdown.Item value="user" title={t('macFilterUser')} /><List.Dropdown.Item value="service" title={t('macFilterService')} />
-      <List.Dropdown.Item value="task" title={t('macFilterTask')} /><List.Dropdown.Item value="disabled" title={t('macFilterDisabled')} /><List.Dropdown.Item value="broken" title={t('macFilterBroken')} /><List.Dropdown.Item value="backups" title={t('macFilterBackups')} />
+  return <List navigationTitle={t('winNavTitle')} isShowingDetail={false} isLoading={busy} searchText={query} onSearchTextChange={setQuery} searchBarPlaceholder={isWin ? t('winSearchPlaceholder') : t('macSearchPlaceholder')}
+    searchBarAccessory={<List.Dropdown value={filter} onChange={setFilter} tooltip={isWin ? t('winFilterTooltip') : t('macFilterTooltip')}>
+      <List.Dropdown.Item value="all" title={isWin ? t('winFilterAll') : t('macFilterAll')} />
+      <List.Dropdown.Item value="user" title={isWin ? t('winFilterApp') : t('macFilterUser')} />
+      <List.Dropdown.Item value="service" title={isWin ? t('winFilterService') : t('macFilterService')} />
+      <List.Dropdown.Item value="task" title={isWin ? t('winFilterTask') : t('macFilterTask')} />
+      <List.Dropdown.Item value="disabled" title={t('macFilterDisabled')} />
+      <List.Dropdown.Item value="broken" title={isWin ? t('winFilterBroken') : t('macFilterBroken')} />
+      <List.Dropdown.Item value="backups" title={t('macFilterBackups')} />
     </List.Dropdown>}
     filterBar={{ summaryText: error || (busy ? t('macSummaryBusy') : filter === 'backups' ? t('macSummaryBackups', { count: backups.length }) : summaryCountText), actions: [
       { id: 'scan', title: busy ? t('macActionStop') : t('actionRescan'), onAction: () => busy ? stop() : perform() },
-      { id: 'settings', title: t('macActionSettings'), onAction: () => perform('settings') }
+      { id: 'settings', title: isWin ? t('winActionSettings') : t('macActionSettings'), onAction: () => perform('settings') }
     ] }}>
     {filter !== 'backups' && rows.map(item => {
       const sourceLabel = scopeTag(item.scope)
@@ -104,7 +136,7 @@ export default function MacStartupCommand({ featureCode, platform = 'macos' }: {
         actions={<ActionPanel>
           <Action title={item.blockedReason ? t('macActionViewBlocked') : item.enabled ? t('macActionBlock') : t('macActionAllow')} onAction={async () => {
             if (item.blockedReason) await showToast({ style: Toast.Style.Failure, title: t('macToastBlockedItem'), message: item.blockedReason })
-            else await perform('set-enabled', { id: item.id, enabled: !item.enabled })
+            else await toggle(item)
           }} />
           <Action.CopyToClipboard title={t('macActionCopyProgram')} content={item.program} />
           <Action.CopyToClipboard title={t('macActionCopyPlist')} content={item.file} />
@@ -113,10 +145,10 @@ export default function MacStartupCommand({ featureCode, platform = 'macos' }: {
         </ActionPanel>} />
     })}
     {filter === 'backups' && backups.map(backup => <List.Item key={backup.id} id={backup.id} title={backup.label} subtitle={`${new Date(backup.createdAt).toLocaleString(getLocale())} · ${backup.kind === 'remove' ? t('macBackupKindRemove') : `${backup.beforeEnabled ? t('macBackupAllow') : t('macBackupBlock')} → ${backup.afterEnabled ? t('macBackupAllow') : t('macBackupBlock')}`}`}
-      actions={<ActionPanel><Action title={backup.kind === 'remove' ? t('macActionRestoreConfig') : t('macActionRestoreToggle', { state: backup.beforeEnabled ? t('macBackupAllow') : t('macBackupBlock') })} onAction={() => perform('restore', { id: backup.id })} /></ActionPanel>} />)}
-    {!busy && (filter === 'backups' ? !backups.length : !rows.length) && <List.Item id="empty" title={error || (filter === 'backups' ? t('macEmptyBackups') : t('macEmptyItems'))}
-      subtitle={t('macEmptySubtitle')}
-      actions={<ActionPanel><Action title={t('actionRescan')} icon={Icon.ArrowClockwise} onAction={() => perform()} /><Action title={t('macActionOpenSettings')} onAction={() => perform('settings')} /></ActionPanel>} />}
+      actions={<ActionPanel><Action title={backup.kind === 'remove' ? t('macActionRestoreConfig') : t('macActionRestoreToggle', { state: backup.beforeEnabled ? t('macBackupAllow') : t('macBackupBlock') })} onAction={() => restore(backup)} /></ActionPanel>} />)}
+    {!busy && (filter === 'backups' ? !backups.length : !rows.length) && <List.Item id="empty" title={error || (filter === 'backups' ? t('macEmptyBackups') : isWin ? t('emptyNoMatchTitle') : t('macEmptyItems'))}
+      subtitle={isWin ? t('emptySubtitle') : t('macEmptySubtitle')}
+      actions={<ActionPanel><Action title={t('actionRescan')} icon={Icon.ArrowClockwise} onAction={() => perform()} /><Action title={isWin ? t('winActionSettings') : t('macActionOpenSettings')} onAction={() => perform('settings')} /></ActionPanel>} />}
     {filter !== 'backups' && report?.warnings.map((warning, index) => <List.Item key={`warning-${index}`} id={`warning-${index}`} icon={Icon.ExclamationMark} title={t('macWarningTitle')} subtitle={warning}
       actions={<ActionPanel><Action.CopyToClipboard title={t('macActionCopyError')} content={warning} /><Action title={t('actionRescan')} icon={Icon.ArrowClockwise} onAction={() => perform()} /></ActionPanel>} />)}
   </List>

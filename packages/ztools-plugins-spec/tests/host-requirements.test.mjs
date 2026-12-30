@@ -82,7 +82,7 @@ describe('最低客户端版本（minAppVersion）', () => {
   })
 
   it('登记表的分平台版本号与 CAPABILITY_MIN_APP_VERSIONS 映射格式都合法', () => {
-    assert.equal(HOST_API_REQUIREMENTS.length, 50)
+    assert.equal(HOST_API_REQUIREMENTS.length, 53)
     for (const item of HOST_API_REQUIREMENTS) {
       assert.equal(typeof item.minAppVersion, 'object', item.api)
       for (const platform of ['windows', 'macos']) {
@@ -177,6 +177,27 @@ describe('最低客户端版本（minAppVersion）', () => {
         '1.3.0.5',
         method
       )
+    }
+    for (const method of ['browser_bookmarks_mutate', 'browser_history_mutate']) {
+      const dir = makePlugin({ 'dist/logic.js': `transport.call('${method}', {})` })
+      t.after(() => removeTempDir(dir))
+      assert.equal(resolvePluginMinAppVersion(dir).minAppVersion, '1.3.3.2', method)
+      assert.equal(
+        resolvePluginMinAppVersion(dir, { minAppVersion: '1.3.2.0' }).minAppVersion,
+        '1.3.3.2',
+        method
+      )
+      // macOS 尚未提供写回接口：双端 targets 时必须阻断 macOS 端发布
+      const dual = resolvePluginTargetMinAppVersions(dir, {
+        targets: [
+          { id: 'windows-electron-any', platform: 'windows', runtime: 'electron', arch: 'any' },
+          { id: 'macos-electron-any', platform: 'macos', runtime: 'electron', arch: 'any' }
+        ]
+      })
+      assert.equal(dual.targets.windows.minAppVersion, '1.3.3.2', method)
+      assert.deepEqual(dual.unsupported, [
+        { platform: 'macos', targetId: 'macos-electron-any', api: method }
+      ])
     }
     const methods1304 = [
       'tool_archive_list',
@@ -388,5 +409,18 @@ describe('最低客户端版本（minAppVersion）', () => {
       assert.equal(dualRes.unsupported[0].platform, 'macos', method)
       assert.equal(dualRes.unsupported[0].api, 'tool_media_capture_pause_resume', method)
     }
+  })
+
+  it('system_power_schedule 在双端均要求 1.3.4.0 且不被旧清单降级', () => {
+    const dualTargets = [
+      { id: 'windows-electron-any', platform: 'windows', runtime: 'electron', arch: 'any' },
+      { id: 'macos-electron-any', platform: 'macos', runtime: 'electron', arch: 'any' }
+    ]
+    const dir = makePlugin({ 'dist/power-schedule.js': "callHostTransport('system_power_schedule', { op: 'status' })" })
+    const res = resolvePluginTargetMinAppVersions(dir, { minAppVersion: '1.3.1.0', targets: dualTargets })
+    assert.equal(res.targets.windows.minAppVersion, '1.3.4.0')
+    assert.equal(res.targets.macos.minAppVersion, '1.3.4.0')
+    assert.equal(res.minAppVersion, '1.3.4.0')
+    assert.deepEqual(res.unsupported, [])
   })
 })

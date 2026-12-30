@@ -16,7 +16,7 @@ import React, {
   useState,
   type FileInputPayload,
 } from '@ztools/declarative-ui'
-import { readTextFile, saveTextToFile } from './host.js'
+import { pickTextFile, readTextFile, saveTextToFile } from './host.js'
 import { t } from './i18n.js'
 import {
   detectClipboardSqlHint,
@@ -618,6 +618,7 @@ interface EmptyStateProps {
   dialectLabel: string
   onLoadClipboard: () => void
   onEdit: () => void
+  onOpenFile: () => void
   onCycleDialect: () => void
 }
 
@@ -648,6 +649,7 @@ function buildEmptyStateItem(props: EmptyStateProps) {
             shortcut={{ modifiers: ['ctrl'], key: 'return' }}
             onAction={props.onEdit}
           />
+          <Action title={t('openFileAction')} icon={Icon.Document} onAction={props.onOpenFile} />
           <Action
             title={t('switchDialectAction', { dialect: props.dialectLabel })}
             shortcut={{ modifiers: ['ctrl'], key: 'd' }}
@@ -827,6 +829,17 @@ export function SqlHelperCommand({ initialTab = 'formatter' }: { initialTab?: Sq
     )
   }
 
+  const openFile = () =>
+    void runWithToast(
+      async isStale => {
+        const picked = await pickTextFile()
+        if (isStale() || !picked) return null
+        applyRawInput(picked.content, true)
+        return fileNameOf(picked.path)
+      },
+      name => t('loadedFileToast', { name })
+    )
+
   const saveOutputItem = async (item: OutputItem) => {
     try {
       const { ext, filter } = saveFilterForLanguage(item.language)
@@ -847,6 +860,7 @@ export function SqlHelperCommand({ initialTab = 'formatter' }: { initialTab?: Sq
   const dialectLabel = getDialectShortLabel(source.dialect)
   const caseLabel = getKeywordCaseShortLabel(source.keywordCase)
   const showHintBanner = !output && clipboardHint !== null
+  const readClipboard = () => loadFromClipboard(showHintBanner)
   const summaryText = computeSummaryText({
     tab,
     source,
@@ -886,12 +900,53 @@ export function SqlHelperCommand({ initialTab = 'formatter' }: { initialTab?: Sq
   }
   const renderOutputItem = (item: OutputItem) => buildOutputItemElement(item, rowHandlers)
 
+  const handleSearchTextChange = (text: string) => {
+    if (!output) {
+      const trimmed = text.trim()
+      const detected = trimmed ? detectClipboardSqlHint(text) : null
+      const isMultiLine = /[\r\n]/.test(text)
+      const isPasteJump = text.length - query.length > 1
+      const endsWithSemicolon = trimmed.endsWith(';')
+      const isBareVerbOnly =
+        detected?.tab === 'formatter' &&
+        !isMultiLine &&
+        /^(?:SELECT|WITH|INSERT\s+INTO|DELETE\s+FROM)\s*$/i.test(trimmed)
+      const shouldTryAutoParse =
+        Boolean(trimmed) &&
+        !isBareVerbOnly &&
+        (isMultiLine || (detected !== null && (isPasteJump || endsWithSemicolon)))
+      if (shouldTryAutoParse) {
+        const targetTab = detected ? detected.tab : tab
+        const candidate: Source = { ...sources[targetTab], text }
+        try {
+          convert(targetTab, candidate)
+          applyRawInput(text, true)
+          return
+        } catch {
+          // 半截输入或未闭合引号/括号时保留在搜索框中，不中断继续输入
+        }
+      }
+    }
+    setQuery(text)
+  }
+
   return (
     <List
       isShowingDetail={true}
       searchText={query}
-      onSearchTextChange={setQuery}
+      onSearchTextChange={handleSearchTextChange}
       searchBarPlaceholder={t('searchPlaceholder')}
+      actions={
+        <ActionPanel>
+          <Action title={t('openFileAction')} icon={Icon.Document} onAction={openFile} />
+          <Action
+            title={showHintBanner ? t('loadDetectedClipboard') : t('loadClipboard')}
+            icon={Icon.CopyClipboard}
+            onAction={readClipboard}
+          />
+          <Action title={t('editSource')} icon={Icon.Pencil} onAction={edit} />
+        </ActionPanel>
+      }
       fileInput={{
         extensions: ['.sql', '.log', '.txt'],
         onTextPaste: text => void handleTextPaste(text),
@@ -919,7 +974,7 @@ export function SqlHelperCommand({ initialTab = 'formatter' }: { initialTab?: Sq
             id: 'clipboard',
             title: showHintBanner ? t('loadDetectedClipboard') : t('loadClipboard'),
             ...(output ? {} : { style: 'primary' as const }),
-            onAction: () => void loadFromClipboard(showHintBanner),
+            onAction: readClipboard,
           },
           { id: 'edit', title: t('editSource'), onAction: edit },
         ],
@@ -933,8 +988,9 @@ export function SqlHelperCommand({ initialTab = 'formatter' }: { initialTab?: Sq
           clipboardHint,
           guide: guides[tab],
           dialectLabel,
-          onLoadClipboard: () => void loadFromClipboard(showHintBanner),
+          onLoadClipboard: readClipboard,
           onEdit: edit,
+          onOpenFile: openFile,
           onCycleDialect: cycleDialect,
         })}
 

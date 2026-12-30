@@ -137,6 +137,37 @@ function isUnavailableError(err: unknown): boolean {
   );
 }
 
+async function pickScreenColorWithFeedback(
+  onPicked: (picked: PickedColorResult) => void | Promise<void>,
+  onHistory?: (history: PickedColorResult[]) => void
+): Promise<void> {
+  try {
+    const picked = await pickScreenColor();
+    await onPicked(picked);
+    try {
+      const nextHistory = await saveColorHistory(picked);
+      onHistory?.(nextHistory);
+    } catch (histErr: unknown) {
+      await showToast(Toast.Style.Failure, t("readHistoryFailed"), errorText(histErr));
+    }
+    await Clipboard.copy(picked.hex);
+    await showToast(
+      Toast.Style.Success,
+      t("pickSuccessToast", { hex: picked.hex }),
+      t("pickCoordDesc", { x: picked.x, y: picked.y })
+    );
+  } catch (err: unknown) {
+    if (isAbortError(err)) return;
+    if (isScreenRecordingPermissionError(err)) {
+      await showToast(Toast.Style.Failure, t("pickPermTitle"), t("pickPermMsg"));
+    } else if (isUnavailableError(err)) {
+      await showToast(Toast.Style.Failure, t("pickFailedTitle"), t("pickUnavailableMsg"));
+    } else {
+      await showToast(Toast.Style.Failure, t("pickFailedTitle"), errorText(err));
+    }
+  }
+}
+
 function renderColorPickerWorkspace(autoPickOnMount: boolean) {
   useLocale();
   const [input, setInput] = useState("");
@@ -149,32 +180,13 @@ function renderColorPickerWorkspace(autoPickOnMount: boolean) {
     await showToast(Toast.Style.Success, t("copiedToast", { val: value }));
   };
 
-  const handlePickScreenColor = async () => {
-    try {
-      const picked = await pickScreenColor();
-      setInput(picked.hex);
-      try {
-        setHistory(await saveColorHistory(picked));
-      } catch (histErr: unknown) {
-        await showToast(Toast.Style.Failure, t("readHistoryFailed"), errorText(histErr));
-      }
-      await Clipboard.copy(picked.hex);
-      await showToast(
-        Toast.Style.Success,
-        t("pickSuccessToast", { hex: picked.hex }),
-        t("pickCoordDesc", { x: picked.x, y: picked.y })
-      );
-    } catch (err: unknown) {
-      if (isAbortError(err)) return;
-      if (isScreenRecordingPermissionError(err)) {
-        await showToast(Toast.Style.Failure, t("pickPermTitle"), t("pickPermMsg"));
-      } else if (isUnavailableError(err)) {
-        await showToast(Toast.Style.Failure, t("pickFailedTitle"), t("pickUnavailableMsg"));
-      } else {
-        await showToast(Toast.Style.Failure, t("pickFailedTitle"), errorText(err));
-      }
-    }
-  };
+  const handlePickScreenColor = () =>
+    pickScreenColorWithFeedback(
+      (picked) => {
+        setInput(picked.hex);
+      },
+      setHistory
+    );
 
   const handleReadClipboard = async () => {
     try {
@@ -470,17 +482,7 @@ function renderColorPickerWorkspace(autoPickOnMount: boolean) {
       title: t("readClipboardAction"),
       style: "secondary" as const,
       onAction: () => void handleReadClipboard()
-    },
-    ...(history.length > 0
-      ? [
-          {
-            id: "clear-history",
-            title: t("clearHistoryAction"),
-            style: "secondary" as const,
-            onAction: () => void clearAllHistory()
-          }
-        ]
-      : [])
+    }
   ];
 
   const summaryText =
@@ -596,6 +598,17 @@ export function ContrastCheckCommand() {
     await showToast(Toast.Style.Success, t("copiedToast", { val: value }));
   };
 
+  const handlePickScreenColor = () =>
+    pickScreenColorWithFeedback((picked) => {
+      setInput((prev) => {
+        const currentParts = splitColorInputs(prev.trim());
+        if (currentParts.length === 1 && parseColor(currentParts[0]).isValid) {
+          return `${currentParts[0]} ${picked.hex}`;
+        }
+        return picked.hex;
+      });
+    });
+
   const pairItem = (id: string, fg: ColorConversionResult, bg: ColorConversionResult, title: string) => {
     const ratio = calculateContrast(fg.rgb, bg.rgb);
     const ratioText = `${ratio}:1`;
@@ -622,6 +635,11 @@ export function ContrastCheckCommand() {
           title: t("swapColorsAction"),
           icon: Icon.ArrowClockwise,
           onAction: () => setInput(`${displayHex(bg)} ${displayHex(fg)}`)
+        }),
+        Action({
+          title: t("pickScreenAction"),
+          icon: Icon.Eye,
+          onAction: handlePickScreenColor
         })
       ])
     });
@@ -663,9 +681,19 @@ export function ContrastCheckCommand() {
       title: t("contrastHintTitle"),
       subtitle: t("contrastHintSub"),
       icon: Icon.Eye,
-      detail: List.Item.Detail({ markdown: contrastUsageMarkdown() })
+      detail: List.Item.Detail({ markdown: contrastUsageMarkdown() }),
+      actions: ActionPanel({ title: t("sectionStart") }, [
+        Action({ title: t("pickScreenAction"), icon: Icon.Eye, onAction: handlePickScreenColor })
+      ])
     })])];
   }
+
+  const hasPair = colors.length === 2 && !invalidPart && parts.length <= 2;
+  const contrastSummaryText = hasPair
+    ? t("pairTitle", { fg: displayHex(colors[0]), bg: displayHex(colors[1]) })
+    : colors.length === 1 && !invalidPart
+      ? t("sectionSingle", { fg: displayHex(colors[0]) })
+      : t("contrastHintTitle");
 
   return List(
     {
@@ -674,11 +702,17 @@ export function ContrastCheckCommand() {
       searchBarPlaceholder: t("contrastSearchPlaceholder"),
       searchText: input,
       onSearchTextChange: (val: string) => setInput(val),
-      ...(colors.length === 2 && !invalidPart && parts.length <= 2
-        ? {
-            filterBar: {
-              summaryText: t("pairTitle", { fg: displayHex(colors[0]), bg: displayHex(colors[1]) }),
-              actions: [
+      filterBar: {
+        summaryText: contrastSummaryText,
+        actions: [
+          {
+            id: "pick-screen-color",
+            title: t("pickScreenAction"),
+            style: "primary" as const,
+            onAction: () => void handlePickScreenColor()
+          },
+          ...(hasPair
+            ? [
                 {
                   id: "swap-colors",
                   title: t("swapColorsAction"),
@@ -686,9 +720,9 @@ export function ContrastCheckCommand() {
                   onAction: () => setInput(`${displayHex(colors[1])} ${displayHex(colors[0])}`)
                 }
               ]
-            }
-          }
-        : {})
+            : [])
+        ]
+      }
     },
     sections
   );

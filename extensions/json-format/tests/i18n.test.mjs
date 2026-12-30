@@ -19,6 +19,7 @@ test('plugin.json: 具备 defaultLocale、categoryId 与完整的 en-US 元数�
   assert.equal(validation.valid, true, `清单校验失败: ${validation.errors.join('; ')}`)
   assert.equal(manifest.defaultLocale, 'zh-CN')
   assert.equal(manifest.categoryId, 'developer')
+  assert.deepEqual(manifest.permissions, ['clipboard', 'fs', 'dialog'])
 
   const en = manifest.i18n?.['en-US']
   assert.ok(en && typeof en === 'object')
@@ -47,6 +48,10 @@ test('i18n 词典: zh-CN 与 en-US 翻译及插值输出正确，无空串与键
   assert.equal(t('copyFormatted', { indent: '2 spaces' }), 'Copy Formatted JSON (2 spaces)')
   assert.equal(t('errorPosition', { line: 3, column: 5, message: 'Unexpected token' }), '[Line 3, Col 5] Unexpected token')
   assert.doesNotMatch(t('pathIndexHeading', { count: 10 }), /[\u4e00-\u9fa5]|\{count\}/)
+  for (const key of ['pickJsonFile', 'loadSampleJson', 'sampleLoadedToast', 'emptySubmitTitle', 'emptySubmitMessage', 'hostNoDialog']) {
+    const val = t(key)
+    assert.ok(val.length > 0 && val !== key && !/[\u4e00-\u9fa5]/.test(val), `en-US ${key} 无效或含中文: ${val}`)
+  }
 })
 
 test('i18n 运行时热切换: zh-CN -> en-US -> zh-CN 实时更新表单与详情视图，英文态无中文残留', async () => {

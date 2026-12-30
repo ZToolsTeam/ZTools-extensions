@@ -172,8 +172,19 @@ export function validateAndFormatSshConfigBlock(draft: SshHostDraft): string {
 
 export function buildHostDetailMarkdown(host: SshHost, windows: boolean): string {
   const cmd = buildConnectCommand(host.alias, windows)
+  const inlineCode = (value: string) => `\`${value.replace(/`/g, '')}\``
+  const configItems = [
+    `- **${t('metaHostName')}**: ${inlineCode(host.hostName || t('conditionalHostFallback'))}`,
+    `- **${t('metaUser')}**: ${inlineCode(host.user || t('metaUnset'))}`,
+    `- **${t('metaPort')}**: ${inlineCode(host.port ? String(host.port) : t('metaDefaultPort'))}`,
+    `- **${t('metaIdentity')}**: ${inlineCode(host.identityFiles.length ? host.identityFiles.join(', ') : t('metaUnset'))}`,
+    `- **${t('metaProxyJump')}**: ${inlineCode(host.proxyJump || t('metaNone'))}`,
+    `- **${t('metaLocalForward')}**: ${host.localForwards.length ? t('metaLocalForwardCount', { count: host.localForwards.length }) : t('metaNone')}`,
+    `- **${t('metaParseStatus')}**: ${host.previewComplete ? t('metaComplete') : t('metaPartial')}`
+  ]
   const sections: string[] = [
-    `### ${t('detailQuickConnect')}\n\n\`\`\`bash\n${cmd}\n\`\`\``
+    `### ${t('detailQuickConnect')}\n\n\`\`\`bash\n${cmd}\n\`\`\``,
+    `### ${t('detailHostConfigTitle')}\n\n${configItems.join('\n')}`
   ]
   if (host.localForwards.length > 0) {
     const items = host.localForwards.map(spec => {

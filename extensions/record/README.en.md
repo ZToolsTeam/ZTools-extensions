@@ -15,6 +15,7 @@ Capture full screen, a specific window, or a custom region as MP4, WebM, or anim
   - Overlay & live capture controls: press `Esc` to cancel selection/armed overlay; use the floating control bar or host global recording hotkeys to pause/resume, finish, or cancel anytime;
   - Recordings list: `Enter` to open, `Ctrl+Enter` to reveal in folder, `Ctrl+K` for the Action Panel (probe media metadata, transcode to MP4/WebM/GIF, trim & export, copy file path).
 - **Completion Feedback**: Finishing a recording refreshes the recordings list and shows a toast notification with **Open** and **Reveal in Folder** quick actions.
+- **Mouse Effects in Recordings**: Choose **Off / Click effects only / Highlight + click effects** (default: highlight + click effects, remembered automatically). When enabled, the recorded video shows a soft highlight following the cursor plus effects for single click, double click, right click, and press-and-drag. Effects appear only in the recorded video and do not affect what you see on screen. The option is shown only when the client supports it; if the effects cannot be applied to a recording, the reason is shown once and recording continues normally.
 
 ## Platforms & Requirements
 

@@ -28,7 +28,7 @@ The client provides a consistent keyboard model for all plugins:
 | `Enter` | Run the 1st action of the selected item (primary action) |
 | `Cmd/Ctrl+Enter` | Run the 2nd action (secondary action); submits forms |
 | `Cmd/Ctrl+K` | Open the action menu listing all actions |
-| `Esc` | Close action menu -> pop previous view -> clear search -> exit plugin |
+| `Esc` | Close action menu -> pop previous view (asks first if a form has unsaved input) -> clear search -> exit plugin |
 | `Space` | Toggle checkbox on the current row in checkable lists (when search is empty or list is focused) |
 | `Left` / `Right` | Switch between left navigation and right detail list in Layout 2 (when input is unfocused) |
 | `Cmd/Ctrl+V` | Paste clipboard files or screenshots into views declaring `onFileInput` (except plain text into a non-empty text input) |

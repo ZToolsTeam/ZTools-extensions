@@ -79,6 +79,7 @@ export interface WechatScanSnapshot {
   allFiles: WechatScannedFileEntry[]
   totalScannableBytes: number
   protectedDbBytes: number
+  rootsFound: boolean
   error?: string
   truncatedDirCount: number
 }
@@ -570,6 +571,7 @@ export async function fetchWechatCleanSnapshot(hostOverride?: Record<string, unk
 
   // 2A. 真实 Electron 宿主环境或支持 dir: 深度扫描的测试环境：执行深度目录树扫描 (dir:)
   // 同时跟踪各分类的真实全量文件数与真实全量字节数（即使 Top 样本只取前 200 个）
+  let rootsFound = false
   const extraOwnerTotals = new Map<WechatOwnerId, { extraFiles: number; extraBytes: number; targetDir?: string }>()
 
   if (supportsDeepScan) {
@@ -599,6 +601,13 @@ export async function fetchWechatCleanSnapshot(hostOverride?: Record<string, unk
     const scanResults = await Promise.all(
       deepTargets.map(t => scanner.scan(t.dir, { maxFiles: 150, ignoreMissing: true }))
     )
+
+    for (const res of scanResults) {
+      if (res && ((!res.missing && !res.error) || res.files.length > 0 || res.subdirs.length > 0 || res.totalFiles > 0)) {
+        rootsFound = true
+        break
+      }
+    }
 
     // 遍历所有 xwechat_files / WeChat Files 根候选目录（含 C:~G: 盘），提取本机微信号账号目录并记录真实 rootDir
     for (let i = 0; i < deepTargets.length; i++) {
@@ -690,6 +699,9 @@ export async function fetchWechatCleanSnapshot(hostOverride?: Record<string, unk
       for (let i = 0; i < slice.length; i++) {
         registerScannedFile(slice[i], sizes[i] || 0)
       }
+    }
+    if (allFiles.length > 0 || detectedAccountSet.size > 0) {
+      rootsFound = true
     }
   }
 
@@ -793,6 +805,7 @@ export async function fetchWechatCleanSnapshot(hostOverride?: Record<string, unk
     allFiles,
     totalScannableBytes,
     protectedDbBytes,
+    rootsFound,
     error: scanner.error,
     truncatedDirCount: scanner.truncatedCount
   }

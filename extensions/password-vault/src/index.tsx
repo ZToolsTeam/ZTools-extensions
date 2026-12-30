@@ -85,6 +85,62 @@ export function serializeEncryptedBackup(envelope: EncryptedVaultEnvelope): stri
   return JSON.stringify(safeEnvelope, null, 2)
 }
 
+let backupIpcSeq = 0
+function nextBackupMessageId(prefix: string): string {
+  backupIpcSeq = (backupIpcSeq + 1) % 1_000_000
+  return `${prefix}_${Date.now()}_${backupIpcSeq}`
+}
+
+function defaultBackupFileName(now = Date.now()): string {
+  const d = new Date(now)
+  const y = d.getFullYear()
+  const m = String(d.getMonth() + 1).padStart(2, '0')
+  const day = String(d.getDate()).padStart(2, '0')
+  return `ztools-password-vault-backup-${y}${m}${day}.json`
+}
+
+async function callHostTransportMethod<T = Record<string, unknown>>(
+  method: 'window_show_save_dialog' | 'filesystem_write_file',
+  params: Record<string, unknown>
+): Promise<T> {
+  const g = globalThis as unknown as {
+    __ztoolsElectron?: {
+      transport?: {
+        methods?: Record<string, (req: unknown) => Promise<{ success?: boolean; data?: unknown; error?: unknown }>>
+      }
+    }
+    window?: {
+      ztools?: {
+        transport?: {
+          methods?: Record<string, (req: unknown) => Promise<{ success?: boolean; data?: unknown; error?: unknown }>>
+          call?: (method: string, params: Record<string, unknown>) => Promise<{ success?: boolean; data?: unknown; error?: unknown }>
+        }
+      }
+    }
+  }
+  const fn = g.__ztoolsElectron?.transport?.methods?.[method] ?? g.window?.ztools?.transport?.methods?.[method]
+  let raw: { success?: boolean; data?: unknown; error?: unknown } | undefined
+  if (typeof fn === 'function') {
+    raw = await fn({ messageId: nextBackupMessageId(method), params, timeoutMs: 30000 })
+  } else if (typeof g.window?.ztools?.transport?.call === 'function') {
+    raw = await g.window.ztools.transport.call(method, params)
+  } else {
+    throw new Error(t('errSaveBackupUnsupported'))
+  }
+  if (!raw || raw.success === false) {
+    throw new Error(resolveErrorMessage(raw?.error ?? raw, t('toastBackupFailedTitle')))
+  }
+  const payload =
+    raw.data && typeof raw.data === 'object' && !Array.isArray(raw.data)
+      ? (raw.data as Record<string, unknown>)
+      : raw
+  if (payload && 'success' in payload && payload.success === false) {
+    throw new Error(resolveErrorMessage(payload.error ?? payload, t('toastBackupFailedTitle')))
+  }
+  const finalData = payload && 'data' in payload && payload.data !== undefined ? payload.data : payload
+  return finalData as T
+}
+
 function getCategoryIcon(category: VaultCategory): Icon {
   switch (category) {
     case 'login':
@@ -510,6 +566,7 @@ export function PasswordVault({
     }
 
     authenticatingRef.current = true
+    setIsLoading(true)
     try {
       if (hasExistingVault && storedEnvelope) {
         const decrypted = await decryptVaultEntries(passwordInput, storedEnvelope)
@@ -557,6 +614,7 @@ export function PasswordVault({
       })
     } finally {
       authenticatingRef.current = false
+      if (mountedRef.current) setIsLoading(false)
     }
   }, [passwordInput, confirmPasswordInput, hasExistingVault, storedEnvelope, persistEntries, isLoading, loadError])
 
@@ -581,10 +639,15 @@ export function PasswordVault({
     const created = createVaultEntry(input)
     if (existingId && !entriesRef.current.some(entry => entry.id === existingId)) throw new Error(t('errEntryMissing'))
     const next = existingId ? entriesRef.current.map(entry => entry.id === existingId ? { ...created, id: existingId } : entry) : [created, ...entriesRef.current]
-    await persistEntries(masterPassword, next)
-    if (!mountedRef.current || currentSession !== sessionEpoch.current) return
-    entriesRef.current = next; setEntries(next)
-    await showToast({ style: Toast.Style.Success, title: t('toastEntrySaved'), message: created.title })
+    if (mountedRef.current) setIsLoading(true)
+    try {
+      await persistEntries(masterPassword, next)
+      if (!mountedRef.current || currentSession !== sessionEpoch.current) return
+      entriesRef.current = next; setEntries(next)
+      await showToast({ style: Toast.Style.Success, title: t('toastEntrySaved'), message: created.title })
+    } finally {
+      if (mountedRef.current) setIsLoading(false)
+    }
   }, [masterPassword, persistEntries, currentSession])
 
   const handleDeleteEntry = useCallback(async (id: string) => {
@@ -597,6 +660,7 @@ export function PasswordVault({
       dismissAction: { title: t('confirmCancel') }
     })
     if (!confirmed) return
+    if (mountedRef.current) setIsLoading(true)
     try {
       if (!masterPassword || currentSession !== sessionEpoch.current) throw new Error(t('errLockedReunlock'))
       const next = entriesRef.current.filter(entry => entry.id !== id)
@@ -606,6 +670,8 @@ export function PasswordVault({
       await showToast({ style: Toast.Style.Success, title: t('toastEntryRemoved') })
     } catch (error) {
       await showToast({ style: Toast.Style.Failure, title: t('toastDeleteFailedKept'), message: error instanceof Error ? error.message : String(error) })
+    } finally {
+      if (mountedRef.current) setIsLoading(false)
     }
   }, [masterPassword, persistEntries, currentSession])
 
@@ -643,6 +709,45 @@ export function PasswordVault({
         style: Toast.Style.Success,
         title: t('toastBackupCopiedTitle'),
         message: t('toastBackupCopiedMsg')
+      })
+    } catch (error) {
+      await showToast({
+        style: Toast.Style.Failure,
+        title: t('toastBackupFailedTitle'),
+        message: error instanceof Error ? error.message : String(error)
+      })
+    }
+  }, [storedEnvelope])
+
+  const handleSaveEncryptedBackupFile = useCallback(async () => {
+    if (!storedEnvelope) {
+      await showToast({
+        style: Toast.Style.Failure,
+        title: t('toastBackupUnavailableTitle')
+      })
+      return
+    }
+    try {
+      const backupJson = serializeEncryptedBackup(storedEnvelope)
+      const picked = await callHostTransportMethod<{ filePath?: unknown; canceled?: unknown }>(
+        'window_show_save_dialog',
+        {
+          title: t('saveBackupDialogTitle'),
+          defaultName: defaultBackupFileName(),
+          filters: t('saveBackupFilter')
+        }
+      )
+      const filePath = typeof picked?.filePath === 'string' ? picked.filePath : ''
+      if (picked?.canceled || !filePath) return
+      await callHostTransportMethod('filesystem_write_file', {
+        path: filePath,
+        content: backupJson,
+        encoding: 'utf8'
+      })
+      await showToast({
+        style: Toast.Style.Success,
+        title: t('toastBackupSavedTitle'),
+        message: filePath
       })
     } catch (error) {
       await showToast({
@@ -708,14 +813,19 @@ export function PasswordVault({
       if (currentPassword !== masterPassword) {
         throw new Error(t('errCurrentMasterPwdWrong'))
       }
-      await persistEntries(nextPassword, entriesRef.current)
-      if (!mountedRef.current || currentSession !== sessionEpoch.current) return
-      setMasterPassword(nextPassword)
-      await showToast({
-        style: Toast.Style.Success,
-        title: t('toastChangeMasterSuccessTitle'),
-        message: t('toastChangeMasterSuccessMsg', { count: entriesRef.current.length })
-      })
+      if (mountedRef.current) setIsLoading(true)
+      try {
+        await persistEntries(nextPassword, entriesRef.current)
+        if (!mountedRef.current || currentSession !== sessionEpoch.current) return
+        setMasterPassword(nextPassword)
+        await showToast({
+          style: Toast.Style.Success,
+          title: t('toastChangeMasterSuccessTitle'),
+          message: t('toastChangeMasterSuccessMsg', { count: entriesRef.current.length })
+        })
+      } finally {
+        if (mountedRef.current) setIsLoading(false)
+      }
     },
     [masterPassword, currentSession, persistEntries]
   )
@@ -754,7 +864,7 @@ export function PasswordVault({
     })
   }, [entries, searchText, categoryFilter])
 
-  if (!isUnlocked && (isLoading || loadError)) {
+  if (!isUnlocked && ((!readReadyRef.current && isLoading) || loadError)) {
     return (
       <Form
         isLoading={isLoading}
@@ -797,6 +907,13 @@ export function PasswordVault({
                 title={t('actionExportEncryptedBackup')}
                 icon={Icon.Download}
                 onAction={handleExportEncryptedBackup}
+              />
+            ) : null}
+            {hasExistingVault && storedEnvelope ? (
+              <Action
+                title={t('actionSaveBackupFile')}
+                icon={Icon.Document}
+                onAction={handleSaveEncryptedBackupFile}
               />
             ) : null}
             <Action.Push
@@ -884,6 +1001,11 @@ export function PasswordVault({
             icon={Icon.Download}
             onAction={handleExportEncryptedBackup}
           />
+          <Action
+            title={t('actionSaveBackupFile')}
+            icon={Icon.Document}
+            onAction={handleSaveEncryptedBackupFile}
+          />
           <Action.Push
             title={t('actionImportEncryptedBackup')}
             icon={Icon.Upload}
@@ -968,38 +1090,7 @@ export function PasswordVault({
                 { text: isRevealed ? item.secretPlain : '••••••••••••' },
                 { text: item.updatedAtShort }
               ]}
-              detail={
-                <List.Item.Detail
-                  markdown={detailMarkdown}
-                  metadata={
-                    <List.Item.Detail.Metadata>
-                      <List.Item.Detail.Metadata.Label
-                        title={t('detailMetaCategory')}
-                        text={getVaultCategoryLabel(item.category)}
-                      />
-                      {item.username ? (
-                        <List.Item.Detail.Metadata.Label title={t('detailMetaUsername')} text={item.username} />
-                      ) : null}
-                      {item.endpoint ? (
-                        <List.Item.Detail.Metadata.Label title={t('detailMetaEndpoint')} text={item.endpoint} />
-                      ) : null}
-                      <List.Item.Detail.Metadata.Label
-                        title={t('detailMetaSecret')}
-                        text={isRevealed ? item.secretPlain : '••••••••••••'}
-                      />
-                      <List.Item.Detail.Metadata.Label
-                        title={t('detailMetaNote')}
-                        text={item.note ? (isRevealed ? item.note : t('detailNoteEncryptedHint')) : t('detailNoteEmpty')}
-                      />
-                      <List.Item.Detail.Metadata.Label title={t('detailMetaUpdated')} text={item.updatedAtShort} />
-                      <List.Item.Detail.Metadata.Label
-                        title={t('detailMetaSecurity')}
-                        text={t('detailSecurityValue')}
-                      />
-                    </List.Item.Detail.Metadata>
-                  }
-                />
-              }
+              detail={<List.Item.Detail markdown={detailMarkdown} />}
               actions={
                 <ActionPanel>
                   <Action
@@ -1038,6 +1129,11 @@ export function PasswordVault({
                     title={t('actionExportEncryptedBackup')}
                     icon={Icon.Download}
                     onAction={handleExportEncryptedBackup}
+                  />
+                  <Action
+                    title={t('actionSaveBackupFile')}
+                    icon={Icon.Document}
+                    onAction={handleSaveEncryptedBackupFile}
                   />
                   <Action.Push
                     title={t('actionChangeMasterPassword')}

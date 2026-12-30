@@ -114,6 +114,7 @@ export function BatchVideoCommand() {
   const [flipMode, setFlipMode] = useState<string>('none')
   const [cropText, setCropText] = useState<string>('')
   const [speedFactor, setSpeedFactor] = useState<string>('1')
+  const [showAdvanced, setShowAdvanced] = useState<boolean>(false)
 
   const [files, setFiles] = useState<RealVideoFileItem[]>([])
   const [checkedIds, setCheckedIds] = useState<string[]>([])
@@ -617,13 +618,45 @@ export function BatchVideoCommand() {
       onAction: handleAddVideoFolder
     })
 
+  const watermarkActions = () =>
+    taskId === 'convert-video'
+      ? [
+          Action({
+            title: t('actionPickWatermark'),
+            icon: Icon.Image,
+            onAction: handlePickWatermark
+          }),
+          ...(watermarkPath
+            ? [
+                Action({
+                  title: t('actionClearWatermark'),
+                  icon: Icon.XMarkCircle,
+                  onAction: () => {
+                    setWatermarkPath('')
+                    void showToast({ style: Toast.Style.Success, title: t('watermarkClearedTitle') })
+                  }
+                })
+              ]
+            : [])
+        ]
+      : []
+
+  const selectOutputDirAction = (defaultPath?: string) =>
+    Action({
+      title: t('actionSelectOutputDir'),
+      icon: Icon.Folder,
+      onAction: () => {
+        void handleSelectOutputDir(defaultPath)
+      }
+    })
+
   const rightQueueItems = filteredFiles.map((f) => {
     const doneResult = f.result?.status === 'done' ? f.result : null
     const isItemRunning = runningItemId === f.id
     const accessories: Array<Record<string, unknown>> = []
     if (isItemRunning) {
       const pct = typeof f.progressPercent === 'number' ? f.progressPercent : 0
-      accessories.push({ progress: pct / 100 })
+      accessories.push({ progress: Math.min(100, Math.max(0, pct)) })
       accessories.push({ tag: { value: pct > 0 ? t('tagRunning', { percent: pct }) : t('tagProcessing') } })
     } else if (f.result?.status === 'done') {
       accessories.push({ tag: { value: t('tagDone', { size: formatBytes(f.result.outputBytes) }) } })
@@ -729,27 +762,7 @@ export function BatchVideoCommand() {
           ActionPanel.Section({
             title: t('sectionList'),
             children: [
-              ...(taskId === 'convert-video'
-                ? [
-                    Action({
-                      title: t('actionPickWatermark'),
-                      icon: Icon.Image,
-                      onAction: handlePickWatermark
-                    }),
-                    ...(watermarkPath
-                      ? [
-                          Action({
-                            title: t('actionClearWatermark'),
-                            icon: Icon.XMarkCircle,
-                            onAction: () => {
-                              setWatermarkPath('')
-                              void showToast({ style: Toast.Style.Success, title: t('watermarkClearedTitle') })
-                            }
-                          })
-                        ]
-                      : [])
-                  ]
-                : []),
+              ...watermarkActions(),
               ...(isItemRunning
                 ? []
                 : [
@@ -762,13 +775,7 @@ export function BatchVideoCommand() {
                   ]),
               pickFilesAction(),
               pickFolderAction(),
-              Action({
-                title: t('actionSelectOutputDir'),
-                icon: Icon.Folder,
-                onAction: () => {
-                  void handleSelectOutputDir(f.parentDir)
-                }
-              }),
+              selectOutputDirAction(f.parentDir),
               Action({
                 title: allFilteredChecked ? t('actionDeselectAll') : t('actionSelectAll'),
                 icon: Icon.CheckCircle,
@@ -829,6 +836,68 @@ export function BatchVideoCommand() {
         ]
       },
       {
+        id: 'wb-strip-audio',
+        label: t('wbStripAudioLabel'),
+        type: 'toggle',
+        value: stripAudio,
+        onChange: (val: unknown) => setStripAudio(Boolean(val))
+      },
+      {
+        id: 'wb-watermark-file',
+        label: t('wbWatermarkFileLabel'),
+        type: 'info',
+        value: watermarkPath ? fileNameOf(watermarkPath) : t('wbWatermarkUnset'),
+        action: {
+          label: t('wbPickWatermarkBtn'),
+          icon: Icon.Image,
+          onAction: () => {
+            void handlePickWatermark()
+          }
+        }
+      }
+    )
+  } else if (taskId !== 'extract-audio') {
+    workbenchFields.push({
+      id: 'wb-scale',
+      label: t('wbScaleLabel'),
+      type: 'select',
+      value: scaleWidth,
+      onChange: (val: unknown) => setScaleWidth(String(val)),
+      options: [
+        { label: t('scaleSource'), value: 'source' },
+        { label: t('scale1080'), value: '1920' },
+        { label: t('scale720'), value: '1280' },
+        { label: t('scale480'), value: '854' }
+      ]
+    })
+  }
+
+  workbenchFields.push(
+    {
+      id: 'wb-outdir',
+      label: t('wbOutdirLabel'),
+      type: 'info',
+      value: outputDir || t('wbOutdirValue', { suffix: OUTPUT_SUFFIX, ext: activeFormat }),
+      action: {
+        label: t('wbPickOutdirBtn'),
+        icon: Icon.Folder,
+        onAction: () => {
+          void handleSelectOutputDir(filesRef.current[0]?.parentDir)
+        }
+      }
+    },
+    {
+      id: 'wb-advanced',
+      label: t('wbAdvancedLabel'),
+      type: 'toggle',
+      value: showAdvanced,
+      onChange: (val: unknown) => setShowAdvanced(Boolean(val))
+    }
+  )
+
+  if (showAdvanced) {
+    if (taskId === 'convert-video') {
+      workbenchFields.push({
         id: 'wb-video-bitrate',
         label: t('wbBitrateLabel'),
         type: 'select',
@@ -841,20 +910,11 @@ export function BatchVideoCommand() {
           { label: t('bitrate6000'), value: '6000' },
           { label: t('bitrate12000'), value: '12000' }
         ]
-      },
-      {
-        id: 'wb-strip-audio',
-        label: t('wbStripAudioLabel'),
-        type: 'toggle',
-        value: stripAudio,
-        onChange: (val: unknown) => setStripAudio(Boolean(val))
-      }
-    )
-  }
+      })
+    }
 
-  if (taskId !== 'extract-audio') {
-    workbenchFields.push(
-      {
+    if (taskId !== 'extract-audio') {
+      workbenchFields.push({
         id: 'wb-fps',
         label: t('wbFpsLabel'),
         type: 'select',
@@ -867,8 +927,11 @@ export function BatchVideoCommand() {
           { label: t('fps30'), value: '30' },
           { label: t('fps60'), value: '60' }
         ]
-      },
-      {
+      })
+    }
+
+    if (taskId === 'convert-video') {
+      workbenchFields.push({
         id: 'wb-scale',
         label: t('wbScaleLabel'),
         type: 'select',
@@ -880,35 +943,27 @@ export function BatchVideoCommand() {
           { label: t('scale720'), value: '1280' },
           { label: t('scale480'), value: '854' }
         ]
+      })
+    }
+
+    workbenchFields.push(
+      {
+        id: 'wb-trim-start',
+        label: t('wbTrimStartLabel'),
+        type: 'text',
+        value: trimStartText,
+        onChange: (val: unknown) => setTrimStartText(String(val))
+      },
+      {
+        id: 'wb-trim-end',
+        label: t('wbTrimEndLabel'),
+        type: 'text',
+        value: trimEndText,
+        onChange: (val: unknown) => setTrimEndText(String(val))
       }
     )
-  }
 
-  workbenchFields.push(
-    {
-      id: 'wb-trim-start',
-      label: t('wbTrimStartLabel'),
-      type: 'text',
-      value: trimStartText,
-      onChange: (val: unknown) => setTrimStartText(String(val))
-    },
-    {
-      id: 'wb-trim-end',
-      label: t('wbTrimEndLabel'),
-      type: 'text',
-      value: trimEndText,
-      onChange: (val: unknown) => setTrimEndText(String(val))
-    }
-  )
-
-  if (taskId === 'convert-video') {
-    workbenchFields.push({
-      id: 'wb-watermark-file',
-      label: t('wbWatermarkFileLabel'),
-      type: 'info',
-      value: watermarkPath ? fileNameOf(watermarkPath) : t('wbWatermarkUnset')
-    })
-    if (watermarkPath) {
+    if (taskId === 'convert-video' && watermarkPath) {
       workbenchFields.push({
         id: 'wb-watermark-pos',
         label: t('wbWatermarkPosLabel'),
@@ -924,80 +979,65 @@ export function BatchVideoCommand() {
         ]
       })
     }
-  }
 
-  // 决策 7：仅宿主上报 'geometry' 时渲染旋转、翻转、裁剪字段
-  if (capability.extensions.geometry && taskId !== 'extract-audio') {
-    workbenchFields.push(
-      {
-        id: 'wb-rotate',
-        label: t('wbRotateLabel'),
-        type: 'select',
-        value: rotateDeg,
-        onChange: (val: unknown) => setRotateDeg(String(val)),
-        options: [
-          { label: t('rotateNone'), value: '0' },
-          { label: t('rotate90'), value: '90' },
-          { label: t('rotate180'), value: '180' },
-          { label: t('rotate270'), value: '270' }
-        ]
-      },
-      {
-        id: 'wb-flip',
-        label: t('wbFlipLabel'),
-        type: 'select',
-        value: flipMode,
-        onChange: (val: unknown) => setFlipMode(String(val)),
-        options: [
-          { label: t('flipNone'), value: 'none' },
-          { label: t('flipHorizontal'), value: 'horizontal' },
-          { label: t('flipVertical'), value: 'vertical' },
-          { label: t('flipBoth'), value: 'both' }
-        ]
-      },
-      {
-        id: 'wb-crop',
-        label: t('wbCropLabel'),
-        type: 'text',
-        value: cropText,
-        onChange: (val: unknown) => setCropText(String(val))
-      }
-    )
-  }
-
-  // 决策 7：仅宿主上报 'speed' 时渲染视频变速字段
-  if (capability.extensions.speed) {
-    workbenchFields.push({
-      id: 'wb-speed',
-      label: t('wbSpeedLabel'),
-      type: 'select',
-      value: speedFactor,
-      onChange: (val: unknown) => setSpeedFactor(String(val)),
-      options: [
-        { label: t('speed100'), value: '1' },
-        { label: t('speed050'), value: '0.5' },
-        { label: t('speed075'), value: '0.75' },
-        { label: t('speed125'), value: '1.25' },
-        { label: t('speed150'), value: '1.5' },
-        { label: t('speed200'), value: '2' }
-      ]
-    })
-  }
-
-  workbenchFields.push(
-    {
-      id: 'wb-engine',
-      label: t('wbEngineLabel'),
-      type: 'info',
-      value: engineStatusText
-    },
-    {
-      id: 'wb-outdir',
-      label: t('wbOutdirLabel'),
-      type: 'info',
-      value: outputDir || t('wbOutdirValue', { suffix: OUTPUT_SUFFIX, ext: activeFormat })
+    // 决策 7：仅宿主上报 'geometry' 时渲染旋转、翻转、裁剪字段
+    if (capability.extensions.geometry && taskId !== 'extract-audio') {
+      workbenchFields.push(
+        {
+          id: 'wb-rotate',
+          label: t('wbRotateLabel'),
+          type: 'select',
+          value: rotateDeg,
+          onChange: (val: unknown) => setRotateDeg(String(val)),
+          options: [
+            { label: t('rotateNone'), value: '0' },
+            { label: t('rotate90'), value: '90' },
+            { label: t('rotate180'), value: '180' },
+            { label: t('rotate270'), value: '270' }
+          ]
+        },
+        {
+          id: 'wb-flip',
+          label: t('wbFlipLabel'),
+          type: 'select',
+          value: flipMode,
+          onChange: (val: unknown) => setFlipMode(String(val)),
+          options: [
+            { label: t('flipNone'), value: 'none' },
+            { label: t('flipHorizontal'), value: 'horizontal' },
+            { label: t('flipVertical'), value: 'vertical' },
+            { label: t('flipBoth'), value: 'both' }
+          ]
+        },
+        {
+          id: 'wb-crop',
+          label: t('wbCropLabel'),
+          type: 'text',
+          value: cropText,
+          onChange: (val: unknown) => setCropText(String(val))
+        }
+      )
     }
-  )
+
+    // 决策 7：仅宿主上报 'speed' 时渲染视频变速字段
+    if (capability.extensions.speed) {
+      workbenchFields.push({
+        id: 'wb-speed',
+        label: t('wbSpeedLabel'),
+        type: 'select',
+        value: speedFactor,
+        onChange: (val: unknown) => setSpeedFactor(String(val)),
+        options: [
+          { label: t('speed100'), value: '1' },
+          { label: t('speed050'), value: '0.5' },
+          { label: t('speed075'), value: '0.75' },
+          { label: t('speed125'), value: '1.25' },
+          { label: t('speed150'), value: '1.5' },
+          { label: t('speed200'), value: '2' }
+        ]
+      })
+    }
+  }
 
   const resultText = hasResults ? t('resultSummaryPart', { done: resultSummary.done, failed: resultSummary.failed }) : ''
   const summaryText = isImporting
@@ -1106,7 +1146,9 @@ export function BatchVideoCommand() {
             ]
           : []),
         pickFilesAction(),
-        pickFolderAction()
+        pickFolderAction(),
+        ...watermarkActions(),
+        selectOutputDirAction(filesRef.current[0]?.parentDir)
       ]
     }),
     searchBarAccessory: List.Dropdown({

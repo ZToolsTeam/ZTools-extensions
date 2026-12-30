@@ -45,6 +45,8 @@ test('batch-video UI: 旧宿主未上报 geometry/speed 时隐藏旋转/翻转/�
   await tick(25)
 
   try {
+    view.tree().props.workbenchPanel.fields.find((f) => f.id === 'wb-advanced').onChange(true)
+    await tick(20)
     const ids = fieldIds(view)
     assert.equal(ids.includes('wb-rotate'), false)
     assert.equal(ids.includes('wb-flip'), false)
@@ -56,18 +58,43 @@ test('batch-video UI: 旧宿主未上报 geometry/speed 时隐藏旋转/翻转/�
   }
 })
 
-test('batch-video UI: 新宿主上报 geometry/speed 时动态展示字段，needs_provisioning 展示下载引擎引导', async () => {
+test('batch-video UI: 默认收起高级参数保持 <= 6 字段、支持空队列选取水印与输出目录；展开后显示 geometry/speed', async () => {
   const host = createHost()
   setupVideoHost(host, { status: 'needs_provisioning', extensions: ['geometry', 'speed'] })
+  host.ipc.window_show_open_dialog = async () => ({
+    canceled: false,
+    filePath: 'D:\\Assets\\wm.png'
+  })
   const view = await mount(BatchVideoCommand, host)
   await tick(25)
 
   try {
+    const defaultFields = view.tree().props.workbenchPanel.fields
+    const defaultIds = defaultFields.map((f) => f.id)
+    assert.ok(defaultIds.length <= 6, `默认工作台字段应 <= 6，实际为 ${defaultIds.length}: ${defaultIds.join(', ')}`)
+    assert.equal(defaultIds.includes('wb-engine'), false)
+    assert.equal(defaultIds.includes('wb-advanced'), true)
+    assert.equal(defaultIds.includes('wb-rotate'), false)
+    assert.equal(typeof defaultFields.find((f) => f.id === 'wb-watermark-file')?.action?.onAction, 'function')
+    assert.equal(typeof defaultFields.find((f) => f.id === 'wb-outdir')?.action?.onAction, 'function')
+
+    const listActionTitles = view.actions(null).map((a) => a.props.title)
+    assert.ok(listActionTitles.includes('选择图片水印…'))
+    assert.ok(listActionTitles.includes('选择输出目录…'))
+
+    await view.run(null, '选择图片水印…')
+    await tick(20)
+    assert.ok(view.actions(null).some((a) => a.props.title === '清除图片水印'))
+
+    view.tree().props.workbenchPanel.fields.find((f) => f.id === 'wb-advanced').onChange(true)
+    await tick(20)
+
     const ids = fieldIds(view)
     assert.equal(ids.includes('wb-rotate'), true)
     assert.equal(ids.includes('wb-flip'), true)
     assert.equal(ids.includes('wb-crop'), true)
     assert.equal(ids.includes('wb-speed'), true)
+    assert.equal(ids.includes('wb-watermark-pos'), true)
 
     const downloadBtn = view.tree().props.filterBar.actions.find((a) => a.id === 'download-engine')
     assert.ok(downloadBtn, 'needs_provisioning 态应显示下载视频引擎按钮')

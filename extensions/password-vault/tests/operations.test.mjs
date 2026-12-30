@@ -252,6 +252,7 @@ test('解锁态支持网址直开安全校验、掩码 Detail、修改主密码�
   assert.ok(!detailText.includes('web-console-secret'))
   assert.ok(!detailText.includes('secret-note'))
   assert.match(detailText, /••••••••••••/)
+  assert.equal(webItem.props.detail.props.metadata, undefined)
 
   // 合法网址提供 OpenInBrowser，危险协议不提供
   const openAction = v.actions(webItem).find(a => a.props.title === '在浏览器中打开网址')
@@ -281,4 +282,50 @@ test('解锁态支持网址直开安全校验、掩码 Detail、修改主密码�
   assert.equal(emptyView.tree().props.isShowingDetail, false)
   assert.ok(emptyView.item('empty-vault'))
   assert.equal(emptyView.items().length, 1)
+})
+
+test('保存加密备份文件…：调用保存对话框与写文件 IPC 写入纯密文，支持取消与写入失败处理', async () => {
+  const writtenFiles = []
+  host.ipc.window_show_save_dialog = async () => ({ canceled: false, filePath: '/tmp/vault-backup.json' })
+  host.ipc.filesystem_write_file = async (params) => {
+    writtenFiles.push(params)
+    return { success: true }
+  }
+
+  const v = await open()
+  await v.run(v.item(originalEntry.id), '保存加密备份文件…')
+  assert.equal(host.lastToast().style, 'SUCCESS')
+  assert.match(host.lastToast().title, /已保存加密备份文件/)
+  assert.equal(writtenFiles.length, 1)
+  assert.equal(writtenFiles[0].path, '/tmp/vault-backup.json')
+  assert.equal(writtenFiles[0].encoding, 'utf8')
+  assert.ok(!writtenFiles[0].content.includes(originalEntry.secretPlain))
+  assert.ok(!writtenFiles[0].content.includes(password))
+  assert.deepEqual(await decryptVaultEntries(password, JSON.parse(writtenFiles[0].content)), [originalEntry])
+
+  // 取消保存对话框时不写文件、不弹失败提示
+  const toastCountBeforeCancel = host.toasts.length
+  host.ipc.window_show_save_dialog = async () => ({ canceled: true })
+  await v.run(v.item(originalEntry.id), '保存加密备份文件…')
+  assert.equal(writtenFiles.length, 1)
+  assert.equal(host.toasts.length, toastCountBeforeCancel)
+
+  // 写文件失败时提示失败
+  host.ipc.window_show_save_dialog = async () => ({ canceled: false, filePath: '/tmp/fail.json' })
+  host.ipc.filesystem_write_file = async () => { throw new Error('disk full') }
+  await v.run(v.item(originalEntry.id), '保存加密备份文件…')
+  assert.equal(host.lastToast().style, 'FAILURE')
+  assert.match(host.lastToast().title, /导出加密备份失败/)
+
+  // 锁定态同样支持保存到文件
+  await globalAction(v, 'lock-vault')
+  host.ipc.window_show_save_dialog = async () => ({ canceled: false, filePath: '/tmp/locked-backup.json' })
+  host.ipc.filesystem_write_file = async (params) => {
+    writtenFiles.push(params)
+    return { success: true }
+  }
+  await v.run(null, '保存加密备份文件…')
+  assert.equal(host.lastToast().style, 'SUCCESS')
+  assert.equal(writtenFiles.length, 2)
+  assert.deepEqual(await decryptVaultEntries(password, JSON.parse(writtenFiles[1].content)), [originalEntry])
 })

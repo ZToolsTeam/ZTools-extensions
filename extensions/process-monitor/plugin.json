@@ -2,7 +2,7 @@
   "id": "process-monitor",
   "name": "进程与端口监控",
   "description": "查看本机进程的 CPU 与内存占用、本地端口占用与进程联网连接（TCP/UDP 公网/局域网/回环审计），可定位程序文件并确认后结束进程",
-  "version": "2.1.0",
+  "version": "2.1.1",
   "minAppVersion": "1.1.8.0",
   "author": "ZTools Team",
   "entry": "dist/index.js",
