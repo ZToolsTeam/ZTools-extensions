@@ -412,7 +412,9 @@ export function CurlHttpCommand() {
     />
   )
 
-  const openCurrentEditor = () => push(createEditorForm())
+  const handleOpenEditorForm = (initialReq?: ParsedCurlRequest | null, initialTimeout?: number): void => {
+    push(createEditorForm(initialReq, initialTimeout))
+  }
 
   const handleLoadHistoryEntry = (entry: CurlHistoryEntry, replay: boolean): void => {
     replaceRequest(entry.rawCommand, entry.timeoutMs)
@@ -486,13 +488,19 @@ export function CurlHttpCommand() {
           id: 'send-request',
           title: t('action.sendRequest'),
           style: 'primary',
-          onAction: handleSendRequest,
+          onAction: () => void handleSendRequest(),
         },
         {
           id: 'edit-request-form',
           title: t('action.editRequestForm'),
           style: 'secondary',
-          onAction: openCurrentEditor,
+          onAction: () => handleOpenEditorForm(),
+        },
+        {
+          id: 'load-clipboard',
+          title: t('action.loadClipboard'),
+          style: 'secondary',
+          onAction: () => void handleLoadClipboard(),
         },
       ]
     : [
@@ -500,17 +508,18 @@ export function CurlHttpCommand() {
           id: 'edit-request-form',
           title: t('action.editRequestForm'),
           style: 'primary',
-          onAction: openCurrentEditor,
+          onAction: () => handleOpenEditorForm(null),
         },
         {
           id: 'load-clipboard',
           title: t('action.pasteFromClipboard'),
           style: 'secondary',
-          onAction: handleLoadClipboard,
+          onAction: () => void handleLoadClipboard(),
         },
       ]
 
   const renderRequestActions = (
+    parsed: ParsedCurlRequest,
     generatedCode: string,
     canonicalCurl: string,
     preferCopyCode = false,
@@ -532,14 +541,14 @@ export function CurlHttpCommand() {
           <Action
             title={t('action.sendRequest')}
             icon={Icon.Play}
-            onAction={handleSendRequest}
+            onAction={() => void handleSendRequest()}
           />
         )}
         {preferCopyCode ? (
           <Action
             title={t('action.sendRequest')}
             icon={Icon.Play}
-            onAction={handleSendRequest}
+            onAction={() => void handleSendRequest()}
           />
         ) : (
           <Action.CopyToClipboard
@@ -547,10 +556,10 @@ export function CurlHttpCommand() {
             content={generatedCode}
           />
         )}
-        <Action
+        <Action.Push
           title={t('action.editRequestForm')}
           icon={Icon.Pencil}
-          onAction={openCurrentEditor}
+          target={createEditorForm(parsed)}
           shortcut={{ modifiers: ['ctrl'], key: 'e' }}
         />
         {responseSnap && (
@@ -573,7 +582,7 @@ export function CurlHttpCommand() {
         <Action
           title={t('action.loadClipboard')}
           icon={Icon.Clipboard}
-          onAction={handleLoadClipboard}
+          onAction={() => void handleLoadClipboard()}
         />
       </ActionPanel>
     )
@@ -722,12 +731,12 @@ export function CurlHttpCommand() {
               <Action
                 title={t('action.pasteFromClipboard')}
                 icon={Icon.Clipboard}
-                onAction={handleLoadClipboard}
+                onAction={() => void handleLoadClipboard()}
               />
-              <Action
+              <Action.Push
                 title={t('action.editRequestForm')}
                 icon={Icon.Pencil}
-                onAction={openCurrentEditor}
+                target={createEditorForm(null)}
                 shortcut={{ modifiers: ['ctrl'], key: 'e' }}
               />
             </ActionPanel>
@@ -757,12 +766,12 @@ export function CurlHttpCommand() {
                 <Action
                   title={t('action.pasteFromClipboard')}
                   icon={Icon.Clipboard}
-                  onAction={handleLoadClipboard}
+                  onAction={() => void handleLoadClipboard()}
                 />
-                <Action
+                <Action.Push
                   title={t('action.editRequestForm')}
                   icon={Icon.Pencil}
-                  onAction={openCurrentEditor}
+                  target={createEditorForm(null)}
                   shortcut={{ modifiers: ['ctrl'], key: 'e' }}
                 />
               </ActionPanel>
@@ -836,6 +845,7 @@ export function CurlHttpCommand() {
               />
             }
             actions={renderRequestActions(
+              inputMode.parsed,
               inputMode.generatedCode,
               inputMode.canonicalCurl,
             )}
@@ -855,6 +865,7 @@ export function CurlHttpCommand() {
               />
             }
             actions={renderRequestActions(
+              inputMode.parsed,
               inputMode.generatedCode,
               inputMode.canonicalCurl,
             )}
@@ -875,6 +886,7 @@ export function CurlHttpCommand() {
               />
             }
             actions={renderRequestActions(
+              inputMode.parsed,
               inputMode.generatedCode,
               inputMode.canonicalCurl,
               true,
@@ -928,6 +940,7 @@ export function CurlHttpCommand() {
               />
             }
             actions={renderRequestActions(
+              inputMode.parsed,
               inputMode.generatedCode,
               inputMode.canonicalCurl,
             )}

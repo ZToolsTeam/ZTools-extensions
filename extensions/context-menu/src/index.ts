@@ -9,8 +9,7 @@ import {
   useRef,
   useLocale,
   showToast,
-  Toast,
-  confirmAlert
+  Toast
 } from '@ztools/declarative-ui'
 import { t } from './i18n.js'
 import {
@@ -159,14 +158,6 @@ export function ContextMenuCommand() {
   const [isLoading, setIsLoading] = useState(true)
   const generation = useRef(0)
   const pendingIds = useRef(new Set<string>())
-  const mountedRef = useRef(true)
-
-  useEffect(() => {
-    mountedRef.current = true
-    return () => {
-      mountedRef.current = false
-    }
-  }, [])
 
   async function refreshEntries(showNotice = false) {
     const request = ++generation.current
@@ -238,15 +229,8 @@ export function ContextMenuCommand() {
   }
 
   async function handleRestartExplorer() {
-    const confirmed = await confirmAlert({
-      title: t('confirm.restartExplorerTitle'),
-      message: t('confirm.restartExplorerMsg'),
-      primaryAction: { title: t('confirm.restartExplorerBtn'), style: 'destructive' }
-    })
-    if (!confirmed || !mountedRef.current) return
     try {
       const res = await restartWindowsExplorer()
-      if (!mountedRef.current) return
       if (res.ok) {
         showToast({ style: Toast.Style.Success, title: res.message })
       } else {
@@ -268,7 +252,7 @@ export function ContextMenuCommand() {
 
   const filtered = filterContextMenuEntries(entries, searchText, filterMode)
   const query = searchText.trim().toLowerCase()
-  const showWin11Row = win11Classic !== null && filterMode === 'all' && (!query || WIN11_ROW_KEYWORDS.includes(query))
+  const showWin11Row = filterMode === 'all' && (!query || WIN11_ROW_KEYWORDS.includes(query))
 
   return List({
     navigationTitle: t('nav.title'),

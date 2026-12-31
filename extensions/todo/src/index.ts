@@ -377,17 +377,13 @@ export default function TodoCommand() {
     if (adding.current) return;
     adding.current = true;
     try {
-      const currentTodayKey = formatLocalDateKey();
-      const effectiveDueDate = parsed.dueDate ?? (filter === "today" ? currentTodayKey : undefined);
       const item = createTodo(parsed.title, parsed.priority, {
         tags: parsed.tags,
-        dueDate: effectiveDueDate
+        dueDate: parsed.dueDate
       });
       if (await commit(current => [item, ...current])) {
         setSearchText("");
-        if (filter === "completed" || (filter === "today" && item.dueDate && item.dueDate > currentTodayKey)) {
-          setFilter("all");
-        }
+        if (filter === "completed") setFilter("all");
         await showToast(Toast.Style.Success, t("todoAdded"));
       }
     } catch (err: unknown) {
@@ -418,19 +414,15 @@ export default function TodoCommand() {
       return;
     }
     const parsed = parseQuickAddInput(initialInput);
-    const currentTodayKey = formatLocalDateKey();
-    const defaultDueDate = parsed.dueDate || (filter === "today" ? currentTodayKey : "");
     push(() =>
       CreateTodoForm({
         initialTitle: parsed.hasSyntaxSugar ? parsed.title : initialInput.trim(),
         initialPriority: parsed.hasSyntaxSugar ? parsed.priority : "medium",
         initialTags: parsed.hasSyntaxSugar ? parsed.tags : [],
-        initialDueDate: defaultDueDate,
+        initialDueDate: parsed.hasSyntaxSugar ? (parsed.dueDate || "") : "",
         onCreated: async (newTodo) => {
           const ok = await commit(current => [newTodo, ...current]);
-          if (ok && (filter === "completed" || (filter === "today" && (!newTodo.dueDate || newTodo.dueDate > currentTodayKey)))) {
-            setFilter("all");
-          }
+          if (ok && filter === "completed") setFilter("all");
           return ok;
         }
       })

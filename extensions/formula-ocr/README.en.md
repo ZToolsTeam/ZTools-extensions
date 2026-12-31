@@ -11,7 +11,7 @@ The recognition model is not bundled with the client installer. The first time y
 - **Region Capture (`formula capture`, `screenshot latex`)**: Hides the ZTools window so you can drag-select a formula on screen and press `Enter` (`Esc` to cancel). The recognized LaTeX is copied to the clipboard in your selected format with a system notification.
 - **Clipboard Recognition (`clipboard formula`, `clipboard latex`)**: Recognizes a formula image from the clipboard and copies the resulting LaTeX back to the clipboard.
 - **Formula Workbench (`formula ocr`, `latex ocr`)**:
-  - Use "Capture Region" (`⌘/Ctrl+N`) or "Add Images" (`⌘/Ctrl+O`, supports multi-select, processed sequentially). The action panel also offers "Select Folder..." (`⌘/Ctrl+Shift+O`, recursively collects up to 5 levels and 100 images per batch) and "Recognize Clipboard Image" (`⌘/Ctrl+Shift+V`), or you can drag and drop or paste images and folders directly. Screen capture and clipboard results are copied automatically.
+  - Use "Capture Region" (`⌘/Ctrl+N`) or "Add Images" (`⌘/Ctrl+O`, supports multi-select, processed sequentially) in the top bar. The action panel also offers "Select Folder..." (`⌘/Ctrl+Shift+O`, recursively collects up to 5 levels and 100 images per batch) and "Recognize Clipboard Image" (`⌘/Ctrl+Shift+V`), or you can drag and drop or paste images and folders directly. Screen capture and clipboard results are copied automatically.
   - The right pane displays the original image preview, rendered math preview, and raw LaTeX source for verification. Previews preserve original aspect ratio and colors; older entries may retain only source text.
   - On completed items, press `Enter` to copy in the active format, or `⌘/Ctrl+Enter` / `⌘/Ctrl+E` to edit (with live preview; `⌘/Ctrl+Enter` saves, `Esc` discards). `⌘/Ctrl+K` lists all copy formats. On failed items, press `Enter` to retry.
 - **Copy Format**: Choose on the right of the workbench search bar: Inline Math `$…$` (default, ideal for Markdown, Typora, Obsidian, Notion), Display Math `$$…$$`, or Raw LaTeX. The preference is saved and also applies to region capture and clipboard commands.
@@ -22,7 +22,6 @@ The recognition model is not bundled with the client installer. The first time y
 - Recognizes one formula per capture (multi-line formulas such as systems of equations, matrices, and piecewise functions are supported). For mixed text-and-formula pages, select the formula region separately.
 - Non-math text mixed inside a formula (such as prose words) is poorly recognized; select only the mathematical expression.
 - Output is LaTeX source code and individual symbols may occasionally be misread; verify against the rendered preview on the right for important work.
-- The preview shows `\textsc` as plain text. Editing and copying preserve the original small caps command. If the preview shows code because the formula cannot be rendered, press `⌘/Ctrl+E` to edit it.
 - Bold styling, vector markers, grouping braces, and text spacing are preserved without automatic stripping. A successful render or high model score does not guarantee accuracy—always verify against the original image; the "Please verify" badge is only an extra reminder when model confidence is low.
 
 ## Platforms & Requirements

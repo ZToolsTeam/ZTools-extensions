@@ -224,7 +224,7 @@ async function callPowerSession(
   options: { durationMinutes?: number; mode?: CaffeineMode } = {}
 ): Promise<CaffeineActionResult> {
   const res = await callHostTransport<Record<string, unknown>>(
-    'system_power_session', { action, scope: 'global', ...options }, hostOverride
+    'system_power_session', { action, ...options }, hostOverride
   )
   if (!res.ok || !res.data) return { ok: false, error: resolveErrorMessage(res, t('errReadStatus')) }
   const raw = res.data

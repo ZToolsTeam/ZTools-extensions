@@ -33,7 +33,7 @@ test('四个命令入口使用对应筛选；普通入口主动作为打开，�
    if(filter==='type:installer'){
     const titles=view.actions(view.items()[0]).map(a=>a.props.title)
     assert.equal(titles[0],'移入回收站')
-    assert.equal(titles[1],'定位文件')
+    assert.equal(titles[1],'打开所在文件夹并选中')
     assert.ok(titles.includes('打开文件'))
    }
    if(filter==='type:installer')assert.deepEqual(view.items().map(item=>item.props.title),['a.dmg'])

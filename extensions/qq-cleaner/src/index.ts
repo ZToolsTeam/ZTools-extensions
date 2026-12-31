@@ -5,7 +5,6 @@ import {
   Icon,
   useState,
   useEffect,
-  useRef,
   useLocale,
   showToast,
   Toast,
@@ -49,9 +48,6 @@ export default function QQCleanerCommand() {
   const [accountStats, setAccountStats] = useState<QQAccountStat[]>([])
   const [protectedDbBytes, setProtectedDbBytes] = useState(0)
   const [isLoading, setIsLoading] = useState(inRealHost)
-  const [isCleaning, setIsCleaning] = useState(false)
-  const cleaningRef = useRef(false)
-  const [rootsFound, setRootsFound] = useState(true)
   const [scanError, setScanError] = useState('')
   const [truncatedDirCount, setTruncatedDirCount] = useState(0)
   const [checkedFilePaths, setCheckedFilePaths] = useState<string[]>([])
@@ -80,7 +76,6 @@ export default function QQCleanerCommand() {
       setAllFiles(snap.allFiles)
       setAccountStats(snap.accountStats)
       setProtectedDbBytes(snap.protectedDbBytes)
-      setRootsFound(snap.rootsFound)
       setScanError(snap.error || '')
       setTruncatedDirCount(snap.truncatedDirCount || 0)
       if (nextGroupId !== selectedGroupId) {
@@ -108,7 +103,6 @@ export default function QQCleanerCommand() {
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
-      setRootsFound(false)
       setScanError(message)
       setTruncatedDirCount(0)
       showToast({ style: Toast.Style.Failure, title: t('scanFailedToast'), message })
@@ -184,7 +178,6 @@ export default function QQCleanerCommand() {
   }
 
   async function handleCleanChecked() {
-    if (cleaningRef.current) return
     if (targetFiles.length === 0) {
       showToast({
         style: Toast.Style.Failure,
@@ -194,54 +187,47 @@ export default function QQCleanerCommand() {
       return
     }
 
-    cleaningRef.current = true
-    setIsCleaning(true)
-    try {
-      const groupRules = getOfficialQQGroupRules()
-      const breakdownLines = groupRules.filter(r => r.groupId !== 999)
-        .map(rule => {
-          const inGroup = targetFiles.filter(f => f.groupId === rule.groupId)
-          if (inGroup.length === 0) return ''
-          const bytes = inGroup.reduce((s, f) => s + f.sizeBytes, 0)
-          return t('breakdownLine', { name: rule.shortName, count: inGroup.length, bytes: formatBytes(bytes) })
-        })
-        .filter(Boolean)
-        .join('\n')
-
-      const crossNote =
-        isCategoryFiltered && targetFiles.length !== currentCategoryCheckedCount
-          ? t('confirmCleanCrossNote', { current: currentCategoryCheckedCount, total: targetFiles.length })
-          : ''
-
-      const confirmed = await confirmAlert({
-        title: t('confirmCleanTitle', { count: targetFiles.length }),
-        message: t('confirmCleanMsg', {
-          scope: selectedAccount === 'ALL' ? t('allAccountsLabel') : selectedAccount,
-          bytes: formatBytes(targetBytes),
-          crossNote,
-          breakdown: breakdownLines,
-          reason: getForbiddenReason()
-        }),
-        primaryAction: { title: t('moveToTrashBtn'), style: 'destructive' }
+    const groupRules = getOfficialQQGroupRules()
+    const breakdownLines = groupRules.filter(r => r.groupId !== 999)
+      .map(rule => {
+        const inGroup = targetFiles.filter(f => f.groupId === rule.groupId)
+        if (inGroup.length === 0) return ''
+        const bytes = inGroup.reduce((s, f) => s + f.sizeBytes, 0)
+        return t('breakdownLine', { name: rule.shortName, count: inGroup.length, bytes: formatBytes(bytes) })
       })
-      if (!confirmed) return
+      .filter(Boolean)
+      .join('\n')
 
-      const res = await executeQQCleanup(
-        targetFiles.map(f => f.path),
-        targetFiles
-      )
-      const summary = summarizeQQCleanup(res)
-      showToast({
-        style: summary.success ? Toast.Style.Success : Toast.Style.Failure,
-        title: summary.title,
-        message: summary.message
-      })
-      if (res.deletedCount > 0) {
-        await refreshScan({ keepSelection: true })
-      }
-    } finally {
-      cleaningRef.current = false
-      setIsCleaning(false)
+    const crossNote =
+      isCategoryFiltered && targetFiles.length !== currentCategoryCheckedCount
+        ? t('confirmCleanCrossNote', { current: currentCategoryCheckedCount, total: targetFiles.length })
+        : ''
+
+    const confirmed = await confirmAlert({
+      title: t('confirmCleanTitle', { count: targetFiles.length }),
+      message: t('confirmCleanMsg', {
+        scope: selectedAccount === 'ALL' ? t('allAccountsLabel') : selectedAccount,
+        bytes: formatBytes(targetBytes),
+        crossNote,
+        breakdown: breakdownLines,
+        reason: getForbiddenReason()
+      }),
+      primaryAction: { title: t('moveToTrashBtn'), style: 'destructive' }
+    })
+    if (!confirmed) return
+
+    const res = await executeQQCleanup(
+      targetFiles.map(f => f.path),
+      targetFiles
+    )
+    const summary = summarizeQQCleanup(res)
+    showToast({
+      style: summary.success ? Toast.Style.Success : Toast.Style.Failure,
+      title: summary.title,
+      message: summary.message
+    })
+    if (res.deletedCount > 0) {
+      await refreshScan({ keepSelection: true })
     }
   }
 
@@ -380,7 +366,7 @@ export default function QQCleanerCommand() {
           label: t('cleanCheckedAction', { count: targetFiles.length, bytes: formatBytes(targetBytes) }),
           title: t('cleanCheckedAction', { count: targetFiles.length, bytes: formatBytes(targetBytes) }),
           style: 'primary',
-          disabled: targetFiles.length === 0 || isCleaning,
+          disabled: targetFiles.length === 0,
           onAction: () => handleCleanChecked()
         },
         {
@@ -388,7 +374,6 @@ export default function QQCleanerCommand() {
           label: t('rescan'),
           title: t('rescan'),
           style: 'secondary',
-          disabled: isCleaning,
           onAction: () => refreshScan({ showIndicator: true })
         }
       ]
@@ -407,11 +392,7 @@ export default function QQCleanerCommand() {
       checkable: selectableVisible.length > 0,
       checked: allVisibleChecked ? true : someVisibleChecked ? 'indeterminate' : false,
       onCheckChange: () => toggleAllVisibleCheck(),
-      emptyText: isLoading
-        ? t('scanningEmpty')
-        : !rootsFound && accountStats.length === 0
-          ? (scanError ? t('summaryIncomplete', { error: scanError }) : t('notInstalledEmpty'))
-          : t('noFilesEmpty'),
+      emptyText: isLoading ? t('scanningEmpty') : t('noFilesEmpty'),
       items: rightSubListItems
     },
     children: [

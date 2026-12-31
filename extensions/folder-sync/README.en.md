@@ -5,7 +5,7 @@ Compare regular file contents between two folders and copy differences to the ot
 ## Usage
 
 - **Commands**: `folder sync`, `directory sync`, `incremental backup`, `compare folders`.
-- **Workflow**: Click "Select Folders" to pick the source and target folders in turn (they cannot be identical or nested inside one another), choose a sync mode on the left, and click "Re-compare". The right pane lists files to add, overwrite, move to Trash (mirror mode), and conflicts.
+- **Workflow**: Click "Select Folders" at the top to pick the source and target folders in turn (they cannot be identical or nested inside one another), choose a sync mode on the left, and click "Re-compare". The right pane lists files to add, overwrite, move to Trash (mirror mode), and conflicts.
 - **Sync Modes**:
   - **One-way Incremental**: Copies new and changed files from source to target.
   - **Two-way Merge**: Copies files unique to each side to the other; when a file exists on both sides with different contents, direction is chosen by modification time (if timestamps differ by 2 seconds or less, it is marked as a conflict).

@@ -19,7 +19,6 @@ import {
 } from "@ztools/declarative-ui";
 import {
   createAccount,
-  updateAccount,
   generateTOTP,
   generateNextTOTP,
   formatToken,
@@ -28,7 +27,6 @@ import {
   getRemainingSeconds,
   filterAccounts,
   parseOTPAuthURL,
-  extractOTPAuthURL,
   inspectStoredAccounts,
   corruptBackupKey,
   mergeLegacyAccounts,
@@ -41,24 +39,18 @@ import {
 import { updateStorageItem } from "./host-compat.js";
 import { t } from "./i18n.js";
 
-interface AccountFormProps {
-  initialAccount?: AuthAccount;
-  onSaveAccount: (account: AuthAccount) => Promise<boolean>;
-}
-
 /**
- * 新增与编辑 2FA 账号的共享表单视图
+ * 添加 2FA 账号表单视图
  */
-function AccountForm({ initialAccount, onSaveAccount }: AccountFormProps) {
+export function CreateAccountForm({ onCreated }: { onCreated: (account: AuthAccount) => Promise<boolean> }) {
   useLocale();
-  const isEdit = Boolean(initialAccount);
   const { pop } = useNavigation();
-  const [name, setName] = useState(initialAccount?.name ?? "");
-  const [issuer, setIssuer] = useState(initialAccount?.issuer ?? "");
+  const [name, setName] = useState("");
+  const [issuer, setIssuer] = useState("");
   const [secret, setSecret] = useState("");
-  const [digits, setDigits] = useState(String(initialAccount?.digits ?? 6));
-  const [period, setPeriod] = useState(String(initialAccount?.period ?? 30));
-  const [algorithm, setAlgorithm] = useState<OTPAlgorithm>(initialAccount?.algorithm ?? "SHA1");
+  const [digits, setDigits] = useState("6");
+  const [period, setPeriod] = useState("30");
+  const [algorithm, setAlgorithm] = useState<OTPAlgorithm>("SHA1");
   const [error, setError] = useState<string | undefined>(undefined);
   const [secretError, setSecretError] = useState<string | undefined>(undefined);
 
@@ -67,10 +59,9 @@ function AccountForm({ initialAccount, onSaveAccount }: AccountFormProps) {
     setSecretError(undefined);
 
     // 智能识别 otpauth:// 协议链接；解析不了（如 HOTP 链接）时把原因显示在密钥框下，不静默吞掉
-    const extracted = extractOTPAuthURL(val);
-    if (extracted) {
+    if (val.trim().toLowerCase().startsWith("otpauth://")) {
       try {
-        const parsed = parseOTPAuthURL(extracted);
+        const parsed = parseOTPAuthURL(val);
         setName(parsed.name);
         setIssuer(parsed.issuer);
         setSecret(parsed.secret);
@@ -85,12 +76,12 @@ function AccountForm({ initialAccount, onSaveAccount }: AccountFormProps) {
   };
 
   const handleSubmit = async (values: Record<string, string | undefined>) => {
-    const accountName = values.name ?? name;
-    const accountIssuer = values.issuer ?? issuer;
-    let accountSecret = values.secret ?? secret;
-    const accountDigits = parseInt(values.digits ?? digits, 10);
-    const accountPeriod = parseInt(values.period ?? period, 10);
-    const accountAlgo = (values.algorithm ?? algorithm) as OTPAlgorithm;
+    const accountName = values.name || name;
+    const accountIssuer = values.issuer || issuer;
+    let accountSecret = values.secret || secret;
+    const accountDigits = parseInt(values.digits || digits, 10);
+    const accountPeriod = parseInt(values.period || period, 10);
+    const accountAlgo = (values.algorithm || algorithm) as OTPAlgorithm;
 
     if (!accountName || !accountName.trim()) {
       setError(t("errEnterAccountName"));
@@ -98,56 +89,43 @@ function AccountForm({ initialAccount, onSaveAccount }: AccountFormProps) {
       return;
     }
 
-    if (!isEdit && (!accountSecret || !accountSecret.trim())) {
+    if (!accountSecret || !accountSecret.trim()) {
       setSecretError(t("errEnterSecret"));
       await showToast(Toast.Style.Failure, t("toastEnterSecret"));
       return;
     }
 
     try {
-      const extracted = accountSecret.trim() ? extractOTPAuthURL(accountSecret) : null;
-      if (extracted) {
-        const parsed = parseOTPAuthURL(extracted);
+      if (accountSecret.trim().toLowerCase().startsWith("otpauth://")) {
+        const parsed = parseOTPAuthURL(accountSecret);
         accountSecret = parsed.secret;
       }
 
-      const nextAccount = initialAccount
-        ? updateAccount(initialAccount, {
-            name: accountName,
-            issuer: accountIssuer,
-            secret: accountSecret.trim() ? accountSecret : undefined,
-            digits: accountDigits,
-            period: accountPeriod,
-            algorithm: accountAlgo
-          })
-        : createAccount({
-            name: accountName,
-            issuer: accountIssuer,
-            secret: accountSecret,
-            digits: accountDigits,
-            period: accountPeriod,
-            algorithm: accountAlgo
-          });
+      const newAccount = createAccount({
+        name: accountName,
+        issuer: accountIssuer,
+        secret: accountSecret,
+        digits: accountDigits,
+        period: accountPeriod,
+        algorithm: accountAlgo
+      });
 
-      if (!(await onSaveAccount(nextAccount))) return;
-      await showToast(
-        Toast.Style.Success,
-        t(isEdit ? "toastAccountUpdated" : "toastAccountAdded", { name: nextAccount.name })
-      );
+      if (!(await onCreated(newAccount))) return;
+      await showToast(Toast.Style.Success, t("toastAccountAdded", { name: newAccount.name }));
       pop();
     } catch (err) {
       // 账号名称已在上面校验，这里的错误都来自密钥或链接
       setSecretError(errorText(err));
-      await showToast(Toast.Style.Failure, t(isEdit ? "toastUpdateFailed" : "toastAddFailed"), errorText(err));
+      await showToast(Toast.Style.Failure, t("toastAddFailed"), errorText(err));
     }
   };
 
   return Form(
     {
-      navigationTitle: isEdit ? t("editFormNavTitle") : t("formNavTitle"),
+      navigationTitle: t("formNavTitle"),
       actions: ActionPanel({ title: t("formActionsTitle") }, [
         Action.SubmitForm({
-          title: isEdit ? t("saveChangesAction") : t("saveAccountAction"),
+          title: t("saveAccountAction"),
           icon: Icon.Check,
           onSubmit: handleSubmit
         })
@@ -175,8 +153,8 @@ function AccountForm({ initialAccount, onSaveAccount }: AccountFormProps) {
       }),
       Form.TextField({
         id: "secret",
-        title: isEdit ? t("fieldSecretEditTitle") : t("fieldSecretTitle"),
-        placeholder: isEdit ? t("fieldSecretEditPlaceholder") : t("fieldSecretPlaceholder"),
+        title: t("fieldSecretTitle"),
+        placeholder: t("fieldSecretPlaceholder"),
         value: secret,
         error: secretError,
         onChange: handleSecretChange
@@ -223,26 +201,6 @@ function AccountForm({ initialAccount, onSaveAccount }: AccountFormProps) {
       )
     ]
   );
-}
-
-/**
- * 添加 2FA 账号表单视图
- */
-export function CreateAccountForm({ onCreated }: { onCreated: (account: AuthAccount) => Promise<boolean> }) {
-  return AccountForm({ onSaveAccount: onCreated });
-}
-
-/**
- * 编辑已有 2FA 账号表单视图
- */
-export function EditAccountForm({
-  account,
-  onSaved
-}: {
-  account: AuthAccount;
-  onSaved: (account: AuthAccount) => Promise<boolean>;
-}) {
-  return AccountForm({ initialAccount: account, onSaveAccount: onSaved });
 }
 
 /**
@@ -606,7 +564,7 @@ export default function GoogleAuthCommand() {
 
   const handleReload = () => setReloadSeq((n) => n + 1);
 
-  // 从剪贴板读取 otpauth:// 链接直接保存（支持从多行文本/OCR 文本中提取链接）；剪贴板里没有链接或解析失败时如实提示，不写入
+  // 从剪贴板读取 otpauth:// 链接直接保存，省去打开表单再粘贴的一步；剪贴板里不是链接或解析失败时如实提示，不写入
   const handleImportFromClipboard = async () => {
     if (!(await ensureWritable())) return;
     let text: string;
@@ -616,14 +574,13 @@ export default function GoogleAuthCommand() {
       await showToast(Toast.Style.Failure, t("toastReadClipboardFailed"), errorText(err));
       return;
     }
-    const otpauthUrl = extractOTPAuthURL(text);
-    if (!otpauthUrl) {
+    if (!text.toLowerCase().startsWith("otpauth://")) {
       await showToast(Toast.Style.Failure, t("toastNoOtpauthInClipboard"), t("toastNoOtpauthDesc"));
       return;
     }
     let account: AuthAccount;
     try {
-      const parsed = parseOTPAuthURL(otpauthUrl);
+      const parsed = parseOTPAuthURL(text);
       account = createAccount({
         name: parsed.name,
         issuer: parsed.issuer,
@@ -946,20 +903,6 @@ export default function GoogleAuthCommand() {
                         })
                       ]),
                   toggleMaskAction(),
-                  Action.Push({
-                    title: t("editAccountAction"),
-                    icon: Icon.Pencil,
-                    target: () =>
-                      EditAccountForm({
-                        account,
-                        onSaved: async (updated) => {
-                          if (!(await ensureWritable())) return false;
-                          return persist(current =>
-                            current.map(acc => (acc.id === updated.id ? updated : acc))
-                          );
-                        }
-                      })
-                  }),
                   Action({
                     title: t("copySecretAction"),
                     icon: Icon.Key,

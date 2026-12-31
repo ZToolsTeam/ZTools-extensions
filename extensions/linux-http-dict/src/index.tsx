@@ -354,15 +354,6 @@ ${portCheckCommands(item).windows}
   const nonFavHttp = filteredHttpStatus.filter((item) => !favoriteSet.has(`http:${item.code}`))
   const nonFavPorts = filteredPorts.filter((item) => !favoriteSet.has(`port:${item.port}`))
 
-  const visibleCount =
-    category === 'favorites'
-      ? totalPinned
-      : totalPinned +
-        (showLinux ? nonFavCommands.length : 0) +
-        (showHttp ? nonFavHttp.length : 0) +
-        (showPort ? nonFavPorts.length : 0)
-  const hasVisibleResults = visibleCount > 0
-
   const renderLinuxSection = () =>
     showLinux && nonFavCommands.length > 0 ? (
       <List.Section key="sec-linux" title={t('secLinuxTitle', { count: nonFavCommands.length })}>
@@ -414,43 +405,16 @@ ${portCheckCommands(item).windows}
           <List.Dropdown.Item title={t('modePortTitle')} value="port" icon={Icon.Wifi} />
         </List.Dropdown>
       }
-      isShowingDetail={hasVisibleResults}
-      actions={
-        !hasVisibleResults && (hasQuery || category !== 'all') ? (
-          <ActionPanel>
-            {hasQuery && (
-              <Action
-                title={t('actionClearSearch')}
-                icon={Icon.XMarkCircle}
-                onAction={() => setSearchText('')}
-              />
-            )}
-            {category !== 'all' && (
-              <Action
-                title={t('actionResetAllCategory')}
-                icon={Icon.List}
-                onAction={() => setCategory('all')}
-              />
-            )}
-          </ActionPanel>
-        ) : undefined
-      }
+      isShowingDetail={category !== 'favorites' || totalPinned > 0}
     >
       {renderFavoritesSection()}
-      {!hasVisibleResults &&
-        (category === 'favorites' && !hasQuery ? (
-          <List.EmptyView
-            icon={Icon.Star}
-            title={t('emptyFavoritesTitle')}
-            description={t('emptyFavoritesSubtitle')}
-          />
-        ) : (
-          <List.EmptyView
-            icon={Icon.MagnifyingGlass}
-            title={t('emptySearchTitle')}
-            description={t('emptySearchSubtitle')}
-          />
-        ))}
+      {category === 'favorites' && totalPinned === 0 && !hasQuery && (
+        <List.EmptyView
+          icon={Icon.Star}
+          title={t('emptyFavoritesTitle')}
+          description={t('emptyFavoritesSubtitle')}
+        />
+      )}
       {category !== 'favorites' &&
         sectionOrder.map((sec) =>
           sec === 'linux' ? renderLinuxSection() : sec === 'http' ? renderHttpSection() : renderPortSection()

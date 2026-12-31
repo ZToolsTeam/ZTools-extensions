@@ -39,40 +39,17 @@ test('输入为空：显示输入提示，不去翻译任何内置句子；显�
   const tree = view.tree()
   assert.equal(tree.type, 'List')
   assert.equal(tree.props.isShowingDetail, true)
-  assert.equal(tree.props.searchBarAccessory?.type, 'List.Dropdown')
-  assert.equal(tree.props.searchBarAccessory?.props?.value, 'auto')
-  assert.deepEqual(
-    tree.props.searchBarAccessory?.children?.map((c) => ({ title: c.props.title, value: c.props.value })),
-    [
-      { title: '自动', value: 'auto' },
-      { title: '在线', value: 'online' },
-      { title: 'AI', value: 'ai' },
-      { title: '离线', value: 'offline' }
-    ]
-  )
-  assert.match(tree.props.filterBar.props.summaryText, /自动/)
+  assert.equal(tree.props.searchBarAccessory, undefined, '方向固定为中英互译，不再提供无效的语种下拉框')
   assert.equal(/[\u{1F300}-\u{1FAFF}]/u.test(view.text()), false)
 
-  // 测试宿主每次取树都会重渲染，比较回调引用须从同一帧取顶栏、空态和历史行。
-  const rows = tree.children.flatMap(section => section.children)
-  const empty = rows.find(item => item.props.id === 'translation-empty')
+  const empty = view.item('translation-empty')
   assert.match(empty.props.title, /输入中文或英文/)
-  assert.match(empty.props.subtitle, /Enter 翻译剪贴板/)
-  assert.doesNotMatch(empty.props.detail.props.markdown, /点击顶部/)
-  const globalButtons = tree.props.filterBar.props.actions
-  assert.deepEqual(globalButtons.map(a => a.title), ['开始划词', '翻译剪贴板'])
-  for (const button of globalButtons) {
-    assert.equal(button.onAction, view.actions(empty).find(a => a.props.title === button.title).props.onAction)
-  }
-  assert.deepEqual(view.actions(empty).slice(0, 3).map((a) => a.props.title), ['翻译剪贴板', '开始划词', '翻译选中文本'])
-  assert.deepEqual(view.actions(empty)[1].props.shortcut, { modifiers: ['ctrl'], key: 'enter' })
   assert.equal(translateCalls().length, 0)
   assert.equal(view.text().includes('quarterly financial report'), false)
 
-  const hist = rows.find(item => item.props.id === 'h-1')
+  const hist = view.item('h-1')
   assert.equal(hist.props.title, '你好，世界')
   assert.deepEqual(view.actions(hist).map((a) => a.props.title), ['复制译文', '复制原文与译文'])
-  assert.ok(globalButtons.every(button => view.actions(hist).every(a => a.props.onAction !== button.onAction)))
   assert.equal(view.text().includes('清空'), false)
   view.unmount()
 })
@@ -154,10 +131,10 @@ test('[时序] 慢的旧请求晚于新请求返回时，不覆盖新输入的�
 test('翻译剪贴板：读取后填入搜索框并翻译；剪贴板为空或读取失败时如实提示，不发翻译请求', async () => {
   installTranslator()
   const view = await mount(TranslatorCommand, host)
-  const paste = () => view.run(view.item('translation-empty'), '翻译剪贴板')
+  const pasteBtn = () => view.tree().props.filterBar.props.actions.find((a) => a.id === 'paste-translate-btn')
 
   host.clipboard.text = ''
-  await paste()
+  await pasteBtn().onAction()
   await tick(5)
   assert.equal(host.lastToast().title, '剪贴板里没有文字')
   assert.equal(translateCalls().length, 0)
@@ -168,7 +145,7 @@ test('翻译剪贴板：读取后填入搜索框并翻译；剪贴板为空或�
     throw new Error('剪贴板被占用')
   }
   try {
-    await paste()
+    await pasteBtn().onAction()
     await tick(5)
     assert.equal(host.lastToast().title, '读取剪贴板失败')
     assert.match(host.lastToast().message, /剪贴板被占用/)
@@ -178,17 +155,10 @@ test('翻译剪贴板：读取后填入搜索框并翻译；剪贴板为空或�
   }
 
   host.clipboard.text = '  请查收附件  '
-  await paste()
+  await pasteBtn().onAction()
   await tick(10)
   assert.equal(view.tree().props.searchText, '请查收附件')
   assert.equal(view.item('translation-result').props.title, 'Please find attached')
-  host.clipboard.text = 'meeting'
-  await view.tree().props.filterBar.props.actions.find((a) => a.id === 'paste-translate-btn').onAction()
-  await tick()
-  assert.equal(view.item('translation-result').props.title, '会议')
-  await view.search('')
-  const cleared = view.tree()
-  assert.equal(cleared.props.filterBar.props.actions[1].onAction, view.actions(cleared.children[0].children[0])[0].props.onAction)
   view.unmount()
 })
 
@@ -292,7 +262,7 @@ test('不在客户端里运行：只显示“需要在 ZTools 客户端中使用
   }
 })
 
-test('在已有译文时可从顶栏开始划词，新译文写入历史且不重复发翻译请求', async () => {
+test('顶栏「开始划词」主按钮：交互式划词成功回填译文并写入历史，不重复发翻译请求', async () => {
   installTranslator()
   host.ipc.translator_translate_selected = async (params) => {
     assert.equal(params.interactive, true)
@@ -305,8 +275,7 @@ test('在已有译文时可从顶栏开始划词，新译文写入历史且不�
     }
   }
   const view = await mount(TranslatorCommand, host)
-  await view.search('meeting')
-  await waitTranslate()
+  await tick(5)
 
   const pickBtn = view.tree().props.filterBar.props.actions.find((a) => a.id === 'start-selection-btn')
   assert.ok(pickBtn, '顶栏必须提供「开始划词」按钮')
@@ -318,7 +287,7 @@ test('在已有译文时可从顶栏开始划词，新译文写入历史且不�
 
   assert.equal(view.tree().props.searchText, 'pull request')
   assert.equal(view.item('translation-result').props.title, '拉取请求')
-  assert.deepEqual(translateCalls().map(([, p]) => p.text), ['meeting'])
+  assert.equal(translateCalls().length, 0, '交互划词已直接返回译文，不应再防抖重复请求 translator_translate')
   assert.equal(view.items().some((i) => i.props.title === '拉取请求' && i.props.id.startsWith('hist-')), true)
   view.unmount()
 })
@@ -326,25 +295,25 @@ test('在已有译文时可从顶栏开始划词，新译文写入历史且不�
 test('[异常与取消] 「开始划词」取消时静默恢复；超时/不支持/报错时给出明确提示且不伪造译文', async () => {
   installTranslator()
   const view = await mount(TranslatorCommand, host)
-  const pick = () => view.run(view.item('translation-empty'), '开始划词')
+  const pickBtn = () => view.tree().props.filterBar.props.actions.find((a) => a.id === 'start-selection-btn')
 
   // 1) Esc / 右键主动取消：静默恢复，不弹错误 Toast
   host.ipc.translator_translate_selected = async () => ({ canceled: true, reason: 'escape' })
   const toastCountBefore = host.toasts.length
-  await pick()
+  await pickBtn().onAction()
   await tick(5)
   assert.equal(host.toasts.length, toastCountBefore)
   assert.equal(view.tree().props.isLoading, false)
 
   // 2) 等待超时：明确提示超时
   host.ipc.translator_translate_selected = async () => ({ canceled: true, reason: 'timeout' })
-  await pick()
+  await pickBtn().onAction()
   await tick(5)
   assert.equal(host.lastToast().title, '等待划词超时')
 
   // 3) 平台不支持：提示不支持
   host.ipc.translator_translate_selected = async () => ({ canceled: true, reason: 'unsupported', message: '当前平台暂不支持' })
-  await pick()
+  await pickBtn().onAction()
   await tick(5)
   assert.equal(host.lastToast().title, '当前平台暂不支持交互式划词')
 
@@ -352,81 +321,9 @@ test('[异常与取消] 「开始划词」取消时静默恢复；超时/不支�
   host.ipc.translator_translate_selected = async () => {
     throw Object.assign(new Error('sidecar unavailable'), { code: 'INTERNAL_ERROR' })
   }
-  await pick()
+  await pickBtn().onAction()
   await tick(5)
   assert.equal(host.lastToast().title, '未检测到外部选中文本')
   assert.throws(() => view.item('translation-result'))
-  view.unmount()
-})
-
-test('引擎切换下拉框：在空态、结果态、失败态持续可见；切换后同步宿主配置并重译当前文本（含 en-US 本地化）', async () => {
-  installTranslator()
-  let currentMode = 'auto'
-  host.ipc.translator_get_config = async () => ({ mode: currentMode })
-  host.ipc.translator_set_config = async ({ mode }) => {
-    currentMode = mode
-    return { mode: currentMode }
-  }
-
-  const view = await mount(TranslatorCommand, host)
-  await tick(10)
-
-  // 空态切换引擎不触发翻译，summaryIdle 动态反映当前模式
-  const accessory = () => view.tree().props.searchBarAccessory
-  assert.equal(accessory().type, 'List.Dropdown')
-  await accessory().props.onChange('online')
-  await tick(10)
-
-  assert.equal(currentMode, 'online')
-  assert.equal(accessory().props.value, 'online')
-  assert.match(view.tree().props.filterBar.props.summaryText, /在线/)
-  assert.equal(host.lastToast().title, '已切换翻译模式：在线')
-  assert.equal(translateCalls().length, 0)
-
-  // 有输入文本时切换引擎：先落盘模式，再重新翻译，结果态与失败态均保留下拉框与 ActionPanel
-  await view.search('meeting')
-  await waitTranslate()
-  assert.equal(accessory().type, 'List.Dropdown')
-  assert.ok(view.actions(view.item('translation-result')).length > 0)
-
-  const callsBefore = translateCalls().length
-  await accessory().props.onChange('ai')
-  await tick(10)
-  assert.equal(currentMode, 'ai')
-  assert.equal(accessory().props.value, 'ai')
-  assert.equal(host.lastToast().title, '已切换翻译模式：AI')
-  assert.equal(translateCalls().length, callsBefore + 1)
-
-  const setIdx = host.ipcCalls.findLastIndex(([m, p]) => m === 'translator_set_config' && p?.mode === 'ai')
-  const transIdx = host.ipcCalls.findLastIndex(([m]) => m === 'translator_translate')
-  assert.ok(setIdx >= 0 && transIdx > setIdx, 'translator_set_config 必须在重译前完成')
-
-  // 失败态仍保留 searchBarAccessory 与 ActionPanel
-  await view.search('unknown-failure-input')
-  await waitTranslate()
-  const failed = view.item('translation-failed')
-  assert.equal(accessory().type, 'List.Dropdown')
-  assert.deepEqual(view.actions(failed).map((a) => a.props.title), ['重新翻译', '复制原文'])
-
-  // en-US 语言下零中文且无彩色 Emoji，summaryIdle 反映当前模式
-  await view.search('')
-  await tick(5)
-  host.setLocale('en-US')
-  try {
-    await tick(5)
-    const enTree = view.tree()
-    assert.equal(enTree.props.searchBarAccessory.type, 'List.Dropdown')
-    assert.deepEqual(
-      enTree.props.searchBarAccessory.children.map((c) => c.props.title),
-      ['Auto', 'Online', 'AI', 'Offline']
-    )
-    assert.match(enTree.props.filterBar.props.summaryText, /\(AI\)/)
-    assert.match(view.item('translation-empty').props.subtitle, /Enter to translate the clipboard/)
-    assert.deepEqual(view.actions(view.item('translation-empty')).slice(0, 2).map((a) => a.props.title), ['Translate Clipboard', 'Pick Text'])
-    assert.equal(/[\u4e00-\u9fa5]/.test(enTree.props.filterBar.props.summaryText), false)
-    assert.equal(/[\u{1F300}-\u{1FAFF}]/u.test(view.text()), false)
-  } finally {
-    host.setLocale('zh-CN')
-  }
   view.unmount()
 })

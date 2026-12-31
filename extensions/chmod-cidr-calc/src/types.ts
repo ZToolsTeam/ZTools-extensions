@@ -25,7 +25,6 @@ export interface CidrSubnetSplitItem {
   cidr: string
   networkAddress: string
   prefixLength: number
-  netmask: string
   broadcastAddress: string
   firstUsableIp: string
   lastUsableIp: string

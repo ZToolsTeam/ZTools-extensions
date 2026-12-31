@@ -73,8 +73,6 @@ export default function Command() {
 | `isLoading` | 显示加载状态 |
 | `navigationTitle` | 页面标题 |
 | `isShowingDetail` | 是否显示右侧预览栏，内容取自选中项的 `detail` |
-| `sectionLayout` | 分组排列模式：默认 `"list"`（纵向分组列表）；`"cards"` 将每个 `List.Section` 渲染为自适应多列独立卡片（仅布局一全宽模式生效，适合多数据源榜单并行浏览） |
-| `sectionCardVisibleItems` | 卡片模式下每张卡片默认可见条数（默认 `10`，范围 `4~20`），超出部分可在卡片内独立滚动查看 |
 | `selectedItemId` / `onSelectionChange` | 控制或监听当前选中项（按 `List.Item` 的 `id`） |
 | `onSectionReorder` | 当用户拖拽带有 `id` 且 `reorderable` 的 `List.Section` 调整顺序时调用：`(fromId, toId, position: "before" \| "after") => void` |
 | `filterBar` | 搜索框下方的单行状态条：`{ summaryText, actions }`，`actions` 每项 `{ id, title, icon?, onAction }`，最多放 2 个全局动作 |
@@ -143,8 +141,6 @@ List({ actions: ActionPanel({}, [Action({ title: "新建待办", onAction: creat
 | `Form.Separator` | 分隔线 |
 
 提交用 `Action.SubmitForm`：`onSubmit(values)` 收到的 `values` 以字段 `id` 为键。表单里 `⌘/Ctrl+Enter` 执行第一个动作。
-
-保存成功后调用 `useNavigation()` 的 `pop()` 关闭表单；要让表单留在原地，就弹一条成功提示（`Toast.Style.Success`）。从其他页面推入的表单，用户打了字还没保存就要离开时，客户端会先问一次是否放弃（直接退出客户端除外），插件不需要自己实现。插件自己调用 `pop()` 不会问。
 
 ### 文件拖入与粘贴输入
 

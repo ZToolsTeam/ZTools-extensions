@@ -696,17 +696,7 @@ export default function ProcessMonitorCommand({ initialView = 'memory' }: { init
           id: 'net-load-error',
           title: t('summaryNetworkError', { error: portsError }),
           subtitle: t('emptyNetDesc'),
-          icon: Icon.ExclamationMark,
-          actions: ActionPanel({
-            children: [
-              Action({
-                title: t('refreshListBtn'),
-                icon: Icon.ArrowClockwise,
-                shortcut: { modifiers: ['ctrl'], key: 'r' },
-                onAction: handleRefresh
-              })
-            ]
-          })
+          icon: Icon.ExclamationMark
         })
       ]
     }
@@ -905,16 +895,7 @@ export default function ProcessMonitorCommand({ initialView = 'memory' }: { init
                   icon: Icon.ArrowClockwise,
                   shortcut: { modifiers: ['ctrl'], key: 'r' },
                   onAction: handleRefresh
-                }),
-                ...(focusPid !== null
-                  ? [
-                      Action({
-                        title: autoRefresh ? t('pauseAutoRefreshBtn') : t('resumeAutoRefreshBtn'),
-                        icon: autoRefresh ? Icon.Pause : Icon.Play,
-                        onAction: handleToggleAutoRefresh
-                      })
-                    ]
-                  : [])
+                })
               ]
             })
           })
@@ -943,10 +924,6 @@ export default function ProcessMonitorCommand({ initialView = 'memory' }: { init
     }
   }
 
-  const showDetail = networkMode
-    ? inRealHost && !portsError && filteredNetGroups.length > 0
-    : inRealHost && !loadError && filtered.length > 0
-
   return List({
     navigationTitle: t('navTitle'),
     searchBarPlaceholder: networkMode
@@ -956,58 +933,8 @@ export default function ProcessMonitorCommand({ initialView = 'memory' }: { init
         : t('searchDefaultPlaceholder'),
     onSearchTextChange: setSearchText,
     onSelectionChange: handleSelectionChange,
-    isShowingDetail: showDetail,
+    isShowingDetail: true,
     isLoading,
-    actions: ActionPanel({
-      children: [
-        ...(networkMode && focusPid !== null
-          ? [
-              Action({
-                title: t('netBtnExitFocusPid', { pid: focusPid }),
-                icon: Icon.XMarkCircle,
-                onAction: () => {
-                  setFocusPid(null)
-                }
-              })
-            ]
-          : []),
-        ...(!networkMode && (searchText.trim().length > 0 || viewFilter !== 'memory') && filtered.length === 0 && !isLoading && !loadError
-          ? [
-              Action({
-                title: t('actionResetFilter'),
-                icon: Icon.RotateClockwise,
-                onAction: () => {
-                  setSearchText('')
-                  setViewFilter('memory')
-                }
-              })
-            ]
-          : []),
-        ...(networkMode && (searchText.trim().length > 0 || focusPid !== null) && filteredNetGroups.length === 0 && !isLoading && !portsError
-          ? [
-              Action({
-                title: t('actionResetFilter'),
-                icon: Icon.RotateClockwise,
-                onAction: () => {
-                  setSearchText('')
-                  setFocusPid(null)
-                }
-              })
-            ]
-          : []),
-        Action({
-          title: t('refreshListBtn'),
-          icon: Icon.ArrowClockwise,
-          shortcut: { modifiers: ['ctrl'], key: 'r' },
-          onAction: handleRefresh
-        }),
-        Action({
-          title: autoRefresh ? t('pauseAutoRefreshBtn') : t('resumeAutoRefreshBtn'),
-          icon: autoRefresh ? Icon.Pause : Icon.Play,
-          onAction: handleToggleAutoRefresh
-        })
-      ]
-    }),
     searchBarAccessory: List.Dropdown({
       tooltip: t('viewDropdownTooltip'),
       value: viewFilter,
@@ -1072,17 +999,16 @@ export default function ProcessMonitorCommand({ initialView = 'memory' }: { init
                 }
               }
             ]
-          : [
-              {
-                id: 'toggle-auto-refresh',
-                label: autoRefresh ? t('pauseAutoRefreshBtn') : t('resumeAutoRefreshBtn'),
-                title: autoRefresh ? t('pauseAutoRefreshBtn') : t('resumeAutoRefreshBtn'),
-                style: 'secondary' as const,
-                onAction: () => {
-                  handleToggleAutoRefresh()
-                }
-              }
-            ]),
+          : []),
+        {
+          id: 'toggle-auto-refresh',
+          label: autoRefresh ? t('pauseAutoRefreshBtn') : t('resumeAutoRefreshBtn'),
+          title: autoRefresh ? t('pauseAutoRefreshBtn') : t('resumeAutoRefreshBtn'),
+          style: 'secondary',
+          onAction: () => {
+            handleToggleAutoRefresh()
+          }
+        },
         {
           id: 'refresh-list',
           label: t('refreshListBtn'),
@@ -1101,17 +1027,7 @@ export default function ProcessMonitorCommand({ initialView = 'memory' }: { init
               id: 'load-error',
               title: !inRealHost ? notInClientMsg : t('cannotReadProcessList'),
               subtitle: !inRealHost ? t('openInClientHint') : loadError,
-              icon: Icon.ExclamationMark,
-              actions: ActionPanel({
-                children: [
-                  Action({
-                    title: t('refreshListBtn'),
-                    icon: Icon.ArrowClockwise,
-                    shortcut: { modifiers: ['ctrl'], key: 'r' },
-                    onAction: handleRefresh
-                  })
-                ]
-              })
+              icon: Icon.ExclamationMark
             })
           ]
         : networkMode
@@ -1121,17 +1037,7 @@ export default function ProcessMonitorCommand({ initialView = 'memory' }: { init
                   id: 'load-error',
                   title: notInClientMsg,
                   subtitle: t('openInClientHint'),
-                  icon: Icon.ExclamationMark,
-                  actions: ActionPanel({
-                    children: [
-                      Action({
-                        title: t('refreshListBtn'),
-                        icon: Icon.ArrowClockwise,
-                        shortcut: { modifiers: ['ctrl'], key: 'r' },
-                        onAction: handleRefresh
-                      })
-                    ]
-                  })
+                  icon: Icon.ExclamationMark
                 })
               ]
             : renderNetworkChildren()

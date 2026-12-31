@@ -1,9 +1,9 @@
 {
   "id": "system-tools",
   "name": "系统快捷操作",
-  "description": "把锁屏、睡眠、休眠、重启、关机、注销、自定义倒计时与指定时刻定时电源（关机/锁屏/睡眠/休眠/重启，支持中文口语时间、延后 10 分钟与合并取消）、精确音量调节与静音、深浅色模式、显示隐藏文件与文件扩展名、清空回收站、共享防熄屏集中在一处，并支持常用操作无界面直达",
-  "version": "2.4.0",
-  "minAppVersion": "1.3.4.0",
+  "description": "把锁屏、睡眠、休眠、重启、关机、注销、预设或自定义倒计时自动关机与取消关机、深浅色模式切换、系统音量与静音、显示隐藏文件、清空回收站、防止熄屏等系统操作集中在一个列表里，回车执行，破坏性操作执行前会确认",
+  "version": "2.2.0",
+  "minAppVersion": "1.3.1.0",
   "author": "ZTools Team",
   "entry": "dist/index.js",
   "icon": "icon.svg",
@@ -23,9 +23,6 @@
     "静音",
     "音量",
     "隐藏文件",
-    "文件扩展名",
-    "扩展名",
-    "文件后缀",
     "回收站",
     "防止熄屏",
     "清空回收站",
@@ -38,20 +35,16 @@
     "取消关机",
     "延迟关机",
     "几分钟后关机",
-    "定时锁屏",
-    "定时睡眠",
-    "定时休眠",
-    "定时重启",
-    "定时电源",
-    "取消定时",
     "睡眠定时"
   ],
   "features": [
     {
       "code": "sys-power",
-      "explain": "锁屏、睡眠、休眠、重启、关机与注销（支持自定义定时）",
+      "explain": "锁屏、睡眠、休眠、重启、关机与注销",
       "cmds": [
         "系统工具",
+        "锁屏",
+        "睡眠",
         "休眠",
         "重启",
         "关机",
@@ -60,72 +53,30 @@
     },
     {
       "code": "sys-misc",
-      "explain": "系统音量与静音、深浅色模式、隐藏文件与文件扩展名、清空回收站、防止熄屏",
+      "explain": "深浅色模式切换、系统音量与静音、显示隐藏文件、清空回收站、防止熄屏",
       "cmds": [
         "系统音量",
         "系统静音",
-        "文件扩展名",
-        "显示文件扩展名",
+        "深浅色切换",
+        "暗黑模式",
+        "深色模式",
+        "显示隐藏文件",
         "清空回收站",
         "防止熄屏"
       ]
     },
     {
       "code": "sys-shutdown-timer",
-      "explain": "按自定义倒计时或指定时刻自动关机、锁屏、睡眠、休眠或重启，支持实时倒计时、延后 10 分钟与合并取消",
+      "explain": "按预设或自定义倒计时自动关机，并可一键取消已设定的关机计划",
       "cmds": [
         "定时关机",
         "倒计时关机",
         "自动关机",
         "延时关机",
         "延迟关机",
-        "定时锁屏",
-        "定时睡眠",
-        "定时休眠",
-        "定时重启",
-        "定时电源",
         "取消关机",
         "取消定时关机",
-        "停止关机",
-        "取消定时"
-      ]
-    },
-    {
-      "code": "sys-lock",
-      "mode": "no-view",
-      "explain": "立即锁定屏幕",
-      "cmds": [
-        "锁屏",
-        "锁定屏幕"
-      ]
-    },
-    {
-      "code": "sys-sleep",
-      "mode": "no-view",
-      "explain": "立即让电脑进入睡眠状态",
-      "cmds": [
-        "睡眠",
-        "待机"
-      ]
-    },
-    {
-      "code": "sys-dark-mode",
-      "mode": "no-view",
-      "explain": "一键切换系统深色 / 浅色模式",
-      "cmds": [
-        "深浅色切换",
-        "暗黑模式",
-        "深色模式",
-        "浅色模式"
-      ]
-    },
-    {
-      "code": "sys-hidden-files",
-      "mode": "no-view",
-      "explain": "一键切换资源管理器显示隐藏文件",
-      "cmds": [
-        "显示隐藏文件",
-        "隐藏文件"
+        "停止关机"
       ]
     }
   ],
@@ -147,12 +98,11 @@
   "i18n": {
     "en-US": {
       "name": "System Commands",
-      "description": "Run common system actions from one list or directly via no-view commands: lock, sleep, hibernate, restart, shutdown, sign out, custom countdown or target-time power schedules (with postpone and unified cancel), exact volume/mute, dark mode, hidden files, file extensions, Recycle Bin, and shared keep-awake state.",
+      "description": "Run common system actions from one list: lock, sleep, hibernate, restart, shutdown, sign out, preset or custom countdown auto-shutdown with one-click cancel, dark mode toggle, volume/mute, toggle hidden files, empty Recycle Bin, and keep awake.",
       "keywords": [
         "system",
         "lock",
         "sleep",
-        "hibernate",
         "restart",
         "shutdown",
         "volume",
@@ -161,8 +111,6 @@
         "lock screen",
         "empty trash",
         "dark mode",
-        "hidden files",
-        "file extensions",
         "system commands",
         "power",
         "timer",
@@ -170,18 +118,17 @@
         "shutdown timer",
         "auto shutdown",
         "schedule shutdown",
-        "lock timer",
         "sleep timer",
-        "restart timer",
         "cancel shutdown",
-        "cancel timer",
         "power off"
       ],
       "features": {
         "sys-power": {
-          "explain": "Lock, sleep, hibernate, restart, shut down, or sign out (with custom timer support)",
+          "explain": "Lock, sleep, hibernate, restart, shut down, or sign out",
           "cmds": [
             "system tools",
+            "lock",
+            "sleep",
             "hibernate",
             "restart",
             "shutdown",
@@ -189,57 +136,26 @@
           ]
         },
         "sys-misc": {
-          "explain": "Adjust system volume/mute, toggle dark mode, hidden files, file extensions, empty Recycle Bin, and keep awake",
+          "explain": "Toggle dark mode, adjust system volume/mute, toggle hidden files, empty Recycle Bin, and prevent sleep",
           "cmds": [
+            "dark mode",
+            "toggle dark mode",
             "volume",
             "system mute",
-            "file extensions",
+            "hidden files",
             "empty trash",
             "keep screen awake"
           ]
         },
         "sys-shutdown-timer": {
-          "explain": "Schedule shutdown, lock, sleep, hibernate, or restart by custom countdown or target time with postpone and unified cancel",
+          "explain": "Schedule automatic shutdown by countdown and cancel pending shutdowns",
           "cmds": [
             "shutdown timer",
             "auto shutdown",
             "delayed shutdown",
-            "lock timer",
-            "sleep timer",
-            "restart timer",
             "cancel shutdown",
             "abort shutdown",
-            "stop shutdown",
-            "cancel timer"
-          ]
-        },
-        "sys-lock": {
-          "explain": "Lock screen immediately",
-          "cmds": [
-            "lock",
-            "lock screen"
-          ]
-        },
-        "sys-sleep": {
-          "explain": "Put computer to sleep immediately",
-          "cmds": [
-            "sleep",
-            "suspend"
-          ]
-        },
-        "sys-dark-mode": {
-          "explain": "Toggle system dark and light mode",
-          "cmds": [
-            "dark mode",
-            "toggle dark mode",
-            "light mode"
-          ]
-        },
-        "sys-hidden-files": {
-          "explain": "Toggle showing hidden files in File Explorer",
-          "cmds": [
-            "hidden files",
-            "show hidden files"
+            "stop shutdown"
           ]
         }
       },

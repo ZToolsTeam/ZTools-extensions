@@ -15,7 +15,6 @@ import {
   useRef,
   showToast,
   Toast,
-  confirmAlert,
   FilterBar,
   useLocale
 } from '@ztools/declarative-ui'
@@ -36,11 +35,9 @@ import {
   has7zFamilyExtension,
   inspectArchiveEntries,
   openArchiveLocation,
-  parentDirOf,
   pickAnySourcesDialog,
   pickSaveArchiveDialog,
   queryRuntimeCapabilities,
-  resolveExtractOutputDir,
   trashArchiveFile,
   type ArchiveCreateFormat,
   type ArchiveEntryItem,
@@ -79,8 +76,6 @@ export function ArchiveManagerCommand() {
   const [checkedEntryIds, setCheckedEntryIds] = useState<string[]>([])
   const [totalUncompressedBytes, setTotalUncompressedBytes] = useState(0)
   const [archivePassword, setArchivePassword] = useState('')
-  const [extractToSubdir, setExtractToSubdir] = useState(true)
-  const [overwriteExisting, setOverwriteExisting] = useState(false)
 
   const [packSources, setPackSources] = useState<string[]>([])
   const [packFormat, setPackFormat] = useState<ArchiveCreateFormat>('zip')
@@ -181,15 +176,8 @@ export function ArchiveManagerCommand() {
       showToast({ style: Toast.Style.Failure, title: t('toastExtractFail'), message: t('errArchivePathEmpty') })
       return
     }
-    const defaultDir = parentDirOf(activeArchivePath)
-    const pickedDir = await pickFolder(transport, {
-      title: t('pickExtractDirTitle'),
-      ...(defaultDir ? { defaultPath: defaultDir } : {})
-    })
+    const pickedDir = await pickFolder(transport, { title: t('pickExtractDirTitle') })
     if (pickedDir.canceled) return
-    const targetOutputDir = pickedDir.folderPath
-      ? resolveExtractOutputDir(pickedDir.folderPath, activeArchivePath, extractToSubdir)
-      : undefined
     const selectedNames = selectedOnly
       ? entries.filter((e) => checkedEntryIds.includes(e.id)).map((e) => e.entryName)
       : undefined
@@ -198,10 +186,9 @@ export function ArchiveManagerCommand() {
     setIsExtracting(true)
     try {
       const res = await extractArchiveEntries(activeArchivePath, {
-        outputDir: targetOutputDir,
+        outputDir: pickedDir.folderPath || undefined,
         entries: selectedNames && selectedNames.length > 0 ? selectedNames : undefined,
-        password: has7z && archivePassword ? archivePassword : undefined,
-        overwrite: overwriteExisting
+        password: has7z && archivePassword ? archivePassword : undefined
       })
       if (!mountedRef.current) return
       if (!res.ok) {
@@ -275,45 +262,6 @@ export function ArchiveManagerCommand() {
       await refreshCapabilities()
     } finally {
       if (mountedRef.current) setIsBusy(false)
-    }
-  }
-
-  function handleCloseArchive() {
-    setActiveArchivePath('')
-    setEntries([])
-    setCheckedEntryIds([])
-    setTotalUncompressedBytes(0)
-    setSearchText('')
-  }
-
-  async function handleTrashActiveArchive() {
-    const targetPath = activeArchivePath
-    if (!targetPath) return
-    const parentDir = parentDirOf(targetPath)
-    if (parentDir) {
-      const grant = await pickFolder(transport, {
-        title: t('authorizeTrashFolderTitle'),
-        defaultPath: parentDir
-      })
-      if (!mountedRef.current || grant.canceled) return
-      if (grant.error || !grant.folderPath) {
-        showToast({ style: Toast.Style.Failure, title: t('toastTrashedFail'), message: grant.error })
-        return
-      }
-    }
-    const confirmed = await confirmAlert({
-      title: t('confirmTrashArchiveTitle'),
-      message: t('confirmTrashArchiveMsg', { path: targetPath }),
-      primaryAction: { title: t('confirmTrashArchiveBtn'), style: 'destructive' }
-    })
-    if (!confirmed || !mountedRef.current) return
-    const res = await trashArchiveFile(targetPath)
-    if (!mountedRef.current) return
-    if (res.ok) {
-      handleCloseArchive()
-      showToast({ style: Toast.Style.Success, title: t('toastTrashedOk') })
-    } else {
-      showToast({ style: Toast.Style.Failure, title: t('toastTrashedFail'), message: res.error })
     }
   }
 
@@ -419,25 +367,6 @@ export function ArchiveManagerCommand() {
     }
   ]
 
-  if (mode === 'browse') {
-    workbenchFields.push(
-      {
-        id: 'arc-extract-subdir',
-        label: t('wbExtractSubdirLabel'),
-        type: 'toggle',
-        value: extractToSubdir,
-        onChange: (val: boolean | string) => setExtractToSubdir(Boolean(val))
-      },
-      {
-        id: 'arc-overwrite',
-        label: t('wbOverwriteLabel'),
-        type: 'toggle',
-        value: overwriteExisting,
-        onChange: (val: boolean | string) => setOverwriteExisting(Boolean(val))
-      }
-    )
-  }
-
   if (mode === 'pack') {
     workbenchFields.push(
       {
@@ -521,35 +450,27 @@ export function ArchiveManagerCommand() {
                 }
               }
             ]
-          : activeArchivePath
+          : activeArchivePath && entries.length > 0
             ? [
                 {
-                  id: 'close-archive',
-                  label: t('actionCloseArchive'),
-                  title: t('actionCloseArchive'),
+                  id: 'pick-files',
+                  label: t('actionPickArchive'),
+                  title: t('actionPickArchive'),
                   style: 'secondary',
-                  onAction: handleCloseArchive
+                  onAction: () => {
+                    void handlePickArchive()
+                  }
                 },
-                entries.length > 0
-                  ? {
-                      id: 'extract-action',
-                      label: extractActionLabel,
-                      title: extractActionLabel,
-                      style: 'primary',
-                      disabled: isExtracting || isBusy,
-                      onAction: () => {
-                        void handleExtract(hasChecked)
-                      }
-                    }
-                  : {
-                      id: 'pick-files',
-                      label: t('actionPickArchive'),
-                      title: t('actionPickArchive'),
-                      style: 'primary',
-                      onAction: () => {
-                        void handlePickArchive()
-                      }
-                    }
+                {
+                  id: 'extract-action',
+                  label: extractActionLabel,
+                  title: extractActionLabel,
+                  style: 'primary',
+                  disabled: isExtracting || isBusy,
+                  onAction: () => {
+                    void handleExtract(hasChecked)
+                  }
+                }
               ]
             : [
                 {
@@ -604,17 +525,12 @@ export function ArchiveManagerCommand() {
         ...(activeArchivePath
           ? [
               Action({
-                title: t('actionCloseArchiveMenu'),
-                icon: Icon.XMarkCircle,
-                onAction: handleCloseArchive
-              }),
-              Action({
                 title: t('actionTrashArchive'),
                 icon: Icon.Trash,
                 style: Action.Style.Destructive,
                 shortcut: { modifiers: ['ctrl', 'shift'], key: 'delete' },
-                onAction: () => {
-                  void handleTrashActiveArchive()
+                onAction: async () => {
+                  await trashArchiveFile(activeArchivePath)
                 }
               })
             ]

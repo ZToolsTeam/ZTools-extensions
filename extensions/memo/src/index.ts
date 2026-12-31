@@ -391,10 +391,9 @@ export default function MemoCommand() {
 
   const filtered = filterMemos(memos, searchText, effectiveTag)
   const query = searchText.trim()
-  const createFromSearch = () => openCreate(query)
 
   const globalActions = ActionPanel({ title: t('panelMemoTitle') }, [
-    Action({ title: t('newMemoAction'), icon: Icon.Plus, shortcut: { modifiers: ['ctrl'], key: 'n' }, onAction: createFromSearch })
+    Action({ title: t('newMemoAction'), icon: Icon.Plus, shortcut: { modifiers: ['ctrl'], key: 'n' }, onAction: () => openCreate(query) })
   ])
 
   const items = filtered.map((item) => {
@@ -436,9 +435,9 @@ export default function MemoCommand() {
       }),
       actions: ActionPanel({ title: item.title }, [
         Action({ title: t('copyContentAction'), icon: Icon.Clipboard, onAction: () => copyText(item.content, t('noContentError'), t('copiedContentToast')) }),
-        Action({ title: t('editMemoAction'), icon: Icon.Pencil, shortcut: { modifiers: ['ctrl'], key: 'e' }, onAction: () => openEdit(item) }),
+        Action({ title: t('pasteContentAction'), icon: Icon.ArrowRight, shortcut: { modifiers: ['ctrl'], key: 'return' }, onAction: () => pasteText(item.content, t('noContentError'), t('pastedContentToast')) }),
         Action({ title: item.pinned ? t('unpinMemoAction') : t('pinMemoAction'), icon: Icon.Pin, shortcut: { modifiers: ['ctrl'], key: 'p' }, onAction: () => togglePin(item) }),
-        Action({ title: t('pasteContentAction'), icon: Icon.ArrowRight, onAction: () => pasteText(item.content, t('noContentError'), t('pastedContentToast')) }),
+        Action({ title: t('editMemoAction'), icon: Icon.Pencil, shortcut: { modifiers: ['ctrl'], key: 'e' }, onAction: () => openEdit(item) }),
         Action({ title: t('exportMarkdownAction'), icon: Icon.Download, shortcut: { modifiers: ['cmd', 'shift'], key: 'm' }, onAction: () => exportMemoMarkdown(item) }),
         // 「新建便签」只放在 List 级：客户端会以「全局操作」附在每条便签的动作后面，这里不再重复
         Action({ title: t('copyTitleAction'), icon: Icon.Clipboard, onAction: () => copyText(item.title, t('noTitleError'), t('copiedTitleToast')) }),
@@ -477,7 +476,7 @@ export default function MemoCommand() {
           title: t('newMemoAction'),
           icon: Icon.Plus,
           style: 'primary',
-          onAction: createFromSearch
+          onAction: () => openCreate(query)
         },
         {
           id: 'create-from-clipboard',

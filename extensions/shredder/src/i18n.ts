@@ -80,9 +80,7 @@ const MESSAGES = {
     shredAllSuccess: "已按「{standard}」粉碎 {count} 个文件（{bytes}）",
     shredAllFailed: "粉碎失败，{count} 个文件均未处理。{detail}",
     shredPartialResult: "已粉碎 {okCount} 个文件（{bytes}），{failCount} 个失败。{detail}",
-    authorizeFolderTitle: "授权文件所在文件夹以执行物理粉碎",
-    checkItemAction: "勾选",
-    uncheckItemAction: "取消勾选"
+    authorizeFolderTitle: "授权文件所在文件夹以执行物理粉碎"
   },
   "en-US": {
     importFailed: "Import failed",
@@ -163,9 +161,7 @@ const MESSAGES = {
     shredAllSuccess: "Shredded {count} file(s) ({bytes}) using \"{standard}\"",
     shredAllFailed: "Shredding failed; {count} file(s) unprocessed. {detail}",
     shredPartialResult: "Shredded {okCount} file(s) ({bytes}), {failCount} failed. {detail}",
-    authorizeFolderTitle: "Authorize Parent Folder for Secure Shredding",
-    checkItemAction: "Check",
-    uncheckItemAction: "Uncheck"
+    authorizeFolderTitle: "Authorize Parent Folder for Secure Shredding"
   }
 };
 

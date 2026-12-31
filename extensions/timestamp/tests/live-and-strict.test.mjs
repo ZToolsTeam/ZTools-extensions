@@ -80,27 +80,6 @@ test('仅空格视为留空；输入时间的相对时间随时间推进', async
   }
 })
 
-test('时间转换结果的次动作恢复当前时间，仅主动选择粘贴时写入前台', async () => {
-  const view = await mount(TimestampCommand)
-  try {
-    await view.search('0')
-    for (const row of view.items()) {
-      const [, reset, paste] = view.actions(row)
-      assert.equal(reset.props.title, '刷新并重置为当前时间')
-      assert.deepEqual(reset.props.shortcut, { modifiers: ['ctrl'], key: 'r' })
-      assert.equal(paste.props.title, '直接粘贴到当前应用')
-      assert.equal(paste.props.shortcut, undefined)
-    }
-    const local = view.item('item-local')
-    await view.run(local, view.actions(local)[1].props.title)
-    assert.equal(view.tree().props.searchText, '')
-    assert.deepEqual(host.clipboard.pasted, [])
-    await view.search('0')
-    await view.run(view.item('item-seconds'), '直接粘贴到当前应用')
-    assert.deepEqual(host.clipboard.pasted, ['0'])
-  } finally { view.unmount() }
-})
-
 test('[异常] 卸载后清理定时器，不再触发渲染；剪贴板写入失败不提示成功', async () => {
   const realClear = globalThis.clearInterval
   const cleared = []

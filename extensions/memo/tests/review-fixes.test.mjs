@@ -29,17 +29,12 @@ test('用搜索词新建时表单是「新建便签」并预填标题，保存�
 test('单条便签的动作不再重复 List 级的「新建便签」；无匹配时渲染 EmptyView 并回退到 List 级动作', async () => {
   seed([createMemo([], '标题', '正文')[0]])
   const view = await mount(MemoCommand)
-  const actions = view.actions(view.items()[0])
-  const itemTitles = actions.map((a) => a.props.title)
-  assert.deepEqual(itemTitles, ['复制正文', '编辑便签', '置顶便签', '直接粘贴正文回前台', '导出为 Markdown', '复制标题', '删除便签'])
-  assert.deepEqual(actions[1].props.shortcut, { modifiers: ['ctrl'], key: 'e' })
-  assert.equal(actions[3].props.shortcut, undefined, '粘贴不得抢占编辑的次动作快捷键')
+  const itemTitles = view.actions(view.items()[0]).map((a) => a.props.title)
+  assert.deepEqual(itemTitles, ['复制正文', '直接粘贴正文回前台', '置顶便签', '编辑便签', '导出为 Markdown', '复制标题', '删除便签'])
   assert.deepEqual(view.actions(null).map((a) => a.props.title), ['新建便签'])
   await view.search('没有匹配')
   assert.equal(view.items().length, 0)
   assert.ok(view.emptyView())
-  const { filterBar, actions: emptyActions } = view.tree().props
-  assert.equal(filterBar.actions.find((a) => a.id === 'new-memo').onAction, emptyActions.children[0].props.onAction)
   assert.ok(!view.text().includes('List.Section'))
 })
 

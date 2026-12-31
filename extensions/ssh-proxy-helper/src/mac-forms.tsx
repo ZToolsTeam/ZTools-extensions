@@ -321,10 +321,6 @@ export function SshHostForm({
         </ActionPanel>
       }
     >
-      <Form.Description
-        title={t('hostFormReadonlyTitle')}
-        text={t('hostFormReadonlyNotice', { path: configPath })}
-      />
       <Form.TextField
         id="alias"
         title={t('hostAliasLabel')}
@@ -374,13 +370,11 @@ export function SshHostForm({
         onChange={setLocalForward}
         placeholder={t('hostLocalForwardPlaceholder')}
       />
-      {(error || livePreview) && (
-        <Form.Description
-          title={error ? t('incompleteLabel') : t('hostFormLivePreviewTitle')}
-          text={error || livePreview}
-          markdown={!error && livePreview ? livePreview : undefined}
-        />
-      )}
+      <Form.Description
+        title={error ? t('incompleteLabel') : t('descriptionLabel')}
+        text={error || t('hostFormReadonlyNotice', { path: configPath })}
+        markdown={!error && livePreview ? `${livePreview}\n\n${t('hostFormReadonlyNotice', { path: configPath })}` : undefined}
+      />
     </Form>
   )
 }

@@ -26,7 +26,6 @@ import {
   aesDecrypt,
   calculateHmac,
   valueMarkdown,
-  codeBlockMarkdown,
   type ClipboardChecksumMatch,
   type FileHashResult,
   type HashAlgorithm,
@@ -340,12 +339,6 @@ export default function CryptoToolCommand() {
   const emptyActions = ActionPanel({ title: t("actionsTitle") }, [
     Action({ title: t("pasteFromClipboard"), icon: Icon.Clipboard, onAction: pasteFromClipboard })
   ]);
-  const hashEmptyActions = ActionPanel({ title: t("actionsTitle") }, [
-    Action({ title: t("pasteFromClipboard"), icon: Icon.Clipboard, onAction: pasteFromClipboard }),
-    Action({ title: t("pickFileAction"), icon: Icon.Document, shortcut: { modifiers: ["ctrl"], key: "o" }, onAction: () => { void pickFileAndHash(); } })
-  ]);
-  const errorDetail = (title: string, message: string) =>
-    List.Item.Detail({ markdown: `### ${title}\n\n${codeBlockMarkdown(message)}` });
 
   // 错误行：主动作清空输入，次动作从剪贴板重新粘贴，都与当前任务相关
   const errorActions = ActionPanel({ title: t("actionsTitle") }, [
@@ -372,8 +365,7 @@ export default function CryptoToolCommand() {
         const value = encodeText(inputText, mode);
         encodeItem = List.Item({ id: "encode", title: value || t("emptyTextLabel"), subtitle: `${CODEC_LABEL[mode]} ${t("encodeWord")}`, icon: Icon.Text, detail: List.Item.Detail({ markdown: valueMarkdown(value) }), actions: commonItemActions(value, t("encodeResult")) });
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        encodeItem = List.Item({ id: "encode-error", title: t("cannotEncode"), subtitle: msg, icon: Icon.ExclamationMark, detail: errorDetail(t("cannotEncode"), msg), actions: errorActions });
+        encodeItem = List.Item({ id: "encode-error", title: t("cannotEncode"), subtitle: err instanceof Error ? err.message : String(err), icon: Icon.ExclamationMark, actions: errorActions });
       }
       let decodeItem: ReturnType<typeof List.Item>;
       let effectiveDecode = false;
@@ -382,8 +374,7 @@ export default function CryptoToolCommand() {
         effectiveDecode = value !== inputText;
         decodeItem = List.Item({ id: "decode", title: value || t("emptyTextLabel"), subtitle: `${CODEC_LABEL[mode]} ${t("decodeWord")}`, icon: Icon.Text, detail: List.Item.Detail({ markdown: valueMarkdown(value) }), actions: commonItemActions(value, t("decodeResult")) });
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
-        decodeItem = List.Item({ id: "decode-error", title: t("cannotDecode"), subtitle: msg, icon: Icon.ExclamationMark, detail: errorDetail(t("cannotDecode"), msg), actions: errorActions });
+        decodeItem = List.Item({ id: "decode-error", title: t("cannotDecode"), subtitle: err instanceof Error ? err.message : String(err), icon: Icon.ExclamationMark, actions: errorActions });
       }
       items = effectiveDecode ? [decodeItem, encodeItem] : [encodeItem, decodeItem];
     }
@@ -414,10 +405,10 @@ export default function CryptoToolCommand() {
             icon: Icon.Text,
             accessories: [{ text: t("charCount", { count: (decoded.result || "").length }) }],
             // 解码结果往往是多行或很长的文本，列表行只能显示一行，右侧原样显示完整内容
-            detail: List.Item.Detail({ markdown: decoded.result ? valueMarkdown(decoded.result) : t("emptyTextLabel") }),
+            detail: decoded.result ? List.Item.Detail({ markdown: valueMarkdown(decoded.result) }) : undefined,
             actions: commonItemActions(decoded.result || "", t("decodeResult"))
           }), encoded!]
-        : [encoded!, List.Item({ id: "decode-error", title: t("base64InvalidTitle"), subtitle: decoded.error, icon: Icon.ExclamationMark, detail: errorDetail(t("base64InvalidTitle"), decoded.error || ""), actions: errorActions })];
+        : [encoded!, List.Item({ id: "decode-error", title: t("base64InvalidTitle"), subtitle: decoded.error, icon: Icon.ExclamationMark, actions: errorActions })];
   } else if (fileHash && !inputText) {
     const fileItems: HashDisplayItem[] = [
       { id: "file-sha256", title: fileHash.sha256, subtitle: t("fileSha256Sub", { name: fileHash.fileName }), value: fileHash.sha256, icon: Icon.Lock },
@@ -471,11 +462,6 @@ export default function CryptoToolCommand() {
             shortcut: { modifiers: ["ctrl"], key: "o" },
             onAction: () => { void pickFileAndHash(); }
           }),
-          Action({
-            title: t("pasteFromClipboard"),
-            icon: Icon.Clipboard,
-            onAction: () => { void pasteFromClipboard(); }
-          }),
           ...globalActions
         ])
       });
@@ -487,7 +473,7 @@ export default function CryptoToolCommand() {
         title: t("hashEmptyTitle"),
         subtitle: t("hashEmptySub", { mod: modKey() }),
         icon: Icon.Key,
-        actions: hashEmptyActions
+        actions: emptyActions
       })
     ];
   } else if (hasLoneSurrogate(inputText)) {
@@ -498,7 +484,6 @@ export default function CryptoToolCommand() {
         title: t("loneSurrogateTitle"),
         subtitle: t("loneSurrogateSub"),
         icon: Icon.ExclamationMark,
-        detail: errorDetail(t("loneSurrogateTitle"), t("loneSurrogateSub")),
         actions: ActionPanel({ title: t("actionsTitle") }, [Action({ title: t("clearInput"), icon: Icon.Trash, onAction: () => setInputText("") })])
       })
     ];
@@ -532,8 +517,8 @@ export default function CryptoToolCommand() {
     {
       ...fileInputProps,
       navigationTitle: t("navTitle"),
-      // 只有存在带 detail 的列表项时才开右侧预览；空状态保持全宽
-      isShowingDetail: items.some((item) => Boolean(item.props?.detail)),
+      // 只有存在结果时才开右侧预览；空状态、解码失败等提示行没有 detail，自动保持全宽
+      isShowingDetail: Boolean(inputText || fileHash),
       searchBarPlaceholder: mode === "hash" ? t("placeholderHash") : mode === "base64-decode" ? t("placeholderBase64") : t("placeholderCodec"),
       searchText: inputText,
       onSearchTextChange: (text: string) => { setFileHash(null); setChecksumMatch(null); setInputText(text); },
@@ -549,25 +534,28 @@ export default function CryptoToolCommand() {
               void pickFileAndHash();
             }
           },
-          fileHash && !inputText
-            ? {
-                id: "verify-clipboard-hash",
-                label: t("verifyClipboardHashBtn"),
-                title: t("verifyClipboardHashAction"),
-                icon: Icon.Check,
-                onAction: () => {
-                  void verifyClipboardChecksum();
+          {
+            id: "read-clipboard",
+            label: t("readClipboardBtn"),
+            title: t("pasteFromClipboard"),
+            icon: Icon.Clipboard,
+            onAction: () => {
+              void pasteFromClipboard();
+            }
+          },
+          ...(fileHash && !inputText
+            ? [
+                {
+                  id: "verify-clipboard-hash",
+                  label: t("verifyClipboardHashBtn"),
+                  title: t("verifyClipboardHashAction"),
+                  icon: Icon.Check,
+                  onAction: () => {
+                    void verifyClipboardChecksum();
+                  }
                 }
-              }
-            : {
-                id: "read-clipboard",
-                label: t("readClipboardBtn"),
-                title: t("pasteFromClipboard"),
-                icon: Icon.Clipboard,
-                onAction: () => {
-                  void pasteFromClipboard();
-                }
-              }
+              ]
+            : [])
         ]
       },
       searchBarAccessory: List.Dropdown(

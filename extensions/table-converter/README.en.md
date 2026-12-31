@@ -1,10 +1,8 @@
 # Table Format Converter
 
-Convert tabular text from the clipboard or a text file offline. The plugin does not connect to databases. For Excel, copy cells first. Direct `.xlsx` import is unavailable.
+Convert tabular text from the clipboard offline without reading files or connecting to databases. For Excel, copy cells first; `.xlsx` files are not imported directly.
 
-The plugin reads the clipboard on open. Type a full format name such as JSON or CSV to put it first. Select a valid result and press `Enter` to copy, `Cmd/Ctrl+Enter` to paste into the active application, or `Cmd/Ctrl+S` to save a file. The preview shows up to 100 lines and 30,000 characters without limiting the copied output.
-
-Choose “Edit Source” in the `Cmd/Ctrl+K` action panel to modify the text, input format, or SQL table name. The header dropdown applies to CSV, TSV, Markdown, HTML, and 2D JSON arrays. JSON object arrays and SQL use their own column names.
+Reads the clipboard on open. Choose an output format and press `Enter` to copy the full result, or `⌘/Ctrl+Enter` to paste directly into the active application. The preview shows up to 100 rows and 30,000 characters without affecting the copied output. Use "Edit Input" at the top to modify raw text, specify the input format, or set the SQLite table name; when auto-detection is ambiguous, select the input format manually. The header dropdown applies to CSV, TSV, Markdown, HTML, and 2D JSON arrays; JSON object arrays and SQL use their own column names.
 
 - Supports CSV, TSV, JSON arrays of objects or 2D arrays, Markdown tables, HTML text tables, and a single SQLite `INSERT INTO ... (columns) VALUES (...)` statement.
 - CSV/TSV preserves line breaks inside quotes, spaces, empty strings, and trailing empty columns; mismatched quotes or inconsistent column counts halt conversion. Empty or duplicate headers are automatically named and flagged to prevent overwriting columns.
@@ -12,7 +10,7 @@ Choose “Edit Source” in the `Cmd/Ctrl+K` action panel to modify the text, in
 - CSV, TSV, Markdown, and HTML are plain-text tables and do not carry JSON types. On output, nested values become JSON strings, while `null` and missing keys render as empty cells; use JSON to preserve full types. Spreadsheet software may still interpret CSV values according to its own rules.
 - Markdown input supports short GFM delimiter rows (such as `|-|-|` or `|:-:|`). Markdown output encodes formatting characters (`| * _ ` [ ]`) as numeric entities; only cells resembling URLs or email addresses additionally escape `. : @ ( )` to avoid auto-linking, leaving ordinary decimals and times untouched.
 - HTML accepts only a single complete text table, supporting common inline tags, `<br>`, numeric entities, and `amp`/`lt`/`gt`/`quot`/`apos`/`nbsp`. Merged cells, nested or multiple tables, images, and other unsupported elements report explicit errors instead of being silently ignored.
-- SQL input uses SQLite literals. Functions, expressions, comments, trailing statements, and MySQL backslash escapes are unsupported. Output supports SQLite, MySQL, and PostgreSQL with optional table creation statements. The plugin never executes SQL.
+- SQL input and output strictly use SQLite literal syntax, keeping backslashes literal. `VALUES` supports only strings, numbers, booleans, and `NULL`—functions, expressions, comments, trailing statements, and MySQL backslash escapes are not supported. Identifiers are double-quoted and escaped; column names differing only by case reject SQL output. Nested values become JSON strings and missing keys map to `NULL`. The plugin only processes SQL text and never executes SQL.
 
 Read failures retain the previous input and show an error; parse failures retain the raw text for editing and retry. An empty clipboard clears old results without inserting sample data. If one output format fails, other formats remain available.
 

@@ -9,7 +9,6 @@ import {
   Action,
   ActionPanel,
   Color,
-  Form,
   Icon,
   List,
   Toast,
@@ -17,7 +16,6 @@ import {
   showToast,
   useEffect,
   useLocale,
-  useNavigation,
   useRef,
   useState
 } from "@ztools/declarative-ui";
@@ -75,7 +73,6 @@ const IMPORT_RULES: FileImportRules = {
 };
 
 const isText = (v: unknown): v is string => typeof v === "string" && v.trim().length > 0;
-const isStringVal = (v: unknown): v is string => typeof v === "string";
 const isRuleType = (v: unknown): v is RenameRuleType => RENAME_RULE_IDS.some((id) => id === v);
 const isPathList = (v: unknown): v is string[] => Array.isArray(v) && v.every(isText);
 const isPersistedFile = (v: unknown): v is RealFileEntry => {
@@ -144,75 +141,6 @@ function replaceNameInOccupied(names: readonly string[], oldName: string, newNam
   return [...names, newName];
 }
 
-type ParamRuleMode = "replace" | "prefix" | "suffix";
-
-export function RuleParamsForm({
-  mode,
-  initialFindText,
-  initialReplaceText,
-  initialAffixText,
-  onApply
-}: {
-  mode: ParamRuleMode;
-  initialFindText: string;
-  initialReplaceText: string;
-  initialAffixText: string;
-  onApply: (params: { mode: ParamRuleMode; findText: string; replaceText: string; affixText: string }) => void;
-}) {
-  useLocale();
-  const { pop } = useNavigation();
-  const [find, setFind] = useState<string>(initialFindText);
-  const [replace, setReplace] = useState<string>(initialReplaceText);
-  const [affix, setAffix] = useState<string>(initialAffixText);
-
-  const fields =
-    mode === "replace"
-      ? [
-          Form.TextField({
-            id: "findText",
-            title: t("formFindLabel"),
-            placeholder: t("formFindPlaceholder"),
-            value: find,
-            autoFocus: true,
-            onChange: setFind
-          }),
-          Form.TextField({
-            id: "replaceText",
-            title: t("formReplaceLabel"),
-            placeholder: t("formReplacePlaceholder"),
-            value: replace,
-            onChange: setReplace
-          })
-        ]
-      : [
-          Form.TextField({
-            id: "affixText",
-            title: mode === "prefix" ? t("formPrefixLabel") : t("formSuffixLabel"),
-            placeholder: mode === "prefix" ? t("formPrefixPlaceholder") : t("formSuffixPlaceholder"),
-            value: affix,
-            autoFocus: true,
-            onChange: setAffix
-          })
-        ];
-
-  return Form(
-    {
-      navigationTitle: t("formParamsNavTitle"),
-      actions: ActionPanel({ title: t("formParamsPanelTitle") }, [
-        Action.SubmitForm({
-          title: t("formApplyParams"),
-          icon: Icon.Check,
-          onSubmit: () => {
-            onApply({ mode, findText: find, replaceText: replace, affixText: affix });
-            pop();
-          }
-        })
-      ])
-    },
-    [...fields, Form.Description({ text: t("formParamsHint") })]
-  );
-}
-
 export function BatchRenameCommand() {
   useLocale();
   const rulePresets = getRenameRulePresets();
@@ -227,9 +155,6 @@ export function BatchRenameCommand() {
     { paths: (dirs) => dirs }
   );
   const [ruleType, setRuleType] = usePopoutValue<RenameRuleType>("ruleType", () => "number", isRuleType);
-  const [findText, setFindText] = usePopoutValue<string>("findText", () => "", isStringVal);
-  const [replaceText, setReplaceText] = usePopoutValue<string>("replaceText", () => "", isStringVal);
-  const [affixText, setAffixText] = usePopoutValue<string>("affixText", () => "", isStringVal);
   const [checkedPaths, setCheckedPaths] = usePopoutValue<string[]>("checkedPaths", () => [], isPathList, {
     paths: (v) => v
   });
@@ -584,14 +509,12 @@ export function BatchRenameCommand() {
       };
     }
     switch (ruleType) {
-      case "replace":
-        return { type: "replace", find: findText, replace: replaceText };
       case "prefix":
-        return { type: "prefix", prefix: trimmedQuery || affixText };
+        return { type: "prefix", prefix: trimmedQuery };
       case "date_prefix":
         return { type: "date_prefix" };
       case "suffix":
-        return { type: "suffix", suffix: trimmedQuery || affixText };
+        return { type: "suffix", suffix: trimmedQuery };
       case "case":
         return { type: "case", caseMode: "lower" };
       case "number_cn":
@@ -1138,10 +1061,8 @@ export function BatchRenameCommand() {
       t("summaryRule", { label: cleanActiveRuleLabel }),
       t("summaryPending", { count: changedSelectedCount })
     ];
-    if (!trimmedQuery && !affixText && (ruleType === "prefix" || ruleType === "suffix")) {
+    if (!trimmedQuery && (ruleType === "prefix" || ruleType === "suffix")) {
       summaryParts.push(ruleType === "prefix" ? t("summaryHintPrefix") : t("summaryHintSuffix"));
-    } else if (!trimmedQuery.includes("->") && ruleType === "replace" && !findText) {
-      summaryParts.push(t("summaryHintReplace"));
     }
     if (conflictCount > 0) summaryParts.push(t("summaryConflict", { count: conflictCount }));
     if (undoStack.length > 0) summaryParts.push(t("summaryUndoable", { count: undoStack.length }));
@@ -1171,7 +1092,9 @@ export function BatchRenameCommand() {
       title: t("actionPickFilesEllipsis"),
       icon: Icon.Document,
       shortcut: { modifiers: ["ctrl"], key: "o" },
-      onAction: handlePickFiles
+      onAction: () => {
+        void handlePickFiles();
+      }
     });
 
   const pickFolderAction = () =>
@@ -1179,7 +1102,9 @@ export function BatchRenameCommand() {
       title: t("actionPickFolderEllipsis"),
       icon: Icon.Folder,
       shortcut: { modifiers: ["ctrl", "shift"], key: "o" },
-      onAction: handlePickFolder
+      onAction: () => {
+        void handlePickFolder();
+      }
     });
 
   // 非参数替换模式下按 filterKeyword 过滤左侧规则：
@@ -1198,34 +1123,6 @@ export function BatchRenameCommand() {
         ? matchedRulePresets
         : rulePresets;
 
-  const applyRuleParams = (params: { mode: ParamRuleMode; findText: string; replaceText: string; affixText: string }) => {
-    setRuleType(params.mode);
-    if (params.mode === "replace") {
-      setFindText(params.findText);
-      setReplaceText(params.replaceText);
-    } else {
-      setAffixText(params.affixText);
-    }
-    setSearchText("");
-  };
-
-  const configureRuleParamsAction = (mode: ParamRuleMode) =>
-    Action.Push({
-      title: t("actionConfigureRuleParams"),
-      icon: Icon.Gear,
-      target: () =>
-        RuleParamsForm({
-          mode,
-          initialFindText: findText,
-          initialReplaceText: replaceText,
-          initialAffixText: affixText,
-          onApply: applyRuleParams
-        })
-    });
-
-  const isParamRule = (id: RenameRuleType): id is ParamRuleMode =>
-    id === "replace" || id === "prefix" || id === "suffix";
-
   const leftNavNodes = visibleRulePresets.map((preset) => {
     const isActive = ruleType === preset.id;
     return List.Item({
@@ -1242,7 +1139,6 @@ export function BatchRenameCommand() {
             icon: Icon.CheckCircle,
             onAction: () => setRuleType(preset.id)
           }),
-          ...(isParamRule(preset.id) ? [configureRuleParamsAction(preset.id)] : []),
           Action({
             title: t("actionExecuteBatch", { count: changedSelectedCount }),
             icon: Icon.ArrowRight,
@@ -1327,7 +1223,6 @@ export function BatchRenameCommand() {
                 })
               ]
             : []),
-          ...(isParamRule(ruleType) ? [configureRuleParamsAction(ruleType)] : []),
           ...(undoStack.length > 0 ? [undoAction()] : []),
           ActionPanel.Section({
             title: t("sectionList"),
@@ -1382,13 +1277,17 @@ export function BatchRenameCommand() {
                     title: t("btnUndo", { count: undoStack.length }),
                     style: "secondary",
                     disabled: isProcessing,
-                    onAction: handleUndoLastBatch
+                    onAction: () => {
+                      void handleUndoLastBatch();
+                    }
                   }
                 : {
                     id: "pick-files",
                     title: t("btnPickFiles"),
                     style: "secondary",
-                    onAction: handlePickFiles
+                    onAction: () => {
+                      void handlePickFiles();
+                    }
                   },
               {
                 id: "run-rename",
@@ -1406,14 +1305,18 @@ export function BatchRenameCommand() {
                   id: "pick-files",
                   title: t("btnPickFiles"),
                   style: "secondary",
-                  onAction: handlePickFiles
+                  onAction: () => {
+                    void handlePickFiles();
+                  }
                 },
                 {
                   id: "undo-rename",
                   title: t("btnUndo", { count: undoStack.length }),
                   style: "secondary",
                   disabled: isProcessing,
-                  onAction: handleUndoLastBatch
+                  onAction: () => {
+                    void handleUndoLastBatch();
+                  }
                 }
               ]
             : [
@@ -1421,13 +1324,17 @@ export function BatchRenameCommand() {
                   id: "pick-files",
                   title: t("btnPickFiles"),
                   style: "secondary",
-                  onAction: handlePickFiles
+                  onAction: () => {
+                    void handlePickFiles();
+                  }
                 },
                 {
                   id: "pick-folder",
                   title: t("btnPickFolder"),
                   style: "secondary",
-                  onAction: handlePickFolder
+                  onAction: () => {
+                    void handlePickFolder();
+                  }
                 }
               ]
     },
@@ -1435,7 +1342,6 @@ export function BatchRenameCommand() {
       children: [
         pickFilesAction(),
         pickFolderAction(),
-        ...(isParamRule(ruleType) ? [configureRuleParamsAction(ruleType)] : []),
         ...(undoStack.length > 0 ? [undoAction()] : [])
       ]
     }),

@@ -37,8 +37,6 @@ export interface NetworkRescueItem {
   categoryLabel: string
   status: 'healthy' | 'warning' | 'error' | 'repaired' | 'unknown'
   statusText: string
-  detail?: string
-  hasHostStatusText?: boolean
   requiresAdmin: boolean
 }
 
@@ -237,13 +235,9 @@ export async function runNetworkDiagnostics(hostOverride?: unknown): Promise<Net
     const target = items.find(current => current.id === (HOST_CHECK_ID_MAP[rawId] || rawId))
     if (!target) continue
     matched += 1
-    const rawStatusText = typeof item.statusText === 'string' ? item.statusText.trim() : ''
-    const rawDetail = typeof item.detail === 'string' ? item.detail.trim() : ''
     target.status = item.status === 'healthy' || item.status === 'warning' || item.status === 'error'
       ? item.status : 'unknown'
-    target.hasHostStatusText = Boolean(rawStatusText)
-    target.detail = rawDetail || undefined
-    target.statusText = rawStatusText || rawDetail || (target.status === 'unknown' ? t('errNoValidStatus') : t('errNoDetailFromHost'))
+    target.statusText = String(item.statusText || item.detail || (target.status === 'unknown' ? t('errNoValidStatus') : t('errNoDetailFromHost')))
   }
   if (!matched) return failure(t('errNoRecognizedChecks'))
   return {
