@@ -547,8 +547,8 @@ export default function SuperMarkdownCommand({ autoClipboardCopy = false }: Supe
     <>
       <Action title={t('actionReadClipboard')} icon={Icon.Clipboard} onAction={() => void handleReadClipboard()} />
       <Action title={t('actionInputMarkdown')} icon={Icon.Pencil} onAction={() => handleOpenEditor(query.trim())} />
-      <Action title={t('openFileAction')} icon={Icon.Document} onAction={handleOpenFiles} />
-      <Action title={t('openFolderAction')} icon={Icon.Folder} onAction={handleOpenFolder} />
+      <Action title={t('openFileAction')} icon={Icon.Document} onAction={() => void handleOpenFiles()} />
+      <Action title={t('openFolderAction')} icon={Icon.Folder} onAction={() => void handleOpenFolder()} />
     </>
   )
 
@@ -634,13 +634,13 @@ export default function SuperMarkdownCommand({ autoClipboardCopy = false }: Supe
             id: 'open-file',
             title: t('openFileAction'),
             icon: Icon.Document,
-            onAction: handleOpenFiles
+            onAction: () => void handleOpenFiles()
           },
           {
             id: 'open-folder',
             title: t('openFolderAction'),
             icon: Icon.Folder,
-            onAction: handleOpenFolder
+            onAction: () => void handleOpenFolder()
           }
         ]
       }}
@@ -675,8 +675,8 @@ export default function SuperMarkdownCommand({ autoClipboardCopy = false }: Supe
           icon={Icon.Document}
           actions={
             <ActionPanel>
-              <Action title={t('openFileAction')} icon={Icon.Document} onAction={handleOpenFiles} />
-              <Action title={t('openFolderAction')} icon={Icon.Folder} onAction={handleOpenFolder} />
+              <Action title={t('openFileAction')} icon={Icon.Document} onAction={() => void handleOpenFiles()} />
+              <Action title={t('openFolderAction')} icon={Icon.Folder} onAction={() => void handleOpenFolder()} />
               <Action title={t('actionReadClipboard')} icon={Icon.Clipboard} onAction={() => void handleReadClipboard()} />
               <Action title={t('actionInputMarkdown')} icon={Icon.Pencil} onAction={() => handleOpenEditor(query.trim())} />
             </ActionPanel>

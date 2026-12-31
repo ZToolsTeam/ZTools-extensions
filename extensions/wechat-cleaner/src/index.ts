@@ -47,7 +47,6 @@ export default function WechatCleanerCommand() {
   const [isLoading, setIsLoading] = useState(inRealHost)
   const [isCleaning, setIsCleaning] = useState(false)
   const cleaningRef = useRef(false)
-  const [rootsFound, setRootsFound] = useState(true)
   const [scanError, setScanError] = useState('')
   const [truncatedDirCount, setTruncatedDirCount] = useState(0)
 
@@ -74,7 +73,6 @@ export default function WechatCleanerCommand() {
       setAllFiles(snap.allFiles)
       setAccountStats(snap.accountStats)
       setProtectedDbBytes(snap.protectedDbBytes)
-      setRootsFound(snap.rootsFound)
       setScanError(snap.error || '')
       setTruncatedDirCount(snap.truncatedDirCount || 0)
       if (nextOwnerId !== selectedOwnerId) {
@@ -102,7 +100,6 @@ export default function WechatCleanerCommand() {
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
-      setRootsFound(false)
       setScanError(message)
       setTruncatedDirCount(0)
       showToast({ style: Toast.Style.Failure, title: t('toastScanFailed'), message })
@@ -398,11 +395,7 @@ export default function WechatCleanerCommand() {
       checkable: selectableVisibleFiles.length > 0,
       checked: allVisibleChecked ? true : someVisibleChecked ? 'indeterminate' : false,
       onCheckChange: () => toggleAllVisibleFiles(),
-      emptyText: isLoading
-        ? t('emptyScanning')
-        : !rootsFound && accountStats.length === 0
-          ? (scanError ? t('summaryScanError', { error: scanError }) : t('emptyNotInstalled'))
-          : t('emptyNoFiles'),
+      emptyText: isLoading ? t('emptyScanning') : t('emptyNoFiles'),
       items: rightSubListItems
     },
     children: [

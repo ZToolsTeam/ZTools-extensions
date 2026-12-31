@@ -260,28 +260,6 @@ export function buildDefaultExtractDir(archivePath: string): string {
   return `${parent}${sep}${stem}_extracted`
 }
 
-export function archiveStemName(archivePath: string): string {
-  const fileName = String(archivePath || '').split(/[\\/]/).pop() || ''
-  const dot = fileName.lastIndexOf('.')
-  return dot > 0 ? fileName.slice(0, dot) : fileName
-}
-
-export function resolveExtractOutputDir(
-  selectedDir: string,
-  archivePath: string,
-  createSubdir: boolean
-): string {
-  const cleanDir = String(selectedDir || '').replace(/[\\/]+$/, '')
-  if (!cleanDir) return ''
-  if (!createSubdir) return cleanDir
-  const stem = archiveStemName(archivePath)
-  if (!stem) return cleanDir
-  const currentLeaf = cleanDir.split(/[\\/]/).pop() || ''
-  if (currentLeaf.toLowerCase() === stem.toLowerCase()) return cleanDir
-  const sep = cleanDir.includes('\\') ? '\\' : '/'
-  return `${cleanDir}${sep}${stem}`
-}
-
 export function buildDefaultPackOutputPath(firstSourcePath: string, format: ArchiveCreateFormat, now: Date = new Date()): string {
   const sep = firstSourcePath.includes('\\') ? '\\' : '/'
   const parent = parentDirOf(firstSourcePath)
@@ -491,11 +469,6 @@ export async function extractArchiveEntries(
   try {
     const res = await callHostTransport<unknown>('tool_archive_extract', params, hostOverride)
     if (!res.ok) {
-      const details = asRecord(res.errorDetails)
-      const isAlreadyExists =
-        details?.reason === 'FILE_ALREADY_EXISTS' ||
-        res.errorCode === 'FILE_ALREADY_EXISTS' ||
-        /already exists/i.test(String(res.error || ''))
       return {
         ok: false,
         taskId,
@@ -503,9 +476,7 @@ export async function extractArchiveEntries(
         extractedCount: 0,
         totalBytes: 0,
         blockedEntries: [],
-        error: isAlreadyExists
-          ? t('errExtractAlreadyExists')
-          : friendlyFileError(resolveErrorMessage(res, t('errExtractFailed')))
+        error: friendlyFileError(resolveErrorMessage(res, t('errExtractFailed')))
       }
     }
     const data = asRecord(res.data)

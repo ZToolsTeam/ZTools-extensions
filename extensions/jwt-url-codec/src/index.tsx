@@ -37,9 +37,6 @@ export * from './jwt-url-service.js'
 const DEFAULT_JWT_SAMPLE =
   'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJ1c2VyXzEwMjQiLCJuYW1lIjoiWlRvb2xzIERldmVsb3BlciIsInJvbGUiOiJhZG1pbiIsImlhdCI6MTczNTY4OTYwMCwiZXhwIjoxOTg4MTUwNDAwfQ.4f-8h_l7mN3vR2kX9pQ1wZ5yB6cT0dG8jL4sA2eF6uI'
 
-const DEFAULT_URL_SAMPLE =
-  'https://api.example.com/v1/oauth/callback?code=demo_42&scope=read%20write&redirect_uri=https%3A%2F%2Fapp.example.com%2Fdashboard%3Ftab%3Doverview#section'
-
 function isLikelyJwtInput(text: string): boolean {
   const cleaned = text.trim().replace(/^Bearer\s+/i, '').trim()
   if (!cleaned || /\s/.test(cleaned)) return false
@@ -381,11 +378,6 @@ export function JwtUrlCodecCommand() {
     )
   }, [urlState, normalizedFilter])
 
-  const handleLoadSample = () => {
-    setParentUrlStack([])
-    updateInput(mode === 'jwt' ? DEFAULT_JWT_SAMPLE : DEFAULT_URL_SAMPLE)
-  }
-
   const emptySection = (
     <List.Section title={t('emptySectionTitle')}>
       <List.Item
@@ -397,7 +389,6 @@ export function JwtUrlCodecCommand() {
           <ActionPanel>
             <Action title={t('btnEditInput')} icon={Icon.Pencil} onAction={openEditInputForm} />
             <Action title={t('actionReadClipboard')} icon={Icon.Clipboard} onAction={handleLoadFromClipboard} />
-            <Action title={t('actionLoadSample')} icon={Icon.LightBulb} onAction={handleLoadSample} />
             {mode === 'jwt' && (
               <Action title={t('btnSignJwt')} icon={Icon.Key} onAction={openSignForm} />
             )}
@@ -422,10 +413,16 @@ export function JwtUrlCodecCommand() {
     return t('summaryUrlTool', { count: total, filterHint })
   }, [mode, jwtState, urlState, normalizedFilter, filteredJwtClaims.length, filteredUrlParams.length, locale])
 
-  const filterBarActions = [
-    { id: 'edit-input', title: t('btnEditInput'), onAction: openEditInputForm },
-    { id: 'read-clipboard', title: t('btnReadClipboard'), onAction: handleLoadFromClipboard },
-  ]
+  const filterBarActions = mode === 'jwt'
+    ? [
+        { id: 'edit-input', title: t('btnEditInput'), onAction: openEditInputForm },
+        { id: 'read-clipboard', title: t('btnReadClipboard'), onAction: handleLoadFromClipboard },
+        { id: 'sign-jwt', title: t('btnSignJwt'), onAction: openSignForm },
+      ]
+    : [
+        { id: 'edit-input', title: t('btnEditInput'), onAction: openEditInputForm },
+        { id: 'read-clipboard', title: t('btnReadClipboard'), onAction: handleLoadFromClipboard },
+      ]
 
   return (
     <List
@@ -476,7 +473,6 @@ export function JwtUrlCodecCommand() {
                   icon={Icon.Clipboard}
                   onAction={handleLoadFromClipboard}
                 />
-                <Action title={t('btnSignJwt')} icon={Icon.Key} onAction={openSignForm} />
               </ActionPanel>
             }
           />
@@ -557,7 +553,6 @@ export function JwtUrlCodecCommand() {
                     icon={Icon.Clipboard}
                     onAction={handleLoadFromClipboard}
                   />
-                  <Action title={t('btnSignJwt')} icon={Icon.Key} onAction={openSignForm} />
                 </ActionPanel>
               }
             />

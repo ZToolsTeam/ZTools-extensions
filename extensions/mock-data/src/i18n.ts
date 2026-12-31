@@ -92,10 +92,11 @@ const rawT = createTranslator(
       modeSingle: '单项极速生成（9 类常用字段）',
       modeBatch: '批量造数（JSON / CSV / SQL）',
       singleSectionTitle: '随机生成的测试数据（回车即复制）',
-      singleSummaryText: '匹配 {count} 项测试字段',
+      singleSummaryText: '已生成 {count} 项独立测试字段 · 支持回车复制与一键换一批',
       batchSummaryText: '当前批量条数：{count} 条 · 支持 JSON / CSV / SQL 格式',
       btnRegenerate: '换一批',
       btnSwitchToBatch: '批量造数',
+      btnSwitchToSingle: '单项速取',
       detailBreakdownHeading: '#### 编码结构拆解',
       detailAlgorithmHeading: '#### 校验位算法说明',
       detailDisclaimerWithCheck: '*声明：本数据在本机随机合成，只保证格式与校验位正确，可能与真实号码、人名或企业重合，仅供研发联调测试，不得用于实名认证或冒用他人身份。*',
@@ -105,8 +106,9 @@ const rawT = createTranslator(
       metaCheckCalculated: '校验位按标准算法计算',
       metaCheckFormatOnly: '无校验位，仅保证格式',
       metaFormat: '格式特征',
-      copyValueAction: '复制数值',
-      pasteValueAction: '粘贴到前台应用',
+      copyValueAction: '复制该测试数值',
+      pasteValueAction: '直接粘贴到前台窗口',
+      regenerateSingleAction: '换一批全新的合规测试数据',
       copyKvJsonAction: '复制键值对 JSON',
       batchSectionTitle: '批量结构化 Mock 用户数组',
       batchItemTitle: '批量模拟用户列表 JSON（{count} 条完整记录）',
@@ -127,10 +129,7 @@ const rawT = createTranslator(
       copyBatchJsonAction: '复制完整 JSON 数组',
       copyBatchCsvAction: '复制完整 CSV 文本',
       copyBatchSqlAction: '复制完整 SQL 语句',
-      regenerateBatchAction: '重新随机生成一批',
-      emptySingleTitle: '未找到匹配的测试数据字段',
-      emptySingleSubtitle: '可清空搜索词查看全部 9 类字段，或切换至批量造数模式',
-      actionClearSearch: '清空搜索词'
+      regenerateBatchAction: '重新随机生成一批'
     },
     'en-US': {
       errIdCardPrefix: 'INVALID_ID_CARD_PREFIX: First 17 digits of ID card must be numeric',
@@ -222,10 +221,11 @@ const rawT = createTranslator(
       modeSingle: 'Quick Single Item (9 Common Fields)',
       modeBatch: 'Batch Generation (JSON / CSV / SQL)',
       singleSectionTitle: 'Generated Mock Data (Press Enter to Copy)',
-      singleSummaryText: '{count} matching test [[count:field|fields]]',
+      singleSummaryText: '{count} standalone test fields ready · Enter to copy or regenerate',
       batchSummaryText: 'Batch size: {count} [[count:record|records]] · JSON / CSV / SQL',
       btnRegenerate: 'Regenerate',
       btnSwitchToBatch: 'Batch Mode',
+      btnSwitchToSingle: 'Single Mode',
       detailBreakdownHeading: '#### Structure Breakdown',
       detailAlgorithmHeading: '#### Checksum Algorithm',
       detailDisclaimerWithCheck: '*Disclaimer: Locally synthesized test data; only format and checksum are guaranteed valid. May coincide with real numbers, names, or companies—for dev/testing only.*',
@@ -237,6 +237,7 @@ const rawT = createTranslator(
       metaFormat: 'Format',
       copyValueAction: 'Copy Value',
       pasteValueAction: 'Paste to Active App',
+      regenerateSingleAction: 'Regenerate Mock Data',
       copyKvJsonAction: 'Copy Key-Value JSON',
       batchSectionTitle: 'Batch Structured Mock User Array',
       batchItemTitle: 'Batch Mock User List JSON ({count} [[count:record|records]])',
@@ -257,10 +258,7 @@ const rawT = createTranslator(
       copyBatchJsonAction: 'Copy Full JSON Array',
       copyBatchCsvAction: 'Copy Full CSV Text',
       copyBatchSqlAction: 'Copy Full SQL Statements',
-      regenerateBatchAction: 'Regenerate Batch',
-      emptySingleTitle: 'No matching mock data fields',
-      emptySingleSubtitle: 'Clear the search to view all 9 fields, or switch to Batch Mode',
-      actionClearSearch: 'Clear Search'
+      regenerateBatchAction: 'Regenerate Batch'
     }
   }
 )

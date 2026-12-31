@@ -537,14 +537,6 @@ export function SslDomainCheckCommand() {
   }
 
   const run = () => {
-    if (!query.trim()) {
-      void showToast({
-        style: ToastStyle.Success,
-        title: t('emptyQueryGuideTitle'),
-        message: t('emptyQueryGuideMsg')
-      })
-      return
-    }
     void runTarget(query)
   }
 
@@ -715,16 +707,6 @@ export function SslDomainCheckCommand() {
         actions={
           <ActionPanel>
             <Action title={t('queryAction')} icon={Icon.Globe} onAction={run} />
-            {!query.trim() && !loading && (
-              <Action
-                title={t('tryExampleAction')}
-                icon={Icon.ArrowRight}
-                onAction={() => {
-                  setQuery('example.com')
-                  void runTarget('example.com')
-                }}
-              />
-            )}
             {currentTargetForWatch && (
               <Action
                 title={isCurrentWatched ? t('removeWatchAction') : t('addWatchAction')}

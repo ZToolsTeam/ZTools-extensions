@@ -176,57 +176,24 @@ export function ChmodCidrCalcCommand() {
   }, [mode, umaskQuery, queryText, locale])
 
   const filterBar = useMemo(() => {
-    const groups: Array<{
-      id: string
-      label: string
-      value: string
-      options: Array<{ value: string; label: string }>
-      onChange: (value: string) => void
-    }> = [
-      {
-        id: 'calc-mode',
-        label: t('dropdownTooltip'),
-        value: mode,
-        options: [
-          { value: 'cidr', label: t('modeCidrTitle') },
-          { value: 'chmod', label: t('modeChmodTitle') },
-        ],
-        onChange: (val: string) => {
-          const nextMode = val as CalcMode
-          lastQueryByMode.current[mode] = queryText
-          setMode(nextMode)
-          setQueryText(lastQueryByMode.current[nextMode] ?? (nextMode === 'cidr' ? '192.168.1.0/24' : '755'))
-        },
-      },
-    ]
     if (mode === 'cidr' && cidrState?.ok) {
-      groups.push({
-        id: 'subnet-split',
-        label: t('splitDropdownLabel'),
-        value: String(splitParts),
-        options: SPLIT_OPTIONS.map((p) => ({
-          value: String(p),
-          label: t('splitBtnLabel', { parts: p }),
+      return {
+        actions: SPLIT_OPTIONS.map((parts) => ({
+          id: `split-${parts}`,
+          label: t('splitBtnLabel', { parts }),
+          title: t('splitBtnTitle', { parts }),
+          icon: Icon.List,
+          style: splitParts === parts ? ('primary' as const) : ('secondary' as const),
+          onAction: () => setSplitParts(parts),
         })),
-        onChange: (val: string) => {
-          const parsed = Number(val)
-          if (parsed === 2 || parsed === 4 || parsed === 8) {
-            setSplitParts(parsed)
-          }
-        },
-      })
+      }
     }
-    return { groups }
-  }, [mode, queryText, cidrState, splitParts, locale])
-
-  const hasDetailItem = Boolean(
-    (mode === 'cidr' && (membershipState || cidrState)) ||
-    (mode === 'chmod' && (umaskState || chmodState))
-  )
+    return undefined
+  }, [mode, cidrState, splitParts, locale])
 
   return (
     <List
-      isShowingDetail={hasDetailItem}
+      isShowingDetail={true}
       searchBarPlaceholder={
         mode === 'cidr'
           ? t('searchPlaceholderCidr')
@@ -254,6 +221,21 @@ export function ChmodCidrCalcCommand() {
         }
         updateQuery(val, resolvedMode)
       }}
+      searchBarAccessory={
+        <List.Dropdown
+          tooltip={t('dropdownTooltip')}
+          value={mode}
+          onChange={(val: string) => {
+            const nextMode = val as CalcMode
+            lastQueryByMode.current[mode] = queryText
+            setMode(nextMode)
+            setQueryText(lastQueryByMode.current[nextMode] ?? (nextMode === 'cidr' ? '192.168.1.0/24' : '755'))
+          }}
+        >
+          <List.Dropdown.Item title={t('modeCidrTitle')} value="cidr" />
+          <List.Dropdown.Item title={t('modeChmodTitle')} value="chmod" />
+        </List.Dropdown>
+      }
     >
       {mode === 'cidr' && membershipState && !membershipState.ok && (
         <List.Section title={t('sectionIpMembership')}>
@@ -344,8 +326,9 @@ export function ChmodCidrCalcCommand() {
                   content={membershipState.result.cidr}
                 />
                 <Action.Paste
-                  title={t('actionPasteActive')}
+                  title={t('actionPasteTerminal')}
                   content={membershipState.result.cidr}
+                  shortcut={{ modifiers: ['ctrl'], key: 'return' }}
                 />
               </ActionPanel>
             }
@@ -365,17 +348,6 @@ export function ChmodCidrCalcCommand() {
               <List.Item.Detail
                 markdown={t('cidrErrorMd', { error: cidrState.error })}
               />
-            }
-            actions={
-              !queryText.trim() ? (
-                <ActionPanel>
-                  <Action
-                    title={t('actionRestoreExampleCidr')}
-                    icon={Icon.ArrowCounterClockwise}
-                    onAction={() => updateQuery('192.168.1.0/24', 'cidr')}
-                  />
-                </ActionPanel>
-              ) : undefined
             }
           />
         </List.Section>
@@ -426,8 +398,9 @@ export function ChmodCidrCalcCommand() {
                   content={`${cidrState.result.networkAddress}/${cidrState.result.prefixLength}`}
                 />
                 <Action.Paste
-                  title={t('actionPasteActive')}
+                  title={t('actionPasteTerminal')}
                   content={`${cidrState.result.networkAddress}/${cidrState.result.prefixLength}`}
+                  shortcut={{ modifiers: ['ctrl'], key: 'return' }}
                 />
               </ActionPanel>
             }
@@ -489,24 +462,19 @@ export function ChmodCidrCalcCommand() {
                       title={t('actionCopySplitList', { parts: splitState.result.parts })}
                       content={splitState.result.subnets.map((s) => s.cidr).join('\n')}
                     />
-                    <Action.CopyToClipboard
-                      title={t('actionCopyNetmask')}
-                      content={splitState.result.subnets[0].netmask}
-                    />
-                    <ActionPanel.Submenu title={t('splitBtnLabel', { parts: splitParts })} icon={Icon.List}>
-                      {SPLIT_OPTIONS.map((p) => (
-                        <Action
-                          key={`switch-split-${p}`}
-                          title={t('splitBtnTitle', { parts: p })}
-                          icon={Icon.List}
-                          onAction={() => setSplitParts(p)}
-                        />
-                      ))}
-                    </ActionPanel.Submenu>
                     <Action.Paste
-                      title={t('actionPasteActive')}
+                      title={t('actionPasteTerminal')}
                       content={splitState.result.subnets.map((s) => s.cidr).join('\n')}
+                      shortcut={{ modifiers: ['ctrl'], key: 'return' }}
                     />
+                    {SPLIT_OPTIONS.filter((p) => p !== splitParts).map((p) => (
+                      <Action
+                        key={`switch-split-${p}`}
+                        title={t('splitBtnTitle', { parts: p })}
+                        icon={Icon.List}
+                        onAction={() => setSplitParts(p)}
+                      />
+                    ))}
                     {splitState.result.subnets.map((sub) => (
                       <Action
                         key={`load-sub-${sub.cidr}`}
@@ -516,20 +484,7 @@ export function ChmodCidrCalcCommand() {
                       />
                     ))}
                   </ActionPanel>
-                ) : (
-                  <ActionPanel>
-                    <ActionPanel.Submenu title={t('splitBtnLabel', { parts: splitParts })} icon={Icon.List}>
-                      {SPLIT_OPTIONS.map((p) => (
-                        <Action
-                          key={`switch-split-${p}`}
-                          title={t('splitBtnTitle', { parts: p })}
-                          icon={Icon.List}
-                          onAction={() => setSplitParts(p)}
-                        />
-                      ))}
-                    </ActionPanel.Submenu>
-                  </ActionPanel>
-                )
+                ) : undefined
               }
             />
           )}
@@ -619,6 +574,11 @@ export function ChmodCidrCalcCommand() {
                   title={t('actionCopyUmaskCmd')}
                   content={umaskState.result.umaskCommand}
                 />
+                <Action.Paste
+                  title={t('actionPasteTerminal')}
+                  content={umaskState.result.umaskCommand}
+                  shortcut={{ modifiers: ['ctrl'], key: 'return' }}
+                />
                 <Action.CopyToClipboard
                   title={t('actionCopyDirOctal', { octal: umaskState.result.dirOctal })}
                   content={umaskState.result.dirOctal}
@@ -626,10 +586,6 @@ export function ChmodCidrCalcCommand() {
                 <Action.CopyToClipboard
                   title={t('actionCopyFileOctal', { octal: umaskState.result.fileOctal })}
                   content={umaskState.result.fileOctal}
-                />
-                <Action.Paste
-                  title={t('actionPasteActive')}
-                  content={umaskState.result.umaskCommand}
                 />
               </ActionPanel>
             }
@@ -670,17 +626,6 @@ export function ChmodCidrCalcCommand() {
               <List.Item.Detail
                 markdown={t('chmodErrorMd', { error: chmodState.error })}
               />
-            }
-            actions={
-              !queryText.trim() ? (
-                <ActionPanel>
-                  <Action
-                    title={t('actionRestoreExampleChmod')}
-                    icon={Icon.ArrowCounterClockwise}
-                    onAction={() => updateQuery('755', 'chmod')}
-                  />
-                </ActionPanel>
-              ) : undefined
             }
           />
         </List.Section>
@@ -725,6 +670,11 @@ export function ChmodCidrCalcCommand() {
                   title={t('actionCopyChmodCmd')}
                   content={chmodState.result.chmodCommand}
                 />
+                <Action.Paste
+                  title={t('actionPasteTerminal')}
+                  content={chmodState.result.chmodCommand}
+                  shortcut={{ modifiers: ['ctrl'], key: 'return' }}
+                />
                 <Action.CopyToClipboard
                   title={t('actionCopyOctal')}
                   content={chmodState.result.octal}
@@ -732,10 +682,6 @@ export function ChmodCidrCalcCommand() {
                 <Action.CopyToClipboard
                   title={t('actionCopySymbolic')}
                   content={chmodState.result.symbolic}
-                />
-                <Action.Paste
-                  title={t('actionPasteActive')}
-                  content={chmodState.result.chmodCommand}
                 />
                 <Action
                   title={t('actionViewUmask', { code: chmodState.result.impliedDirUmask })}

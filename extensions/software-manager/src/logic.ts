@@ -18,36 +18,9 @@ import {
   scanRealDirectoryTree,
   showRealItemInFolder
 } from './host-ipc.js'
-import { extractErrorCode, extractHostCode, resolveErrorMessage } from './error-i18n.js'
+import { resolveErrorMessage } from './error-i18n.js'
 
 export const getNotInClientMessage = (): string => t('notInClient')
-export const LARGE_SOFTWARE_MIN_BYTES = 100 * 1024 * 1024
-
-export interface SoftwareDriveOption {
-  value: string
-  count: number
-}
-
-export function getInstalledDriveOptions(list: SoftwareItem[]): SoftwareDriveOption[] {
-  if (!Array.isArray(list) || list.length === 0) return []
-  const driveCounts = new Map<string, number>()
-  let unknownCount = 0
-  for (const item of list) {
-    const drive = (item.installDrive ?? extractInstallDrive(item.installLocation, item.uninstallString)).trim()
-    if (drive) {
-      driveCounts.set(drive, (driveCounts.get(drive) || 0) + 1)
-    } else {
-      unknownCount += 1
-    }
-  }
-  const options: SoftwareDriveOption[] = Array.from(driveCounts.entries())
-    .sort(([a], [b]) => a.localeCompare(b))
-    .map(([value, count]) => ({ value, count }))
-  if (unknownCount > 0) {
-    options.push({ value: 'UNKNOWN', count: unknownCount })
-  }
-  return options
-}
 
 export type SoftwareSmartCategoryId =
   | 'dev_geek'
@@ -140,8 +113,6 @@ export interface SoftwareItem {
   daysSinceInstall?: number
   isSystem: boolean
   launchPath?: string
-  /** 宿主探测的安装路径是否存在（false 表示目录缺失/已卸载残留） */
-  installPathExists?: boolean
 }
 
 export interface AppDataDirItem {
@@ -345,8 +316,7 @@ export function mapRecordToSoftwareItem(rec: Record<string, unknown>, index: num
     uninstallString: String(rec.uninstallString || rec.UninstallString || ''),
     category,
     isSystem,
-    launchPath,
-    ...(typeof rec.installPathExists === 'boolean' ? { installPathExists: rec.installPathExists } : {})
+    launchPath
   })
 }
 
@@ -526,65 +496,14 @@ export async function uninstallSoftware(item: SoftwareItem, host?: unknown): Pro
   return { ok: true }
 }
 
-function isPathNotFoundError(res: {
-  error?: string
-  errorCode?: string
-  errorDetails?: Record<string, unknown>
-}): boolean {
-  const code = extractErrorCode(res).toUpperCase()
-  const hostCode = extractHostCode(res).toUpperCase()
-  if (code === 'FILE_NOT_FOUND' || code === 'ENOENT' || hostCode === 'FILE_NOT_FOUND' || hostCode === 'ENOENT') {
-    return true
-  }
-  const raw = String(res.error || '')
-  // i18n-allow: legacy host fallback
-  return /\b(?:FILE_NOT_FOUND|ENOENT)\b|no such file|not found|does not exist|cannot find the (?:file|path)/i.test(raw) || /不存在|找不到指定/.test(raw)
+export async function openSoftwareLocation(installLocation: string, host?: unknown): Promise<boolean> {
+  if (!installLocation) return false
+  return showRealItemInFolder(installLocation, host)
 }
 
-export async function openSoftwareLocation(
-  installLocation: string,
-  host?: unknown,
-  installPathExists?: boolean
-): Promise<{ ok: boolean; error?: string; errorCode?: string }> {
-  const target = String(installLocation || '').trim()
-  if (!target) return { ok: false, error: t('errPathEmpty'), errorCode: 'EMPTY_PATH' }
-  if (installPathExists === false) {
-    return { ok: false, error: t('errInstallPathMissing'), errorCode: 'FILE_NOT_FOUND' }
-  }
-  const res = await showRealItemInFolder(target, host)
-  if (res.ok) return { ok: true }
-  if (isPathNotFoundError(res)) {
-    return { ok: false, error: t('errPathNotFoundOrResidual'), errorCode: 'FILE_NOT_FOUND' }
-  }
-  const code = extractErrorCode(res) || extractHostCode(res) || undefined
-  return {
-    ok: false,
-    error: resolveErrorMessage(res, t('locateFailed')),
-    ...(code ? { errorCode: code } : {})
-  }
-}
-
-export async function launchSoftware(
-  launchPath: string,
-  host?: unknown,
-  installPathExists?: boolean
-): Promise<{ ok: boolean; error?: string; errorCode?: string }> {
-  const target = String(launchPath || '').trim()
-  if (!target) return { ok: false, error: t('errPathEmpty'), errorCode: 'EMPTY_PATH' }
-  if (installPathExists === false) {
-    return { ok: false, error: t('errInstallPathMissing'), errorCode: 'FILE_NOT_FOUND' }
-  }
-  const res = await openRealPath(target, host)
-  if (res.ok) return { ok: true }
-  if (isPathNotFoundError(res)) {
-    return { ok: false, error: t('errPathNotFoundOrResidual'), errorCode: 'FILE_NOT_FOUND' }
-  }
-  const code = extractErrorCode(res) || extractHostCode(res) || undefined
-  return {
-    ok: false,
-    error: resolveErrorMessage(res, t('launchFailed')),
-    ...(code ? { errorCode: code } : {})
-  }
+export async function launchSoftware(launchPath: string, host?: unknown): Promise<boolean> {
+  if (!launchPath) return false
+  return openRealPath(launchPath, host)
 }
 
 /**
@@ -594,8 +513,7 @@ export function filterSoftwareList(
   list: SoftwareItem[],
   query: string,
   smartCatFilter = 'all',
-  driveFilter = 'all',
-  minSizeBytes = 0
+  driveFilter = 'all'
 ): SoftwareItem[] {
   if (!Array.isArray(list)) return []
   let filtered = list.map(enrichSoftwareItem)
@@ -605,15 +523,11 @@ export function filterSoftwareList(
   }
 
   if (driveFilter && driveFilter !== 'all') {
-    if (driveFilter === 'UNKNOWN') {
-      filtered = filtered.filter((s) => !s.installDrive)
+    if (driveFilter === 'OTHER') {
+      filtered = filtered.filter((s) => s.installDrive !== 'C:' && s.installDrive !== 'D:')
     } else {
       filtered = filtered.filter((s) => s.installDrive === driveFilter)
     }
-  }
-
-  if (minSizeBytes > 0) {
-    filtered = filtered.filter((s) => (s.estimatedSize || 0) >= minSizeBytes)
   }
 
   const q = typeof query === 'string' ? query.trim().toLowerCase() : ''

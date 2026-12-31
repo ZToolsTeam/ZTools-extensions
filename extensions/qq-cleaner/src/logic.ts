@@ -87,7 +87,6 @@ export interface QQScanSnapshot {
   allFiles: QQScannedFileEntry[]
   totalScannableBytes: number
   protectedDbBytes: number
-  rootsFound: boolean
   error?: string
   truncatedDirCount: number
 }
@@ -618,7 +617,6 @@ export async function fetchQQCleanSnapshot(hostOverride?: Record<string, unknown
     })
   }
 
-  let rootsFound = false
   const extraGroupTotals = new Map<QQGroupId, { extraFiles: number; extraBytes: number; targetDir?: string }>()
   const supportsDeepScan =
     (!hostOverride && isRealElectronHost()) ||
@@ -651,13 +649,6 @@ export async function fetchQQCleanSnapshot(hostOverride?: Record<string, unknown
     const scanResults = await Promise.all(
       deepTargets.map(t => scanner.scan(t.dir, { maxFiles: 140, ignoreMissing: true }))
     )
-
-    for (const res of scanResults) {
-      if (res && ((!res.missing && !res.error) || res.files.length > 0 || res.subdirs.length > 0 || res.totalFiles > 0)) {
-        rootsFound = true
-        break
-      }
-    }
 
     // 从 Tencent Files 与 Tencent\Users 一级子目录提取全部本机登录 QQ 号 (UIN)
     for (let i = 0; i < deepTargets.length; i++) {
@@ -734,9 +725,6 @@ export async function fetchQQCleanSnapshot(hostOverride?: Record<string, unknown
       for (let i = 0; i < slice.length; i++) {
         registerScannedFile(slice[i], sizes[i] || 0)
       }
-    }
-    if (subDirs.length > 0 || allFiles.length > 0 || detectedAccountSet.size > 0) {
-      rootsFound = true
     }
   }
 
@@ -847,7 +835,6 @@ export async function fetchQQCleanSnapshot(hostOverride?: Record<string, unknown
     allFiles,
     totalScannableBytes,
     protectedDbBytes,
-    rootsFound,
     error: scanner.error,
     truncatedDirCount: scanner.truncatedCount
   }

@@ -6,7 +6,6 @@ import React, {
   Form,
   Icon,
   List,
-  LocalStorage,
   Toast,
   confirmAlert,
   showToast,
@@ -48,148 +47,6 @@ import type {
   DownloadsDashboardSummary
 } from './types.js'
 import { resolveErrorMessage } from './error-i18n.js'
-
-const coloredIconCache = new Map<string, string>()
-
-function makeSvgDataUrl(key: string, svgBody: string): string {
-  const cached = coloredIconCache.get(key)
-  if (cached) return cached
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24">${svgBody}</svg>`
-  const url = `data:image/svg+xml;utf8,${encodeURIComponent(svg)}`
-  coloredIconCache.set(key, url)
-  return url
-}
-
-function makeDocBadgeIcon(key: string, bg: string, foldBg: string, label: string, fontSize = 9.5): string {
-  return makeSvgDataUrl(
-    key,
-    `<path d="M5 2.5h9l5 5v14a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 21.5v-17.5A1.5 1.5 0 0 1 5 2.5z" fill="${bg}"/>` +
-      `<path d="M14 2.5v3.5a1.5 1.5 0 0 0 1.5 1.5H19l-5-5z" fill="${foldBg}"/>` +
-      `<text x="11.5" y="18.2" text-anchor="middle" font-family="Segoe UI, Arial, sans-serif" font-weight="800" font-size="${fontSize}" fill="#FFFFFF">${label}</text>`
-  )
-}
-
-const FALLBACK_BADGE_PALETTE: ReadonlyArray<readonly [string, string]> = [
-  ['#2563EB', '#60A5FA'],
-  ['#0891B2', '#67E8F9'],
-  ['#0D9488', '#5EEAD4'],
-  ['#16A34A', '#4ADE80'],
-  ['#4F46E5', '#A5B4FC'],
-  ['#7C3AED', '#C4B5FD'],
-  ['#9333EA', '#D8B4FE'],
-  ['#DB2777', '#F9A8D4'],
-  ['#EA580C', '#FB923C'],
-  ['#B45309', '#FCD34D'],
-  ['#475569', '#94A3B8'],
-  ['#0284C7', '#7DD3FC']
-]
-
-function makeDynamicExtBadge(ext: string): string {
-  let hash = 0
-  for (let i = 0; i < ext.length; i++) hash = (hash * 31 + ext.charCodeAt(i)) >>> 0
-  const [bg, fold] = FALLBACK_BADGE_PALETTE[hash % FALLBACK_BADGE_PALETTE.length]
-  const label = ext.toUpperCase()
-  const fontSize = label.length <= 1 ? 11.2 : label.length === 2 ? 8.6 : label.length === 3 ? 7.2 : 5.8
-  return makeDocBadgeIcon(`ext:${label}`, bg, fold, label, fontSize)
-}
-
-function getDownloadItemIcon(name: string, category: Exclude<DownloadFileCategory, 'all'>): string {
-  const dot = name.lastIndexOf('.')
-  const ext = dot >= 0 ? name.slice(dot + 1).toLowerCase() : ''
-  if (['doc', 'docx', 'docm', 'dot', 'dotx', 'dotm', 'rtf', 'wps', 'wpt', 'odt', 'pages'].includes(ext)) {
-    return makeDocBadgeIcon('word', '#2563EB', '#60A5FA', 'W', 11.2)
-  }
-  if (['xls', 'xlsx', 'xlsm', 'xlsb', 'xlt', 'xltx', 'csv', 'tsv', 'et', 'ett', 'ods', 'numbers'].includes(ext)) {
-    return makeDocBadgeIcon('excel', '#16A34A', '#4ADE80', 'X', 11.2)
-  }
-  if (['ppt', 'pptx', 'pptm', 'pps', 'ppsx', 'pot', 'potx', 'dps', 'dpt', 'odp', 'key'].includes(ext)) {
-    return makeDocBadgeIcon('ppt', '#EA580C', '#FB923C', 'P', 11.2)
-  }
-  if (ext === 'pdf') return makeDocBadgeIcon('pdf', '#DC2626', '#F87171', 'PDF', 7.2)
-  if (['lnk', 'url', 'desktop', 'webloc'].includes(ext)) {
-    return makeSvgDataUrl(
-      'shortcut',
-      `<rect x="2.5" y="3.5" width="19" height="17" rx="2.5" fill="#0EA5E9"/>` +
-        `<path d="M8 15.5c0-3.2 2.4-5.2 6.2-5.2h1.6M13.2 7.5l3 2.8-3 2.8" stroke="#FFFFFF" stroke-width="1.9" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`
-    )
-  }
-  if (['md', 'markdown', 'mdx', 'rst', 'org', 'tex', 'latex', 'adoc'].includes(ext)) return makeDocBadgeIcon('md', '#334155', '#94A3B8', 'MD', 8.6)
-  if (['txt', 'nfo', 'readme', 'license'].includes(ext)) return makeDocBadgeIcon('txt', '#475569', '#94A3B8', 'TXT', 7.2)
-  if (['log', 'ini', 'conf', 'cfg', 'env', 'properties', 'toml', 'yaml', 'yml', 'lock'].includes(ext)) {
-    return makeDocBadgeIcon('cfg', '#57534E', '#A8A29E', ext.length <= 3 ? ext.toUpperCase() : 'CFG', 7.2)
-  }
-  if (['epub', 'mobi', 'azw', 'azw3', 'fb2', 'djvu', 'chm', 'cbr', 'cbz'].includes(ext)) return makeDocBadgeIcon('ebook', '#92400E', '#FBBF24', 'BK', 8.6)
-  if (['mid', 'midi', 'kar', 'rmi'].includes(ext)) return makeDocBadgeIcon('midi', '#0E7490', '#67E8F9', 'MID', 7.2)
-  if (ext === 'exe') return makeDocBadgeIcon('exe', '#0D9488', '#5EEAD4', 'EXE', 7.2)
-  if (['msi', 'msix', 'appx', 'appxbundle', 'pkg', 'deb', 'rpm', 'appimage'].includes(ext)) return makeDocBadgeIcon('msi', '#0F766E', '#5EEAD4', ['pkg', 'deb', 'rpm'].includes(ext) ? ext.toUpperCase() : 'MSI', 7.2)
-  if (['apk', 'xapk', 'aab', 'ipa'].includes(ext)) return makeDocBadgeIcon('apk', '#15803D', '#4ADE80', ext === 'ipa' ? 'IPA' : 'APK', 7.2)
-  if (['dll', 'sys', 'drv', 'so', 'dylib', 'ocx'].includes(ext)) return makeDocBadgeIcon('lib', '#334155', '#94A3B8', ext.length <= 3 ? ext.toUpperCase() : 'LIB', 7.2)
-  if (['ttf', 'otf', 'woff', 'woff2', 'eot', 'fon', 'ttc'].includes(ext)) return makeDocBadgeIcon('font', '#BE185D', '#F472B6', 'Aa', 9.2)
-  if (['pem', 'crt', 'cer', 'key', 'pfx', 'p12', 'jks', 'keystore', 'pub', 'gpg', 'asc'].includes(ext)) return makeDocBadgeIcon('key', '#047857', '#6EE7B7', 'KEY', 7.2)
-  if (['obj', 'fbx', 'gltf', 'glb', 'stl', 'ply', 'blend', '3ds', 'dae', 'dwg', 'dxf', 'step', 'stp', 'iges'].includes(ext)) return makeDocBadgeIcon('3d', '#0369A1', '#7DD3FC', '3D', 8.6)
-  if (['sql', 'db', 'sqlite', 'sqlite3', 'mdb', 'accdb', 'dbf', 'duck', 'duckdb', 'rdb', 'bak'].includes(ext)) return makeDocBadgeIcon('db', '#6366F1', '#A5B4FC', 'DB', 8.6)
-  if (['iso', 'img', 'bin', 'cue', 'nrg', 'vhd', 'vhdx', 'vmdk', 'vdi', 'qcow2', 'dmg'].includes(ext)) return makeDocBadgeIcon('iso', '#0284C7', '#7DD3FC', 'ISO', 7.2)
-  if (['psd', 'psb', 'ai', 'eps', 'sketch', 'fig', 'xd', 'cdr', 'xcf'].includes(ext)) return makeDynamicExtBadge(ext)
-  if (category === 'installer') {
-    return makeSvgDataUrl(
-      'installer',
-      `<rect x="2.5" y="4" width="19" height="16" rx="2.5" fill="#0D9488"/>` +
-        `<path d="M12 8v6.2m0 0l-2.8-2.8M12 14.2l2.8-2.8M8 17h8" stroke="#FFFFFF" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`
-    )
-  }
-  if (category === 'archive') {
-    return makeSvgDataUrl(
-      'archive',
-      `<rect x="3" y="3.5" width="18" height="17" rx="2.5" fill="#B45309"/>` +
-        `<path d="M11 3.5h2v2.2h-2zM11 6.8h2V9h-2zM11 10.1h2v2.2h-2z" fill="#FEF3C7"/>` +
-        `<rect x="10.2" y="13.2" width="3.6" height="4.2" rx="0.8" fill="#FFFFFF"/>`
-    )
-  }
-  if (category === 'image') {
-    return makeSvgDataUrl(
-      'image',
-      `<rect x="2.5" y="4" width="19" height="16" rx="2.5" fill="#9333EA"/>` +
-        `<circle cx="8.2" cy="9.2" r="1.8" fill="#FDE68A"/>` +
-        `<path d="M4.5 17.5l4.8-5.2 3.4 3.6 2.8-3 4 4.6H4.5z" fill="#E9D5FF"/>`
-    )
-  }
-  if (category === 'media') {
-    if (['mp3', 'wav', 'flac', 'aac', 'ogg', 'oga', 'm4a', 'wma', 'ape', 'opus', 'aiff', 'aif', 'amr', 'alac', 'ac3', 'mka'].includes(ext)) {
-      return makeSvgDataUrl(
-        'audio',
-        `<rect x="2.5" y="4" width="19" height="16" rx="2.5" fill="#0891B2"/>` +
-          `<path d="M14.5 8v6.2a2.2 2.2 0 1 1-1.5-2.1V9.5l-4 1v5a2.2 2.2 0 1 1-1.5-2.1V9.2l7-1.2z" fill="#FFFFFF"/>`
-      )
-    }
-    return makeSvgDataUrl(
-      'video',
-      `<rect x="2.5" y="4.5" width="19" height="15" rx="2.5" fill="#DB2777"/>` +
-        `<path d="M10 8.6l6 3.4-6 3.4V8.6z" fill="#FFFFFF"/>`
-    )
-  }
-  if (category === 'code') {
-    return makeSvgDataUrl(
-      'code',
-      `<rect x="2.5" y="4" width="19" height="16" rx="2.5" fill="#4F46E5"/>` +
-        `<path d="M9.2 9.2L6.2 12l3 2.8M14.8 9.2l3 2.8-3 2.8M12.8 8.4l-1.6 7.2" stroke="#FFFFFF" stroke-width="1.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/>`
-    )
-  }
-  if (category === 'document') {
-    return makeSvgDataUrl(
-      'document',
-      `<path d="M5 2.5h9l5 5v14a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 21.5v-17.5A1.5 1.5 0 0 1 5 2.5z" fill="#64748B"/>` +
-        `<path d="M14 2.5v3.5a1.5 1.5 0 0 0 1.5 1.5H19l-5-5z" fill="#94A3B8"/>` +
-        `<path d="M7.5 11.5h8M7.5 14.5h8M7.5 17.5h5" stroke="#FFFFFF" stroke-width="1.4" stroke-linecap="round"/>`
-    )
-  }
-  if (/^[a-z0-9]{1,4}$/.test(ext)) return makeDynamicExtBadge(ext)
-  return makeSvgDataUrl(
-    'file',
-    `<path d="M5 2.5h9l5 5v14a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 21.5v-17.5A1.5 1.5 0 0 1 5 2.5z" fill="#94A3B8"/>` +
-      `<path d="M14 2.5v3.5a1.5 1.5 0 0 0 1.5 1.5H19l-5-5z" fill="#CBD5E1"/>` +
-      `<path d="M7.5 12.5h8M7.5 16h5" stroke="#FFFFFF" stroke-width="1.4" stroke-linecap="round"/>`
-  )
-}
 
 function getCategoryIcon(category: Exclude<DownloadFileCategory, 'all'>): string {
   switch (category) {
@@ -335,22 +192,6 @@ export function DownloadFileDetailView({ entry }: { entry: DownloadEntry }) {
   return <Detail navigationTitle={entry.name} markdown={markdown} />
 }
 
-const LAST_QUERY_KEY = 'dm:last-query:v1'
-let dmQueryTimer: ReturnType<typeof setTimeout> | null = null
-let dmPendingQuery: string | null = null
-const flushLastQuery = () => {
-  if (dmQueryTimer) { clearTimeout(dmQueryTimer); dmQueryTimer = null }
-  if (dmPendingQuery === null) return
-  const next = dmPendingQuery; dmPendingQuery = null
-  void (next.trim() ? LocalStorage.setItem(LAST_QUERY_KEY, next) : LocalStorage.removeItem(LAST_QUERY_KEY)).catch(() => {})
-}
-const persistLastQuery = (value: string, immediate = false) => {
-  dmPendingQuery = value.trim() ? value : ''
-  if (immediate || !dmPendingQuery) { flushLastQuery(); return }
-  if (dmQueryTimer) clearTimeout(dmQueryTimer)
-  dmQueryTimer = setTimeout(flushLastQuery, 250)
-}
-
 export default function DownloadsManagerCommand(props?: {
   launchContext?: { featureCode?: string }
   featureCode?: string
@@ -374,19 +215,12 @@ export default function DownloadsManagerCommand(props?: {
   const imAutoDiscovery = platform === 'windows'
   // macOS 的回收站叫“废纸篓”
   const trashName = platform === 'macos' ? t('trashMac') : t('trashWin')
-  const generation = useRef(0), alive = useRef(true), busy = useRef(false), userEditedQueryRef = useRef(false)
-  useEffect(() => () => { alive.current = false; generation.current++; flushLastQuery() }, [])
+  const generation = useRef(0), alive = useRef(true), busy = useRef(false)
+  useEffect(() => () => { alive.current = false; generation.current++ }, [])
   useEffect(() => {
     void getClientPlatform().then(
       (value) => { if (alive.current) setPlatform(value) },
       () => { if (alive.current) setPlatform(undefined) }
-    )
-    void LocalStorage.getItem<unknown>(LAST_QUERY_KEY).then(
-      (saved) => {
-        if (!alive.current || userEditedQueryRef.current || typeof saved !== 'string' || !saved.trim()) return
-        setSearchQuery(prev => (prev === '' ? saved : prev))
-      },
-      () => {}
     )
   }, [])
 
@@ -558,11 +392,11 @@ export default function DownloadsManagerCommand(props?: {
         title={t('actionOpenFile')}
         icon={Icon.Document}
         onAction={async () => {
-          const res = await openDownloadItem(item.path)
+          const ok = await openDownloadItem(item.path)
           await showToast({
-            style: res.ok ? Toast.Style.Success : Toast.Style.Failure,
-            title: res.ok ? t('toastOpened', { name: item.name }) : t('toastOpenFailed'),
-            message: res.ok ? item.path : (res.error ? `${res.error} (${item.path})` : item.path)
+            style: ok ? Toast.Style.Success : Toast.Style.Failure,
+            title: ok ? t('toastOpened', { name: item.name }) : t('toastOpenFailed'),
+            message: item.path
           })
         }}
       />
@@ -574,11 +408,11 @@ export default function DownloadsManagerCommand(props?: {
         icon={Icon.Folder}
         shortcut={{ modifiers: ['ctrl'], key: 'return' }}
         onAction={async () => {
-          const res = await revealDownloadItem(item.path)
+          const ok = await revealDownloadItem(item.path)
           await showToast({
-            style: res.ok ? Toast.Style.Success : Toast.Style.Failure,
-            title: res.ok ? t('toastRevealed') : t('toastRevealFailed'),
-            message: res.ok ? item.path : (res.error ? `${res.error} (${item.path})` : item.path)
+            style: ok ? Toast.Style.Success : Toast.Style.Failure,
+            title: ok ? t('toastRevealed') : t('toastRevealFailed'),
+            message: item.path
           })
         }}
       />
@@ -702,11 +536,7 @@ export default function DownloadsManagerCommand(props?: {
       isLoading={isLoading}
       isShowingDetail={false}
       searchText={searchQuery}
-      onSearchTextChange={(q: string) => {
-        userEditedQueryRef.current = true
-        setSearchQuery(q)
-        persistLastQuery(q)
-      }}
+      onSearchTextChange={(q: string) => setSearchQuery(q)}
       filterBar={{
         summaryText: loadError ? t('summaryLoadError') : filteredSummaryText(filteredEntries.length, summary.totalCount, summary.sources.length, summary.partial, summary.scanIssues.length),
         actions: [
@@ -722,13 +552,9 @@ export default function DownloadsManagerCommand(props?: {
                 void showToast({ style: Toast.Style.Failure, title: t('toastNoDownloadDir') })
                 return
               }
-              void openDownloadItem(targetDir).then((res) => {
-                if (!res.ok) {
-                  void showToast({
-                    style: Toast.Style.Failure,
-                    title: t('toastOpenFailed'),
-                    message: res.error ? `${res.error} (${targetDir})` : targetDir
-                  })
+              void openDownloadItem(targetDir).then((ok) => {
+                if (!ok) {
+                  void showToast({ style: Toast.Style.Failure, title: t('toastOpenFailed'), message: targetDir })
                 }
               })
             }
@@ -809,7 +635,10 @@ export default function DownloadsManagerCommand(props?: {
               <List.Item
                 key={item.id}
                 id={item.id}
-                icon={getDownloadItemIcon(item.name, item.category)}
+                icon={{
+                  source: getCategoryIcon(item.category),
+                  tintColor: Color.SecondaryText
+                }}
                 title={item.name}
                 subtitle={`${item.sourceLabel} · ${getDownloadCategoryLabel(item.category)}`}
                 keywords={[

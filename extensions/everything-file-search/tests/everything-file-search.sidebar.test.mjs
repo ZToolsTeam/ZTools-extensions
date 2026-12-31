@@ -143,7 +143,7 @@ test('集成：左侧四大分组可折叠与调序并持久化，且彻底移�
     await tick(10)
     const tree = view.tree()
     const secs = getSections(tree)
-    assert.deepEqual(secs.map((s) => s.props.id), ['types', 'filters', 'presets'])
+    assert.deepEqual(secs.map((s) => s.props.id), ['types', 'filters', 'presets', 'history'])
     for (const sec of secs) {
       assert.equal(sec.props.collapsible, true)
       assert.equal(sec.props.reorderable, true)
@@ -155,18 +155,18 @@ test('集成：左侧四大分组可折叠与调序并持久化，且彻底移�
     assert.ok(!allIds.includes('nav:preset:all'), '不应再存在「全部文件」项')
     assert.ok(!allIds.includes('nav:type:all'), '不应再存在「全部文件与文件夹」项')
 
-    // 折叠 presets、用按钮下移 types、再用拖拽把 presets 移到最前
+    // 折叠 presets、用按钮下移 types、再用拖拽把 history 移到最前
     getSection(view.tree(), 'presets').props.onCollapseChange(true)
     await tick()
     assert.equal(getSection(view.tree(), 'presets').props.collapsed, true)
 
     getSection(view.tree(), 'types').props.onMoveDown()
     await tick()
-    assert.deepEqual(getSections(view.tree()).map((s) => s.props.id), ['filters', 'types', 'presets'])
+    assert.deepEqual(getSections(view.tree()).map((s) => s.props.id), ['filters', 'types', 'presets', 'history'])
 
-    view.tree().props.onSectionReorder('presets', 'filters', 'before')
+    view.tree().props.onSectionReorder('history', 'filters', 'before')
     await tick()
-    assert.deepEqual(getSections(view.tree()).map((s) => s.props.id), ['presets', 'filters', 'types'])
+    assert.deepEqual(getSections(view.tree()).map((s) => s.props.id), ['history', 'filters', 'types', 'presets'])
   } finally {
     view.unmount()
   }
@@ -175,7 +175,7 @@ test('集成：左侧四大分组可折叠与调序并持久化，且彻底移�
   const view2 = await mount(Command, host)
   try {
     await tick(10)
-    assert.deepEqual(getSections(view2.tree()).map((s) => s.props.id), ['presets', 'filters', 'types'])
+    assert.deepEqual(getSections(view2.tree()).map((s) => s.props.id), ['history', 'filters', 'types', 'presets'])
     assert.equal(getSection(view2.tree(), 'presets').props.collapsed, true)
   } finally {
     view2.unmount()

@@ -264,10 +264,6 @@ export function TranslatorCommand() {
   const seqRef = useRef(0)
   const debounceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
   const skipDebounceTextRef = useRef<string | null>(null)
-  const engineModeRef = useRef<TranslatorEngineMode>(engineMode)
-  engineModeRef.current = engineMode
-  const latestSearchTextRef = useRef(searchText)
-  latestSearchTextRef.current = searchText
 
   function rememberHistory(r: TranslationResult) {
     setHistory((prev) => [
@@ -283,7 +279,7 @@ export function TranslatorCommand() {
     ].slice(0, 15))
   }
 
-  async function runTranslate(inputText: string, _options?: { mode?: TranslatorEngineMode }) {
+  async function runTranslate(inputText: string) {
     const text = inputText.trim()
     const seq = ++seqRef.current
     if (!inClient || !text) {
@@ -319,10 +315,7 @@ export function TranslatorCommand() {
     if (!inClient) return
     ;(async () => {
       const cfg = await getTranslatorConfigFromHost()
-      if (cfg?.mode) {
-        engineModeRef.current = cfg.mode
-        setEngineMode(cfg.mode)
-      }
+      if (cfg?.mode) setEngineMode(cfg.mode)
       const res = await fetchTranslationHistoryFromHost()
       if (res.ok) {
         // 本次打开后新翻译的条目排在前面，客户端已有的记录接在后面，按原文去重
@@ -465,30 +458,19 @@ export function TranslatorCommand() {
     }
   }
 
-  async function handleSelectEngineMode(nextMode: TranslatorEngineMode) {
-    if (!ENGINE_CYCLE.includes(nextMode)) return
-    engineModeRef.current = nextMode
-    setEngineMode(nextMode)
+  async function handleCycleEngineMode() {
+    const nextIdx = (ENGINE_CYCLE.indexOf(engineMode) + 1) % ENGINE_CYCLE.length
+    const nextMode = ENGINE_CYCLE[nextIdx] || 'auto'
     const updated = await setTranslatorConfigToHost({ mode: nextMode })
     const effective = updated?.mode || nextMode
-    if (effective !== nextMode) {
-      engineModeRef.current = effective
-      setEngineMode(effective)
-    }
+    setEngineMode(effective)
     await showToast({
       style: Toast.Style.Success,
       title: t('toastEngineSwitched', { mode: engineModeLabel(effective) })
     })
-    const currentText = latestSearchTextRef.current
-    if (currentText.trim()) {
-      await runTranslate(currentText, { mode: effective })
+    if (searchText.trim()) {
+      await runTranslate(searchText)
     }
-  }
-
-  async function handleCycleEngineMode() {
-    const nextIdx = (ENGINE_CYCLE.indexOf(engineModeRef.current) + 1) % ENGINE_CYCLE.length
-    const nextMode = ENGINE_CYCLE[nextIdx] || 'auto'
-    await handleSelectEngineMode(nextMode)
   }
 
   const placeholder = namingMode ? t('placeholderNaming') : t('placeholderDefault')
@@ -557,15 +539,14 @@ export function TranslatorCommand() {
         title: t('panelTranslation'),
         children: [
           Action({
+            title: t('actionStartSelection'),
+            icon: Icon.Text,
+            onAction: handleStartInteractiveSelection
+          }),
+          Action({
             title: t('actionTranslateClipboard'),
             icon: Icon.Clipboard,
             onAction: handlePasteAndTranslate
-          }),
-          Action({
-            title: t('actionStartSelection'),
-            icon: Icon.Text,
-            shortcut: { modifiers: ['ctrl'], key: 'enter' },
-            onAction: handleStartInteractiveSelection
           }),
           Action({
             title: t('actionTranslateSelection'),
@@ -590,21 +571,10 @@ export function TranslatorCommand() {
     onSearchTextChange: setSearchText,
     isShowingDetail: true,
     isLoading,
-    searchBarAccessory: List.Dropdown({
-      tooltip: t('engineModeTooltip'),
-      value: engineMode,
-      onChange: (next) => handleSelectEngineMode(next as TranslatorEngineMode),
-      children: ENGINE_CYCLE.map((mode) =>
-        List.Dropdown.Item({
-          title: engineModeLabel(mode),
-          value: mode
-        })
-      )
-    }),
     filterBar: FilterBar({
       summaryText: result
         ? `${result.sourceLanguage === result.targetLanguage ? t('summaryDirectEn') : `${languageName(result.sourceLanguage)} → ${languageName(result.targetLanguage)}`} · ${result.engineLabel}`
-        : t('summaryIdle', { mode: engineModeLabel(engineMode) }),
+        : t('summaryIdle'),
       actions: [
         {
           id: 'start-selection-btn',

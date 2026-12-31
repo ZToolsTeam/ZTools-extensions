@@ -225,14 +225,12 @@ export function TableConverterCommand(props: TableConverterCommandProps = {}) {
     }
   }, [rawText, headerMode, source, delimiter, sqlTableName, sqlDialect, sqlIncludeDdl, csvBom, jsonPretty, transpose, locale])
 
-  const query = searchText.trim().toLowerCase()
-  // 说明里也可能提到其他格式，精确格式名应优先于入口命令的默认顺序。
-  const preferred = result.targets.find(target => target.id === query)?.id ?? props.featureCode?.replace('table-to-', '')
-  const targets = result.targets
-    .filter(target => [target.id, target.title, target.subtitle, target.badge].some(text =>
-      text.toLowerCase().includes(query)
-    ))
+  const preferred = props.featureCode?.replace('table-to-', '')
+  const targets = [...result.targets]
     .sort((a, b) => Number(b.id === preferred) - Number(a.id === preferred))
+    .filter(target => [target.id, target.title, target.subtitle, target.badge].some(text =>
+      text.toLowerCase().includes(searchText.trim().toLowerCase())
+    ))
 
   const grid = result.activeGrid
   const summary = result.error
@@ -324,7 +322,7 @@ export function TableConverterCommand(props: TableConverterCommandProps = {}) {
       {...fileInputProps}
       navigationTitle={t('navTitle')}
       isLoading={isReading}
-      isShowingDetail={targets.length > 0 || (!isReading && Boolean(result.error))}
+      isShowingDetail={true}
       searchText={searchText}
       onSearchTextChange={setSearchText}
       searchBarPlaceholder={t('searchPlaceholder')}
@@ -343,7 +341,8 @@ export function TableConverterCommand(props: TableConverterCommandProps = {}) {
         summaryText: readError || summary,
         actions: [
           { id: 'pick-file', title: t('actionPickFile'), icon: Icon.Folder, onAction: handlePickFile },
-          { id: 'read-clipboard', title: t('actionReadClipboard'), icon: Icon.Clipboard, onAction: handleReadClipboard }
+          { id: 'read-clipboard', title: t('actionReadClipboard'), icon: Icon.Clipboard, onAction: handleReadClipboard },
+          { id: 'edit-input', title: t('actionEditInput'), icon: Icon.Pencil, onAction: editInput }
         ]
       }}
     >

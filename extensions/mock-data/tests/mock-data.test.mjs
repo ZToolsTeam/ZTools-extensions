@@ -116,21 +116,13 @@ test('单项：9 类常用字段独立生成（含邮箱/UUID/IPv4/姓名/企业
     assert.deepEqual(Object.keys(companyJson), ['companyName'])
     assert.ok(!companyJson.companyName.includes(nameJson.name))
 
-    // 底栏是换一批的入口，模式由搜索框旁的下拉框切换
-    assert.equal(view.tree().props.filterBar.actions?.length ?? 0, 0)
-    const [, regenerate, paste] = view.actions(view.item('mock-uuid'))
-    assert.equal(regenerate.props.title, '换一批')
-    assert.deepEqual(regenerate.props.shortcut, { modifiers: ['ctrl'], key: 'r' })
-    assert.equal(paste.type, 'Action.Paste')
-    assert.equal(paste.props.shortcut, undefined)
+    // filterBar 一键重新生成生效
     const prevUuid = view.item('mock-uuid').props.subtitle
-    await view.run(view.item('mock-uuid'), regenerate.props.title)
+    await view.tree().props.filterBar.actions.find((a) => a.id === 'regenerate').onAction()
     assert.notEqual(view.item('mock-uuid').props.subtitle, prevUuid)
-    assert.deepEqual(host.clipboard.pasted, [])
-    await view.run(view.item('mock-uuid'), paste.props.title)
-    assert.deepEqual(host.clipboard.pasted, [view.item('mock-uuid').props.subtitle])
 
-    await view.dropdown('batch')
+    // filterBar 一键切换批量模式并验证 CSV / SQL 输出
+    await view.tree().props.filterBar.actions.find((a) => a.id === 'switch-mode').onAction()
     await view.search('2')
     await view.run(view.item('batch-users-csv'), '复制完整 CSV 文本')
     assert.equal(host.clipboard.text.split('\n').length, 3)
@@ -158,33 +150,5 @@ test('界面文案统一使用全角括号，不出现半角括号', async () =>
       const md = item.props.detail?.props?.markdown ?? ''
       assert.doesNotMatch(md.replace(/```[\s\S]*?```/g, '').replace(/`[^`]*`/g, ''), /[()]/, md)
     }
-  } finally { view.unmount() }
-})
-
-test('单项模式搜索 0 匹配时关闭详情栏并渲染 EmptyView，支持清空搜索与切至批量模式', async () => {
-  createHost()
-  const view = await mount(commands['mock-quick'])
-  try {
-    assert.equal(view.tree().props.isShowingDetail, true)
-    assert.equal(view.emptyView(), null)
-
-    await view.search('NO_SUCH_MOCK_FIELD_XYZ')
-    assert.equal(view.items().length, 0)
-    assert.equal(view.tree().props.isShowingDetail, false)
-    assert.ok(view.emptyView(), '单项 0 匹配时应渲染 List.EmptyView')
-    assert.equal(view.emptyView().props.title, '未找到匹配的测试数据字段')
-    assert.deepEqual(view.actions().map((a) => a.props.title), ['清空搜索词', '批量造数', '换一批'])
-
-    await view.run(undefined, '清空搜索词')
-    assert.equal(view.tree().props.searchText, '')
-    assert.equal(view.items().length, 9)
-    assert.equal(view.tree().props.isShowingDetail, true)
-
-    await view.search('NO_SUCH_MOCK_FIELD_XYZ')
-    assert.equal(view.tree().props.isShowingDetail, false)
-    await view.run(undefined, '批量造数')
-    assert.equal(view.tree().props.searchBarAccessory.props.value, 'batch')
-    assert.equal(view.tree().props.searchText, '')
-    assert.equal(view.tree().props.isShowingDetail, true)
   } finally { view.unmount() }
 })

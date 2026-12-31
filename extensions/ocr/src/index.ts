@@ -494,7 +494,7 @@ export function OcrCommand() {
   })
 
   const startActionSpecs: Array<[string, Parameters<typeof Action>[0]['icon'], Parameters<typeof Action>[0]['shortcut'], () => void]> = [
-    [t('actionCaptureRegion'), Icon.Camera, { modifiers: ['cmd'], key: 'n' }, handleRegion],
+    [t('actionCaptureRegion'), Icon.Camera, { modifiers: ['cmd'], key: 'n' }, () => handleRegion()],
     [t('actionAddImages'), Icon.Plus, { modifiers: ['cmd'], key: 'o' }, handleAddImages],
     [t('actionPickFolder'), Icon.Folder, { modifiers: ['cmd', 'shift'], key: 'o' }, handlePickFolder],
     [t('actionRecognizeClipboard'), Icon.Clipboard, { modifiers: ['cmd', 'shift'], key: 'v' }, () => handleClipboard()]
@@ -624,8 +624,9 @@ export function OcrCommand() {
       summaryText,
       actions: transport
         ? [
-            { id: 'ocr-region', title: t('actionCaptureRegion'), icon: Icon.Camera, style: 'primary' as const, onAction: handleRegion },
-            { id: 'ocr-add', title: t('actionAddImages'), icon: Icon.Plus, style: 'secondary' as const, onAction: handleAddImages }
+            { id: 'ocr-add', title: t('actionAddImages'), icon: Icon.Plus, onAction: handleAddImages },
+            { id: 'ocr-clipboard', title: t('actionRecognizeClipboard'), icon: Icon.Clipboard, onAction: () => handleClipboard() },
+            { id: 'ocr-region', title: t('actionCaptureRegion'), icon: Icon.Camera, onAction: () => handleRegion() }
           ]
         : []
     },

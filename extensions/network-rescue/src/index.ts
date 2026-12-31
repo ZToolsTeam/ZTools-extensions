@@ -101,25 +101,12 @@ export function NetworkRescueCommand() {
   const activeItems = (items ?? baseItems).map((item) => {
     const localized = baseById.get(item.id)
     if (!localized) return item
-    const detailText = typeof item.detail === 'string' ? item.detail.trim() : ''
-    let nextStatusText = item.statusText
-    if (item.status === 'unknown') {
-      if (detailText) {
-        const baseStatus =
-          item.hasHostStatusText && item.statusText !== detailText
-            ? item.statusText
-            : localized.statusText
-        nextStatusText = `${baseStatus} · ${detailText}`
-      } else if (!item.hasHostStatusText) {
-        nextStatusText = localized.statusText
-      }
-    }
     return {
       ...item,
       title: localized.title,
       subtitle: localized.subtitle,
       categoryLabel: localized.categoryLabel,
-      statusText: nextStatusText
+      ...(item.status === 'unknown' ? { statusText: localized.statusText } : {})
     }
   })
 
@@ -210,11 +197,8 @@ export function NetworkRescueCommand() {
               title: item.title,
               children: [
                 Action({
-                  title:
-                    item.id === 'check-hosts'
-                      ? t('actionInspectHosts')
-                      : t('actionRunRepair', { category: item.categoryLabel }),
-                  icon: item.id === 'check-hosts' ? Icon.Eye : Icon.Bolt,
+                  title: t('actionRunRepair', { category: item.categoryLabel }),
+                  icon: Icon.Bolt,
                   onAction: () => handleRepairItem(item)
                 }),
                 Action({

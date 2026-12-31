@@ -224,15 +224,16 @@ export default function TimestampCommand() {
         onAction: () => handleCopy(key, label)
       }),
       Action({
+        title: t("pasteToActive"),
+        icon: Icon.ArrowRight,
+        shortcut: { modifiers: ["ctrl"], key: "return" },
+        onAction: () => handlePaste(key, label)
+      }),
+      Action({
         title: t("refreshNow"),
         icon: Icon.Repeat,
         shortcut: { modifiers: ["ctrl"], key: "r" },
         onAction: resetToNow
-      }),
-      Action({
-        title: t("pasteToActive"),
-        icon: Icon.ArrowRight,
-        onAction: () => handlePaste(key, label)
       }),
       Action({
         title: t("worldClockAction"),
@@ -253,7 +254,9 @@ export default function TimestampCommand() {
             title: t("parseClipboardAction"),
             icon: Icon.Clipboard,
             style: "primary",
-            onAction: handleParseClipboard
+            onAction: () => {
+              void handleParseClipboard();
+            }
           },
           {
             id: "switch-world-clock",

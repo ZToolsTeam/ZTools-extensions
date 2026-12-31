@@ -1506,13 +1506,22 @@ export function CalendarCommand() {
               .filter(Boolean)
               .join("\n\n")}
             metadata={
-              evt.conferenceUrl ? (
-                <List.Item.Detail.Metadata>
+              <List.Item.Detail.Metadata>
+                <List.Item.Detail.Metadata.Label title={t("metaTimeSpan")} text={when} icon={Icon.Clock} />
+                {recurLabel && (
+                  <List.Item.Detail.Metadata.Label title={t("metaRecurrence")} text={recurLabel} icon={Icon.Repeat} />
+                )}
+                <List.Item.Detail.Metadata.Label title={t("metaCalendar")} text={evt.calendarName} icon={Icon.Calendar} />
+                <List.Item.Detail.Metadata.Label title={t("metaLocation")} text={evt.location || "-"} icon={Icon.Globe} />
+                {platform && (
+                  <List.Item.Detail.Metadata.Label title={t("metaMeetingPlatform")} text={platform} icon={Icon.Video} />
+                )}
+                {evt.conferenceUrl && (
                   <List.Item.Detail.Metadata.TagList title={t("metaMeetingStatus")}>
                     <List.Item.Detail.Metadata.TagList.Item text={t("metaCanJoin")} />
                   </List.Item.Detail.Metadata.TagList>
-                </List.Item.Detail.Metadata>
-              ) : undefined
+                )}
+              </List.Item.Detail.Metadata>
             }
           />
         }

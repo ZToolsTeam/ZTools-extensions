@@ -1,10 +1,10 @@
 /**
  * 热搜榜（Hot Trends）声明式 UI 入口
  *
- * 布局选型：布局一（全部平台默认使用分组卡片看板 sectionLayout="cards"，单平台切回全宽列表）
+ * 布局选型：布局一（全宽单栏列表，isShowingDetail={false}）
  * - 第 1 层：搜索框 + 按四大类分组的平台切换下拉框（List.Dropdown，仅展示已启用平台）
- * - 第 2 层：单行状态条（加载进度/更新时间/定时刷新状态 + 手动刷新、显示平台 2 个全局动作）
- * - 第 3 层：按已启用平台分卡展示（单卡默认可见前 10 条、可滚动看前 20 条），可切换列表视图或查看单平台完整榜单
+ * - 第 2 层：单行状态条（加载进度/更新时间/定时刷新状态 + 手动刷新、启停定时刷新 2 个全局动作）
+ * - 第 3 层：按已启用平台分组或单平台完整热搜列表（极简灰阶，零彩色 Emoji）
  * - 第 4 层：底部操作栏（Enter 打开网页、Ctrl/⌘+Enter 复制标题与链接、Ctrl/⌘+E 配置显示平台、Ctrl/⌘+K 动作面板）
  */
 import React, {
@@ -322,18 +322,14 @@ function buildSummaryText(params: {
 interface ActionHandlers {
   readonly onPlatformChange: (value: string) => void;
   readonly onIntervalSelect: (intervalMs: RefreshIntervalMs) => Promise<void>;
-  readonly onToggleAutoRefresh: () => Promise<void>;
-  readonly onToggleViewMode: () => Promise<void>;
   readonly onManualRefresh: (singlePlatform?: PlatformId) => Promise<void>;
   readonly onOpenPlatformConfig: () => void;
   readonly onOpenTrendDetail: (item: TrendItem, fetchedAt: number) => void;
 }
 
-/** 构造共享动作：配置显示平台、切换卡片/列表视图、定时刷新启停与间隔、快速切榜 */
+/** 构造共享动作：配置显示平台、定时刷新间隔与快速切榜 */
 function renderSharedSettingsActions(settings: HotTrendsSettings, handlers: ActionHandlers) {
-  const { selectedPlatform, enabledPlatforms, viewMode } = settings;
-  const isAutoActive = settings.autoRefreshEnabled && settings.refreshIntervalMs > 0;
-  const isCardsMode = selectedPlatform === "all" && viewMode === "cards";
+  const { selectedPlatform, enabledPlatforms } = settings;
   return (
     <>
       <Action
@@ -341,17 +337,6 @@ function renderSharedSettingsActions(settings: HotTrendsSettings, handlers: Acti
         icon={Icon.Gear}
         shortcut={{ modifiers: ["ctrl"], key: "e" }}
         onAction={handlers.onOpenPlatformConfig}
-      />
-      <Action
-        title={isCardsMode ? t("actionSwitchToListView") : t("actionSwitchToCardView")}
-        icon={isCardsMode ? Icon.List : Icon.AppWindow}
-        shortcut={{ modifiers: ["ctrl"], key: "l" }}
-        onAction={handlers.onToggleViewMode}
-      />
-      <Action
-        title={isAutoActive ? t("pauseAutoRefreshBtn") : t("resumeAutoRefreshBtn")}
-        icon={isAutoActive ? Icon.Pause : Icon.Play}
-        onAction={handlers.onToggleAutoRefresh}
       />
       <ActionPanel.Submenu title={t("submenuAutoRefresh")} icon={Icon.Clock}>
         {REFRESH_INTERVAL_OPTIONS.map((intervalMs) => {
@@ -393,8 +378,7 @@ function renderTrendRow(
   item: TrendItem,
   fetchedAt: number,
   settings: HotTrendsSettings,
-  handlers: ActionHandlers,
-  compactCardRow = false
+  handlers: ActionHandlers
 ) {
   const platformName = t(PLATFORM_META[item.platform].nameKey);
   const displayBadge = resolveItemBadge(item.badge);
@@ -402,8 +386,7 @@ function renderTrendRow(
   const accessories: ListItemAccessory[] = [];
   if (displayBadge) accessories.push({ tag: displayBadge });
   if (displayHotText) accessories.push({ text: displayHotText });
-  // 卡片模式下保持单行紧凑排版（精确展示首屏前 10 条），完整摘要可在详情页或单平台列表查看
-  const subtitle = !compactCardRow && item.summary ? cleanSingleLine(item.summary, 84) : undefined;
+  const subtitle = item.summary ? cleanSingleLine(item.summary, 84) : undefined;
 
   return (
     <List.Item
@@ -411,7 +394,7 @@ function renderTrendRow(
       id={item.id}
       title={`${item.rank}. ${item.title}`}
       subtitle={subtitle}
-      icon={compactCardRow ? undefined : Icon.Globe}
+      icon={Icon.Globe}
       accessories={accessories}
       keywords={[item.title, displayBadge ?? "", platformName]}
       actions={
@@ -487,14 +470,12 @@ function buildPlatformSections(params: {
   const sections: Array<ReturnType<typeof List.Section>> = [];
 
   if (settings.selectedPlatform === "all") {
-    const isCardsMode = settings.viewMode === "cards";
-    const previewLimit = isCardsMode ? NETWORK_CONFIG.cardViewPreviewLimit : NETWORK_CONFIG.allViewPreviewLimit;
     for (const p of settings.enabledPlatforms) {
       const snap = snapshots[p];
       if (!snap) continue;
       const platformName = t(PLATFORM_META[p].nameKey);
       const filtered = filterTrendItems(snap.items, queryTrimmed, platformName);
-      const displayItems = queryTrimmed ? filtered : filtered.slice(0, previewLimit);
+      const displayItems = queryTrimmed ? filtered : filtered.slice(0, NETWORK_CONFIG.allViewPreviewLimit);
 
       if (displayItems.length === 0 && queryTrimmed) continue;
       if (displayItems.length === 0 && !snap.error) continue;
@@ -521,9 +502,9 @@ function buildPlatformSections(params: {
           id={`section-${p}`}
           title={platformName}
           subtitle={subtitle}
-          collapsible={!isCardsMode}
-          collapsed={!isCardsMode && Boolean(collapsedPlatforms[p])}
-          onCollapseChange={!isCardsMode ? (nextCollapsed) => onToggleCollapse(p, nextCollapsed) : undefined}
+          collapsible
+          collapsed={Boolean(collapsedPlatforms[p])}
+          onCollapseChange={(nextCollapsed) => onToggleCollapse(p, nextCollapsed)}
           keepWhenEmpty={Boolean(snap.error && !queryTrimmed)}
           headerActions={[
             {
@@ -540,7 +521,7 @@ function buildPlatformSections(params: {
             }
           ]}
         >
-          {displayItems.map((item) => renderTrendRow(item, snap.fetchedAt, settings, handlers, isCardsMode))}
+          {displayItems.map((item) => renderTrendRow(item, snap.fetchedAt, settings, handlers))}
         </List.Section>
       );
     }
@@ -851,28 +832,6 @@ function useHotTrendsController() {
     );
   };
 
-  const handleToggleViewMode = async (): Promise<void> => {
-    const current = settingsRef.current;
-    const isCurrentlyCards = current.selectedPlatform === "all" && current.viewMode === "cards";
-    const nextViewMode = isCurrentlyCards ? "list" : "cards";
-    const nextSelected: FilterPlatform = nextViewMode === "cards" ? "all" : current.selectedPlatform;
-    await persistSettings({
-      ...current,
-      viewMode: nextViewMode,
-      selectedPlatform: nextSelected
-    });
-    if (nextSelected === "all") {
-      const missingTargets = current.enabledPlatforms.filter((p) => !snapshotsRef.current[p]?.items.length);
-      if (missingTargets.length > 0) {
-        void refreshPlatforms(missingTargets, { manual: false, showLoadingState: false });
-      }
-    }
-    await showToast(
-      Toast.Style.Success,
-      nextViewMode === "cards" ? t("toastSwitchedToCardView") : t("toastSwitchedToListView")
-    );
-  };
-
   const handleManualRefresh = async (singlePlatform?: PlatformId): Promise<void> => {
     const current = settingsRef.current;
     const targets: readonly PlatformId[] = singlePlatform
@@ -892,7 +851,6 @@ function useHotTrendsController() {
     handleUpdateEnabledPlatforms,
     handleIntervalSelect,
     handleToggleAutoRefresh,
-    handleToggleViewMode,
     handleManualRefresh
   };
 }
@@ -912,15 +870,12 @@ export default function Command() {
     handleUpdateEnabledPlatforms,
     handleIntervalSelect,
     handleToggleAutoRefresh,
-    handleToggleViewMode,
     handleManualRefresh
   } = useHotTrendsController();
 
   const handlers: ActionHandlers = {
     onPlatformChange: handlePlatformChange,
     onIntervalSelect: handleIntervalSelect,
-    onToggleAutoRefresh: handleToggleAutoRefresh,
-    onToggleViewMode: handleToggleViewMode,
     onManualRefresh: handleManualRefresh,
     onOpenPlatformConfig: () => {
       push(() => (
@@ -942,11 +897,11 @@ export default function Command() {
   };
 
   const selectedPlatform = settings.selectedPlatform;
-  const isCardsMode = selectedPlatform === "all" && settings.viewMode === "cards";
   const enabledSet = new Set<PlatformId>(settings.enabledPlatforms);
   const activePlatforms: readonly PlatformId[] =
     selectedPlatform === "all" ? settings.enabledPlatforms : [selectedPlatform];
   const queryTrimmed = searchText.trim();
+  const isAutoActive = settings.autoRefreshEnabled && settings.refreshIntervalMs > 0;
   const summaryText = buildSummaryText({
     selectedPlatform,
     enabledPlatforms: settings.enabledPlatforms,
@@ -986,8 +941,6 @@ export default function Command() {
       navigationTitle={t("navTitle")}
       isLoading={loading}
       isShowingDetail={false}
-      sectionLayout={isCardsMode ? "cards" : "list"}
-      sectionCardVisibleItems={isCardsMode ? NETWORK_CONFIG.cardViewVisibleItems : undefined}
       searchText={searchText}
       onSearchTextChange={setSearchText}
       searchBarPlaceholder={
@@ -1024,11 +977,11 @@ export default function Command() {
             }
           },
           {
-            id: "manage-platforms",
-            title: t("managePlatformsBtn"),
-            icon: Icon.Gear,
+            id: "toggle-auto-refresh",
+            title: isAutoActive ? t("pauseAutoRefreshBtn") : t("resumeAutoRefreshBtn"),
+            icon: isAutoActive ? Icon.Pause : Icon.Play,
             onAction: () => {
-              handlers.onOpenPlatformConfig();
+              void handleToggleAutoRefresh();
             }
           }
         ]
@@ -1040,6 +993,11 @@ export default function Command() {
             icon={Icon.ArrowClockwise}
             shortcut={{ modifiers: ["ctrl"], key: "r" }}
             onAction={() => handleManualRefresh()}
+          />
+          <Action
+            title={isAutoActive ? t("pauseAutoRefreshBtn") : t("resumeAutoRefreshBtn")}
+            icon={isAutoActive ? Icon.Pause : Icon.Play}
+            onAction={handleToggleAutoRefresh}
           />
           {renderSharedSettingsActions(settings, handlers)}
         </ActionPanel>

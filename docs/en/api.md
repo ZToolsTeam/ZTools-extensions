@@ -73,8 +73,6 @@ Search bar + list; all three standard layouts are built on `List`.
 | `isLoading` | Displays a loading indicator |
 | `navigationTitle` | View title |
 | `isShowingDetail` | Toggles the right-hand preview pane populated from the selected item's `detail` |
-| `sectionLayout` | Section layout mode: `"list"` (default vertical sections) or `"cards"` (responsive multi-column cards per `List.Section`, Layout 1 full-width only) |
-| `sectionCardVisibleItems` | Default visible rows per card in `"cards"` mode (default `10`, clamped to `4..20`); additional rows scroll inside each card |
 | `selectedItemId` / `onSelectionChange` | Controls or observes the currently selected `List.Item` by `id` |
 | `filterBar` | Single-line status bar under the search bar: `{ summaryText, actions }` where each action is `{ id, title, icon?, onAction }` (max 2 global actions) |
 | `subList` | Right-hand detail list for Layouts 2 & 3: `{ title?, subtitle?, emptyText?, checkable?, checked?, onCheckChange?, items }` (`items` is a `List.Item` array) |
@@ -142,8 +140,6 @@ Form view with `navigationTitle`, `isLoading`, and `actions`. Field components:
 | `Form.Separator` | Divider line |
 
 Submit forms with `Action.SubmitForm`: `onSubmit(values)` receives a map keyed by field `id`. In forms, `Cmd/Ctrl+Enter` triggers the first action.
-
-After a successful save, close the form with `pop()` from `useNavigation()`; to keep the form open, show a success toast (`Toast.Style.Success`). When a user has typed into a form pushed from another view and leaves before saving, the client asks once whether to discard the input (except when the client itself quits), so plugins do not need their own prompt. Calling `pop()` from the plugin never triggers it.
 
 ### File Drop & Paste Input
 

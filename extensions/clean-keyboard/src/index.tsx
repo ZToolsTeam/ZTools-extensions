@@ -1,4 +1,4 @@
-import React, { Action, ActionPanel, Form, Icon, List, Toast, confirmAlert, showToast, useEffect, useLocale, useNavigation, useRef, useState } from '@ztools/declarative-ui'
+import React, { Action, ActionPanel, Form, Icon, List, Toast, showToast, useEffect, useLocale, useNavigation, useRef, useState } from '@ztools/declarative-ui'
 import { CLEAN_DURATION_PRESETS, createLockOperationId, detectLockPlatform, formatCleanDuration, keyboardLock, unlockReasons, type LockClientPlatform } from './keyboard-lock-service.js'
 import type { KeyboardLockState } from './types.js'
 import { t } from './i18n.js'
@@ -20,6 +20,7 @@ export function CleanKeyboardCommand(props?: { platform?: LockClientPlatform }) 
   const [state, setState] = useState<KeyboardLockState | null>(null), [error, setError] = useState('')
   const [busy, setBusy] = useState(false), [pointer, setPointer] = useState(false)
   const [searchText, setSearchText] = useState('')
+  const { push } = useNavigation()
   const id = useRef(createLockOperationId()), alive = useRef(true), changing = useRef(false)
   const revision = useRef(0), refreshing = useRef<number | null>(null)
   const refresh = async () => {
@@ -49,14 +50,6 @@ export function CleanKeyboardCommand(props?: { platform?: LockClientPlatform }) 
     if (seconds !== undefined && (!Number.isInteger(seconds) || seconds < 5 || seconds > 300)) {
       await showToast(Toast.Style.Failure, t('invalidDurationTitle'), t('invalidDurationMessage')); return false
     }
-    if (seconds !== undefined && pointer) {
-      const confirmed = await confirmAlert({
-        title: t('confirmBothTitle', { duration: formatCleanDuration(seconds) }),
-        message: t(isWindows ? 'confirmBothMsgWin' : 'confirmBothMsgMac'),
-        primaryAction: { title: t('confirmBothBtn'), style: 'destructive' }
-      })
-      if (!confirmed || !alive.current) return false
-    }
     changing.current = true; revision.current++; setBusy(true)
     try {
       const next = await keyboardLock(seconds === undefined ? { action: 'unlock', operationId: id.current } :
@@ -80,7 +73,6 @@ export function CleanKeyboardCommand(props?: { platform?: LockClientPlatform }) 
     const title = t('cleanPresetTitle', { duration: durationText })
     return `${title} ${presetSubtitle} ${durationText} ${seconds}`.toLowerCase().includes(query)
   })
-  const customDuration = <Action.Push title={t('customDurationAction')} target={<CustomDurationForm start={change} />} shortcut={{ modifiers: ['ctrl'], key: 'enter' }} />
   return <List navigationTitle={t('navTitle')} isShowingDetail={false} isLoading={busy}
     searchText={searchText}
     onSearchTextChange={setSearchText}
@@ -88,9 +80,16 @@ export function CleanKeyboardCommand(props?: { platform?: LockClientPlatform }) 
     searchBarAccessory={!locked ? <List.Dropdown value={pointer ? 'all' : 'keyboard'} onChange={value => setPointer(value === 'all')}>
       <List.Dropdown.Item value="keyboard" title={t('modeKeyboardOnly')} /><List.Dropdown.Item value="all" title={t('modeKeyboardAndPointer')} />
     </List.Dropdown> : undefined}
-    actions={state && !locked && visiblePresets.length === 0 ? <ActionPanel>{customDuration}</ActionPanel> : undefined}
     filterBar={{
-      summaryText: error ? t('summaryUnconfirmed', { error }) : locked ? t('summaryLocked', { seconds: state.remainingSeconds }) : state?.reason ? unlockReasons[state.reason] || t('summaryExitedFallback') : t(isWindows ? 'summaryDefaultWin' : 'summaryDefault')
+      summaryText: error ? t('summaryUnconfirmed', { error }) : locked ? t('summaryLocked', { seconds: state.remainingSeconds }) : state?.reason ? unlockReasons[state.reason] || t('summaryExitedFallback') : t(isWindows ? 'summaryDefaultWin' : 'summaryDefault'),
+      actions: locked
+        ? [{ id: 'unlock-now', title: t('unlockNowAction'), style: 'primary', onAction: () => void change() }]
+        : state
+          ? [
+              { id: 'start-clean', title: t('startCleanAction'), style: 'primary', onAction: () => void change(CLEAN_DURATION_PRESETS[0]) },
+              { id: 'custom-duration', title: t('customDurationAction'), onAction: () => push(<CustomDurationForm start={change} />) }
+            ]
+          : [{ id: 'recheck', title: t('recheckAction'), onAction: () => void refresh() }]
     }}>
     {locked ? <List.Item id="active" icon={Icon.Lock} title={error ? t('activeUnconfirmedTitle') : state.lockPointer ? t('activeBothLockedTitle') : t('activeKeyboardLockedTitle')}
       subtitle={t(isWindows ? 'activeSubtitleWin' : 'activeSubtitle')} accessories={error ? [] : [{ text: t('blockedEventsAcc', { count: state.blockedEvents }) }]}
@@ -98,7 +97,7 @@ export function CleanKeyboardCommand(props?: { platform?: LockClientPlatform }) 
       state ? (visiblePresets.length > 0 ? <>{visiblePresets.map(seconds => <List.Item key={seconds} id={`duration-${seconds}`} icon={Icon.Clock} title={t('cleanPresetTitle', { duration: formatCleanDuration(seconds) })}
         subtitle={presetSubtitle}
         actions={<ActionPanel><Action title={t('startCleanAction')} icon={Icon.Lock} onAction={async () => { await change(seconds) }} />
-          {customDuration}
+          <Action.Push title={t('customDurationAction')} target={<CustomDurationForm start={change} />} shortcut={{ modifiers: ['ctrl'], key: 'enter' }} />
         </ActionPanel>} />)}</> : <List.EmptyView title={t('emptySearchTitle')} description={t('emptySearchDesc')} icon={Icon.MagnifyingGlass} />) : <List.Item id="unavailable" icon={Icon.Info} title={error ? t('unavailableErrorTitle') : t('checkingTitle')} subtitle={error || t('connectingSubtitle')}
         actions={<ActionPanel><Action title={t('recheckAction')} onAction={refresh} /></ActionPanel>} />}
   </List>
